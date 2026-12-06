@@ -14,6 +14,7 @@ import { ViewState } from '../types';
 
 interface GuideModalProps {
   isOpen: boolean;
+  initialSection?: GuideSectionId;
   onClose: () => void;
   onNavigate: (view: ViewState) => void;
   colorMode: 'dark' | 'light';
@@ -24,15 +25,18 @@ type GuideSectionId = 'workflow' | 'resume' | 'studio' | 'security' | 'a11y';
 
 export function GuideModal({
   isOpen,
+  initialSection = 'workflow',
   onClose,
   onNavigate,
   colorMode,
   onToggleColorMode,
 }: GuideModalProps) {
-  const [activeSection, setActiveSection] = useState<GuideSectionId>('workflow');
+  const [activeSection, setActiveSection] =
+    useState<GuideSectionId>(initialSection);
 
   useEffect(() => {
     if (!isOpen) return;
+    setActiveSection(initialSection);
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
@@ -40,7 +44,7 @@ export function GuideModal({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, initialSection, onClose]);
 
   if (!isOpen) return null;
 
@@ -342,10 +346,14 @@ export function GuideModal({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 {[
-                  { keys: 'Tab / Shift + Tab', action: 'Navigate all controls with visible violet focus rings' },
+                  { keys: 'D', action: 'Jump to Dashboard overview' },
+                  { keys: 'P', action: 'Trigger Practice & Interview Setup flow' },
+                  { keys: 'L', action: 'Open Year 5026 Horizon Lab & Temporal DB' },
+                  { keys: 'B / H / I', action: 'Switch to Bank (B), History (H), or Insights (I)' },
+                  { keys: 'S / T', action: 'Security Audit (S) or toggle Light/Dark Mode (T)' },
+                  { keys: '? / Escape', action: 'Toggle this Shortcuts Guide or close dialogs' },
                   { keys: 'Ctrl / Cmd + Enter', action: 'Submit typed response inside Live Studio' },
-                  { keys: 'Enter / Space', action: 'Activate resume file dropzone or accordion items' },
-                  { keys: 'Escape', action: 'Close Guide drawer, Theme picker, and History modal' },
+                  { keys: 'Tab / Shift + Tab', action: 'Navigate all controls with visible violet focus rings' },
                 ].map((shortcut) => (
                   <div
                     key={shortcut.keys}

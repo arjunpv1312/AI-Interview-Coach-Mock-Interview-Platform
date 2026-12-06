@@ -7,6 +7,7 @@ import {
 } from '../lib/interviewPlaybooks';
 import { DifficultyOrchestrator } from '../lib/DifficultyOrchestrator';
 import { prewarmOpeningTurn } from '../lib/interviewPrewarm';
+import { ResumeQualityChecker } from './ResumeQualityChecker';
 import {
   Building2,
   Briefcase,
@@ -57,6 +58,11 @@ export function SetupView({
   const [parseError, setParseError] = useState('');
   const [parseNotice, setParseNotice] = useState('');
   const [saveToProfile, setSaveToProfile] = useState(true);
+  const [uploadedFileMeta, setUploadedFileMeta] = useState<{
+    name: string;
+    size: number;
+    rawText: string | null;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const isFormValid =
@@ -116,6 +122,11 @@ export function SetupView({
       return;
     }
 
+    setUploadedFileMeta({
+      name: file.name,
+      size: file.size,
+      rawText: null,
+    });
     setParsing(true);
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), 48_000);
@@ -126,7 +137,13 @@ export function SetupView({
         mimeType: file.type,
       };
       if (lower.endsWith('.txt')) {
-        payload.textContent = await file.text();
+        const textVal = await file.text();
+        payload.textContent = textVal;
+        setUploadedFileMeta({
+          name: file.name,
+          size: file.size,
+          rawText: textVal,
+        });
       } else {
         payload.base64Data = await readFileAsBase64(file);
       }
@@ -192,6 +209,7 @@ export function SetupView({
 
   const handleClearResume = () => {
     setConfig((prev) => ({ ...prev, resumeProfile: null }));
+    setUploadedFileMeta(null);
     if (onSaveResume) onSaveResume(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
@@ -456,6 +474,30 @@ export function SetupView({
               </div>
             )}
           </div>
+
+          <ResumeQualityChecker
+            resume={resume}
+            rawText={uploadedFileMeta?.rawText}
+            uploadedFileName={uploadedFileMeta?.name || resume?.fileName}
+            uploadedFileSize={uploadedFileMeta?.size}
+            parsing={parsing}
+            targetRole={config.role}
+            roundType={config.type}
+            onApplyFocusTopics={(suggested) =>
+              setConfig((prev) => {
+                const existing = (prev.focusTopics || '')
+                  .split(',')
+                  .map((s) => s.trim())
+                  .filter(Boolean);
+                const incoming = suggested
+                  .split(',')
+                  .map((s) => s.trim())
+                  .filter(Boolean);
+                const merged = Array.from(new Set([...existing, ...incoming]));
+                return { ...prev, focusTopics: merged.join(', ') };
+              })
+            }
+          />
         </div>
 
         {/* Right Column: Role, Company, Difficulty & Pro Toggles (7 cols) */}

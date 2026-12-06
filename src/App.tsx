@@ -24,6 +24,7 @@ import {
   updateVaultUser,
 } from './lib/CryptoVault';
 import { prewarmOpeningTurn } from './lib/interviewPrewarm';
+import { useGlobalShortcuts, useKeyPress } from './hooks/useKeyPress';
 import { DashboardView } from './components/DashboardView';
 import { SetupView } from './components/SetupView';
 import { LiveInterviewView } from './components/LiveInterviewView';
@@ -101,6 +102,10 @@ export default function App() {
   const [themeDropdown, setThemeDropdown] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [guideSection, setGuideSection] = useState<
+    'workflow' | 'resume' | 'studio' | 'security' | 'a11y'
+  >('workflow');
+  const [shortcutToast, setShortcutToast] = useState<string | null>(null);
   const [lockNotice, setLockNotice] = useState<string | null>(null);
   const [idleSecondsRemaining, setIdleSecondsRemaining] = useState<number | null>(
     null
@@ -108,6 +113,7 @@ export default function App() {
 
   const lastActivityRef = useRef<number>(Date.now());
   const lastVaultTouchRef = useRef<number>(0);
+  const shortcutToastTimerRef = useRef<number | null>(null);
   const themeMenuRef = useRef<HTMLDivElement>(null);
 
   const lockVaultWithNotice = useCallback((reason: string) => {
@@ -162,12 +168,131 @@ export default function App() {
     }
   };
 
-  const navigateTo = (nextView: ViewState) => {
+  const navigateTo = useCallback((nextView: ViewState) => {
     if (nextView === 'setup') setSetupPrefill(null);
     setMobileMenuOpen(false);
     setThemeDropdown(false);
     setView(nextView);
-  };
+  }, []);
+
+  const announceShortcut = useCallback((message: string) => {
+    setShortcutToast(message);
+    if (shortcutToastTimerRef.current) {
+      window.clearTimeout(shortcutToastTimerRef.current);
+    }
+    shortcutToastTimerRef.current = window.setTimeout(() => {
+      setShortcutToast(null);
+    }, 1800);
+  }, []);
+
+  const shortcutsEnabled = Boolean(
+    user && view !== 'auth' && view !== 'live' && view !== 'public-cert'
+  );
+
+  useGlobalShortcuts(
+    [
+      {
+        key: 'd',
+        label: 'D',
+        description: 'Open Dashboard',
+        handler: () => {
+          setGuideOpen(false);
+          navigateTo('dashboard');
+          announceShortcut('D · Dashboard');
+        },
+      },
+      {
+        key: 'p',
+        label: 'P',
+        description: 'Open Practice Setup',
+        handler: () => {
+          setGuideOpen(false);
+          navigateTo('setup');
+          announceShortcut('P · Practice Setup');
+        },
+      },
+      {
+        key: 'l',
+        label: 'L',
+        description: 'Open 5026 Horizon Lab',
+        handler: () => {
+          setGuideOpen(false);
+          navigateTo('horizon');
+          announceShortcut('L · 5026 Horizon Lab');
+        },
+      },
+      {
+        key: 'b',
+        label: 'B',
+        description: 'Open Question Bank',
+        handler: () => {
+          setGuideOpen(false);
+          navigateTo('bank');
+          announceShortcut('B · Question Bank');
+        },
+      },
+      {
+        key: 'h',
+        label: 'H',
+        description: 'Open History',
+        handler: () => {
+          setGuideOpen(false);
+          navigateTo('history');
+          announceShortcut('H · History');
+        },
+      },
+      {
+        key: 'i',
+        label: 'I',
+        description: 'Open AI Insights',
+        handler: () => {
+          setGuideOpen(false);
+          navigateTo('suggestions');
+          announceShortcut('I · Insights');
+        },
+      },
+      {
+        key: 's',
+        label: 'S',
+        description: 'Open Security Audit',
+        handler: () => {
+          setGuideOpen(false);
+          navigateTo('security');
+          announceShortcut('S · Security Audit');
+        },
+      },
+      {
+        key: 't',
+        label: 'T',
+        description: 'Toggle Color Mode',
+        handler: () => {
+          handleToggleColorMode();
+          announceShortcut(
+            colorMode === 'dark' ? 'T · Light Mode' : 'T · Dark Mode'
+          );
+        },
+      },
+      {
+        key: '?',
+        label: '?',
+        description: 'Toggle Keyboard Shortcuts & Guide',
+        handler: () => {
+          setGuideSection('a11y');
+          setGuideOpen((prev) => !prev);
+        },
+      },
+    ],
+    { enabled: shortcutsEnabled }
+  );
+
+  useKeyPress(
+    'Escape',
+    () => {
+      if (mobileMenuOpen) setMobileMenuOpen(false);
+      if (themeDropdown) setThemeDropdown(false);
+    },
+    { enabled: mobileMenuOpen || themeDropdown }
+  );
 
   // Close theme dropdown on Escape or outside click
   useEffect(() => {
@@ -367,13 +492,13 @@ export default function App() {
     { id: 'horizon-chronos', label: '5026 Chronos', swatch: 'bg-purple-800' },
   ];
 
-  const navItems: { id: ViewState; label: string }[] = [
-    { id: 'dashboard', label: 'Dashboard' },
-    { id: 'setup', label: 'Practice' },
-    { id: 'horizon', label: '5026 Lab' },
-    { id: 'bank', label: 'Bank' },
-    { id: 'history', label: 'History' },
-    { id: 'suggestions', label: 'Insights' },
+  const navItems: { id: ViewState; label: string; shortcut: string }[] = [
+    { id: 'dashboard', label: 'Dashboard', shortcut: 'D' },
+    { id: 'setup', label: 'Practice', shortcut: 'P' },
+    { id: 'horizon', label: '5026 Lab', shortcut: 'L' },
+    { id: 'bank', label: 'Bank', shortcut: 'B' },
+    { id: 'history', label: 'History', shortcut: 'H' },
+    { id: 'suggestions', label: 'Insights', shortcut: 'I' },
   ];
 
   if (!vaultReady) {
@@ -411,6 +536,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => navigateTo('dashboard')}
+              title="Dashboard (D)"
               className="flex items-center gap-3 whitespace-nowrap shrink-0 cursor-pointer rounded-lg"
             >
               <div className="w-8 h-8 rounded-lg border border-violet-300 dark:border-violet-500/35 overflow-hidden shrink-0">
@@ -429,6 +555,7 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
+                  title={`${item.label} (${item.shortcut})`}
                   onClick={() => navigateTo(item.id)}
                   className={`whitespace-nowrap shrink-0 transition-colors cursor-pointer py-1 ${
                     view === item.id
@@ -444,10 +571,13 @@ export default function App() {
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => setGuideOpen(true)}
+                onClick={() => {
+                  setGuideSection('workflow');
+                  setGuideOpen(true);
+                }}
                 className="p-2 rounded-lg text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white hover:bg-[#f3effb] dark:hover:bg-[#120b1f] transition-colors cursor-pointer flex items-center gap-1.5 text-xs font-medium"
-                aria-label="Open Platform Guide"
-                title="Platform Guide & Accessibility"
+                aria-label="Open Platform Guide and Shortcuts"
+                title="Platform Guide & Shortcuts (?)"
               >
                 <BookOpen size={17} />
                 <span className="hidden xl:inline">Guide</span>
@@ -1035,8 +1165,19 @@ export default function App() {
         </footer>
       )}
 
+      {shortcutToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 right-5 z-[110] rounded-xl bg-white dark:bg-[#08050f] border border-violet-500/50 px-3.5 py-2 text-xs font-mono font-semibold text-violet-800 dark:text-violet-200 shadow-lg pointer-events-none"
+        >
+          {shortcutToast}
+        </div>
+      )}
+
       <GuideModal
         isOpen={guideOpen}
+        initialSection={guideSection}
         onClose={() => setGuideOpen(false)}
         onNavigate={navigateTo}
         colorMode={colorMode}
