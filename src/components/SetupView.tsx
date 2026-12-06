@@ -9,6 +9,11 @@ import { DifficultyOrchestrator } from '../lib/DifficultyOrchestrator';
 import { prewarmOpeningTurn } from '../lib/interviewPrewarm';
 import { ResumeQualityChecker } from './ResumeQualityChecker';
 import {
+  DiagnosticLevel,
+  DiagnosticLogEntry,
+  ResumeDiagnosticLogs,
+} from './ResumeDiagnosticLogs';
+import {
   Building2,
   Briefcase,
   FileCode2,
@@ -63,7 +68,36 @@ export function SetupView({
     size: number;
     rawText: string | null;
   } | null>(null);
+  const [diagnosticLogs, setDiagnosticLogs] = useState<DiagnosticLogEntry[]>(
+    []
+  );
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const appendLog = (
+    stage: string,
+    level: DiagnosticLevel,
+    message: string,
+    detail?: string
+  ) => {
+    const now = new Date();
+    const timestamp =
+      now.toTimeString().slice(0, 8) +
+      '.' +
+      String(now.getMilliseconds()).padStart(3, '0');
+    setDiagnosticLogs((prev) =>
+      [
+        ...prev,
+        {
+          id: `${now.getTime()}-${Math.random().toString(36).slice(2, 7)}`,
+          timestamp,
+          stage,
+          level,
+          message,
+          detail,
+        },
+      ].slice(-60)
+    );
+  };
 
   const isFormValid =
     Boolean(config.company) &&
@@ -97,30 +131,54 @@ export function SetupView({
   const handleResumeFile = async (file: File) => {
     setParseError('');
     setParseNotice('');
+    const startedAt = performance.now();
+    const safeName = file.name.replace(/[^\w.\- ]+/g, '').slice(0, 90) || 'resume';
     const lower = file.name.toLowerCase();
+    appendLog(
+      'FILE_SELECTED',
+      'info',
+      `Selected "${safeName}" (${(file.size / 1024).toFixed(1)} KB)`,
+      `MIME: ${file.type || 'unspecified'}`
+    );
+
     const isValidExt =
       lower.endsWith('.pdf') ||
       lower.endsWith('.docx') ||
       lower.endsWith('.txt');
     if (!isValidExt) {
-      setParseError(
-        lower.endsWith('.doc')
-          ? 'Legacy .doc files are unsupported. Save or export as .docx, .pdf, or .txt.'
-          : 'Please upload a PDF, DOCX, or TXT resume file.'
-      );
+      const msg = lower.endsWith('.doc')
+        ? 'Legacy .doc files are unsupported. Save or export as .docx, .pdf, or .txt.'
+        : 'Please upload a PDF, DOCX, or TXT resume file.';
+      setParseError(msg);
+      appendLog('FORMAT_CHECK', 'error', msg, `Rejected extension on ${safeName}`);
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
     if (file.size === 0) {
-      setParseError('The selected file is empty.');
+      const msg = 'The selected file is empty.';
+      setParseError(msg);
+      appendLog('SIZE_CHECK', 'error', msg);
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
     if (file.size > 8 * 1024 * 1024) {
-      setParseError('Resume file must be 8 MB or smaller.');
+      const msg = 'Resume file must be 8 MB or smaller.';
+      setParseError(msg);
+      appendLog(
+        'SIZE_CHECK',
+        'error',
+        msg,
+        `Detected ${(file.size / (1024 * 1024)).toFixed(2)} MB (limit 8.00 MB)`
+      );
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
+
+    appendLog(
+      'VALIDATION_OK',
+      'info',
+      'Extension and 8 MB file size check passed.'
+    );
 
     setUploadedFileMeta({
       name: file.name,
@@ -136,6 +194,7 @@ export function SetupView({
         fileName: file.name,
         mimeType: file.type,
       };
+      const readStart = performance.now();
       if (lower.endsWith('.txt')) {
         const textVal = await file.text();
         payload.textContent = textVal;
@@ -144,9 +203,25 @@ export function SetupView({
           size: file.size,
           rawText: textVal,
         });
+        appendLog(
+          'CLIENT_READ',
+          'info',
+          `Read UTF text payload (${textVal.length.toLocaleString()} chars) in ${Math.round(performance.now() - readStart)} ms.`
+        );
       } else {
         payload.base64Data = await readFileAsBase64(file);
+        appendLog(
+          'CLIENT_ENCODE',
+          'info',
+          `Encoded binary document (${payload.base64Data.length.toLocaleString()} Base64 chars) in ${Math.round(performance.now() - readStart)} ms.`
+        );
       }
+
+      appendLog(
+        'UPLOAD_DISPATCH',
+        'info',
+        'Sending document to ephemeral memory parser (/api/parse-resume, 48s timeout).'
+      );
 
       const res = await fetch('/api/parse-resume', {
         method: 'POST',
@@ -168,15 +243,34 @@ export function SetupView({
       }
 
       if (!res.ok || data.error || !data.profile) {
-        throw new Error(
-          data.error || `Could not parse resume (HTTP ${res.status}).`
+        const errMsg =
+          data.error || `Could not parse resume (HTTP ${res.status}).`;
+        appendLog(
+          'SERVER_REJECT',
+          'error',
+          errMsg,
+          `HTTP ${res.status} after ${Math.round(performance.now() - startedAt)} ms`
         );
+        throw new Error(errMsg);
       }
 
       const parsedProfile: ResumeProfile = data.profile;
       if (data.warning) {
         setParseNotice(String(data.warning));
+        appendLog(
+          'FALLBACK_NOTICE',
+          'warn',
+          String(data.warning),
+          `Mode: ${data.extractionMode || 'smart-fallback'}`
+        );
       }
+
+      appendLog(
+        'PARSE_COMPLETE',
+        'success',
+        `Extracted ${parsedProfile.skills?.length || 0} skills and ${parsedProfile.projects?.length || 0} projects in ${Math.round(performance.now() - startedAt)} ms.`,
+        `Pipeline mode: ${data.extractionMode || 'gemini-ai'} · Buffer wiped from server memory`
+      );
 
       setConfig((prev) => ({
         ...prev,
@@ -192,11 +286,26 @@ export function SetupView({
       }
     } catch (err: any) {
       if (err?.name === 'AbortError') {
-        setParseError(
-          'Resume parsing timed out after 48s. Try a smaller PDF or upload as DOCX/TXT.'
+        const timeoutMsg =
+          'Resume parsing timed out after 48s. Try a smaller PDF or upload as DOCX/TXT.';
+        setParseError(timeoutMsg);
+        appendLog(
+          'TIMEOUT_ABORT',
+          'error',
+          timeoutMsg,
+          `Client AbortController fired at ${Math.round(performance.now() - startedAt)} ms`
         );
       } else {
-        setParseError(err?.message || 'Failed to parse resume.');
+        const msg = err?.message || 'Failed to parse resume.';
+        setParseError(msg);
+        if (!msg.includes('HTTP')) {
+          appendLog(
+            'PARSE_ERROR',
+            'error',
+            msg,
+            `Aborted after ${Math.round(performance.now() - startedAt)} ms`
+          );
+        }
       }
     } finally {
       window.clearTimeout(timeoutId);
@@ -210,6 +319,7 @@ export function SetupView({
   const handleClearResume = () => {
     setConfig((prev) => ({ ...prev, resumeProfile: null }));
     setUploadedFileMeta(null);
+    appendLog('RESUME_CLEARED', 'info', 'Removed resume from active setup configuration.');
     if (onSaveResume) onSaveResume(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
@@ -497,6 +607,12 @@ export function SetupView({
                 return { ...prev, focusTopics: merged.join(', ') };
               })
             }
+          />
+
+          <ResumeDiagnosticLogs
+            logs={diagnosticLogs}
+            parsing={parsing}
+            onClear={() => setDiagnosticLogs([])}
           />
         </div>
 

@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   ClipboardCheck,
+  Download,
   Info,
   RefreshCw,
   Sparkles,
@@ -295,6 +296,7 @@ export function ResumeQualityChecker({
 }: ResumeQualityCheckerProps) {
   const [filter, setFilter] = useState<'all' | 'alerts' | 'passed'>('all');
   const [scanTick, setScanTick] = useState(0);
+  const [downloadedNotice, setDownloadedNotice] = useState(false);
 
   const hasContent = Boolean(resume || (rawText && rawText.trim().length > 0));
 
@@ -329,12 +331,77 @@ export function ResumeQualityChecker({
         ? passedItems
         : analysis.alerts;
 
+  const handleDownloadChecklist = () => {
+    const safeFileLabel = (uploadedFileName || resume?.fileName || 'resume')
+      .replace(/[^\w.\- ]+/g, '')
+      .trim() || 'resume';
+    const baseSlug = safeFileLabel
+      .replace(/\.[^.]+$/, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'resume';
+
+    const lines: string[] = [
+      `# Resume Improvement Checklist — ${safeFileLabel}`,
+      '',
+      `- Generated: ${new Date().toISOString()}`,
+      `- Target Role: ${targetRole}`,
+      `- Interview Round: ${roundType}`,
+      `- Summary: ${alertItems.length} Actionable Alert(s) | ${passedItems.length} Passed | ${analysis.metricsCount} Metrics | ${analysis.verbCount} Action Verbs`,
+      '',
+      '## Actionable Improvements',
+      '',
+    ];
+
+    if (alertItems.length === 0) {
+      lines.push(
+        '- [x] No critical resume gaps detected for the selected role and round.'
+      );
+    } else {
+      alertItems.forEach((item) => {
+        const tag = item.severity === 'warning' ? 'Priority' : 'Advisory';
+        lines.push(`- [ ] **[${tag}] ${item.title}**`);
+        lines.push(`  - Finding: ${item.detail}`);
+        lines.push(`  - Action: ${item.suggestion}`);
+      });
+    }
+
+    if (passedItems.length > 0) {
+      lines.push('', '## Verified Readiness Checks', '');
+      passedItems.forEach((item) => {
+        lines.push(`- [x] **${item.title}** — ${item.detail}`);
+      });
+    }
+
+    if (analysis.recommendedTopics.length > 0) {
+      lines.push('', '## Recommended Interview Focus Topics', '');
+      analysis.recommendedTopics.forEach((topic) => {
+        lines.push(`- [ ] Drill concept: ${topic}`);
+      });
+    }
+
+    const blob = new Blob([lines.join('\n') + '\n'], {
+      type: 'text/markdown;charset=utf-8',
+    });
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = `${baseSlug}-improvement-checklist.md`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+
+    setDownloadedNotice(true);
+    window.setTimeout(() => setDownloadedNotice(false), 2500);
+  };
+
   return (
     <section
       aria-label="Resume quality checker"
       className="amoled-surface rounded-2xl p-6 space-y-4"
     >
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <ClipboardCheck
             size={18}
@@ -356,15 +423,28 @@ export function ResumeQualityChecker({
         </div>
 
         {hasContent && !parsing && (
-          <button
-            type="button"
-            onClick={() => setScanTick((t) => t + 1)}
-            aria-label="Re-scan resume quality"
-            className="text-xs font-medium text-violet-700 dark:text-violet-300 hover:text-violet-900 dark:hover:text-white flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <RefreshCw size={13} />
-            <span>Re-scan</span>
-          </button>
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={handleDownloadChecklist}
+              aria-label="Download resume improvement checklist"
+              className="text-xs font-semibold text-violet-700 dark:text-violet-300 hover:text-violet-900 dark:hover:text-white flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <Download size={13} />
+              <span>
+                {downloadedNotice ? 'Checklist Saved' : 'Download Checklist'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setScanTick((t) => t + 1)}
+              aria-label="Re-scan resume quality"
+              className="text-xs font-medium text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <RefreshCw size={13} />
+              <span>Re-scan</span>
+            </button>
+          </div>
         )}
       </div>
 
