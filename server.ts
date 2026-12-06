@@ -7,6 +7,12 @@ import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import mammoth from 'mammoth';
 import { apiManager } from './src/lib/ApiManager';
 import { DifficultyOrchestrator } from './src/lib/DifficultyOrchestrator';
+import {
+  LeakyBucketLimiter,
+  SlidingWindowLimiter,
+  TokenBucketLimiter,
+  normalizeClientIp,
+} from './src/lib/RateLimiter';
 
 dns.setDefaultResultOrder('ipv4first');
 
@@ -29,9 +35,34 @@ function getCachedAiClient(apiKey: string): GoogleGenAI {
 }
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
-const RATE_LIMIT_MAX_REQUESTS = 60;
-const MAX_RATE_MAP_SIZE = 5000;
-const ipRateMap = new Map<string, { count: number; resetAt: number }>();
+const RATE_LIMIT_MAX_REQUESTS = 90;
+const AI_TOKEN_BUCKET_CAPACITY = 24;
+const RESUME_LEAKY_CAPACITY = 8;
+
+const globalSlidingLimiter = new SlidingWindowLimiter(
+  RATE_LIMIT_MAX_REQUESTS,
+  RATE_LIMIT_WINDOW_MS,
+  5000
+);
+const aiTokenBucketLimiter = new TokenBucketLimiter(
+  AI_TOKEN_BUCKET_CAPACITY,
+  0.4,
+  5000
+);
+const resumeLeakyLimiter = new LeakyBucketLimiter(
+  RESUME_LEAKY_CAPACITY,
+  0.2,
+  5000
+);
+const AI_TOKEN_ROUTES = new Set([
+  '/interact',
+  '/simulate-questions',
+  '/evaluate',
+  '/insights',
+  '/learner',
+  '/horizon-research',
+]);
+
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_PAYLOAD_DEPTH = 12;
 
@@ -321,35 +352,53 @@ async function startServer() {
       }
     }
 
-    const ip = req.ip || req.socket.remoteAddress || 'unknown';
-    const now = Date.now();
-    if (ipRateMap.size >= MAX_RATE_MAP_SIZE) {
-      for (const [key, val] of ipRateMap.entries()) {
-        if (now > val.resetAt) ipRateMap.delete(key);
-      }
-      if (ipRateMap.size >= MAX_RATE_MAP_SIZE) {
-        const oldestKey = ipRateMap.keys().next().value;
-        if (oldestKey) ipRateMap.delete(oldestKey);
-      }
-    }
-    let entry = ipRateMap.get(ip);
-    if (!entry || now > entry.resetAt) {
-      entry = { count: 0, resetAt: now + RATE_LIMIT_WINDOW_MS };
-      ipRateMap.set(ip, entry);
-    }
-    entry.count++;
+    const ip = normalizeClientIp(req.ip || req.socket.remoteAddress);
+    const isDiagnosticsRead = req.path === '/security-status';
 
-    const remaining = Math.max(0, RATE_LIMIT_MAX_REQUESTS - entry.count);
-    res.setHeader('X-RateLimit-Limit', String(RATE_LIMIT_MAX_REQUESTS));
-    res.setHeader('X-RateLimit-Remaining', String(remaining));
-    res.setHeader('X-RateLimit-Reset', String(Math.ceil(entry.resetAt / 1000)));
+    const globalDecision = isDiagnosticsRead
+      ? globalSlidingLimiter.peek(ip)
+      : globalSlidingLimiter.consume(ip);
 
-    if (entry.count > RATE_LIMIT_MAX_REQUESTS) {
-      const retryAfter = Math.ceil((entry.resetAt - now) / 1000);
-      res.setHeader('Retry-After', String(retryAfter));
+    res.setHeader('X-RateLimit-Limit', String(globalDecision.limit));
+    res.setHeader('X-RateLimit-Remaining', String(globalDecision.remaining));
+    res.setHeader(
+      'X-RateLimit-Reset',
+      String(Math.ceil(globalDecision.resetAtMs / 1000))
+    );
+    res.setHeader(
+      'X-RateLimit-Policy',
+      'ip-sliding-window;w=60;limit=90, ai-token-bucket;burst=24, upload-leaky-bucket;cap=8'
+    );
+
+    if (!globalDecision.allowed) {
+      res.setHeader('X-RateLimit-Strategy', 'sliding-window');
+      res.setHeader('Retry-After', String(globalDecision.retryAfterSeconds));
       return res.status(429).json({
-        error: 'Rate limit exceeded. Please wait before sending more requests.',
+        error:
+          'Global IP sliding-window rate limit exceeded. Please wait briefly before retrying.',
       });
+    }
+
+    if (req.path === '/parse-resume') {
+      const leakyDecision = resumeLeakyLimiter.consume(ip);
+      if (!leakyDecision.allowed) {
+        res.setHeader('X-RateLimit-Strategy', 'leaky-bucket');
+        res.setHeader('Retry-After', String(leakyDecision.retryAfterSeconds));
+        return res.status(429).json({
+          error:
+            'Resume upload queue is busy (leaky-bucket smoothing active). Please retry in a few seconds.',
+        });
+      }
+    } else if (AI_TOKEN_ROUTES.has(req.path)) {
+      const tokenDecision = aiTokenBucketLimiter.consume(ip);
+      if (!tokenDecision.allowed) {
+        res.setHeader('X-RateLimit-Strategy', 'token-bucket');
+        res.setHeader('Retry-After', String(tokenDecision.retryAfterSeconds));
+        return res.status(429).json({
+          error:
+            'AI burst token bucket exhausted. Wait a few seconds for tokens to refill.',
+        });
+      }
     }
 
     if (req.body && typeof req.body === 'object') {
@@ -361,11 +410,10 @@ async function startServer() {
 
   // Live Security & Encryption Diagnostics Endpoint
   app.get('/api/security-status', (req, res) => {
-    const ip = req.ip || req.socket.remoteAddress || 'unknown';
-    const entry = ipRateMap.get(ip);
-    const remaining = entry
-      ? Math.max(0, RATE_LIMIT_MAX_REQUESTS - entry.count)
-      : RATE_LIMIT_MAX_REQUESTS;
+    const ip = normalizeClientIp(req.ip || req.socket.remoteAddress);
+    const sliding = globalSlidingLimiter.peek(ip);
+    const aiTokens = aiTokenBucketLimiter.peek(ip);
+    const uploadQueue = resumeLeakyLimiter.peek(ip);
 
     res.json({
       tlsEncrypted:
@@ -377,9 +425,23 @@ async function startServer() {
       inputSanitizationActive: true,
       geminiServerProxied: true,
       rateLimit: {
-        limit: RATE_LIMIT_MAX_REQUESTS,
-        remaining,
+        limit: sliding.limit,
+        remaining: sliding.remaining,
         windowSeconds: RATE_LIMIT_WINDOW_MS / 1000,
+        strategiesActive: [
+          'IP-Based Isolation',
+          'Sliding Window Counter',
+          'Token Bucket (AI)',
+          'Leaky Bucket (Uploads)',
+        ],
+        aiTokenBucket: {
+          capacity: AI_TOKEN_BUCKET_CAPACITY,
+          remaining: aiTokens.remaining,
+        },
+        resumeLeakyBucket: {
+          capacity: RESUME_LEAKY_CAPACITY,
+          remaining: uploadQueue.remaining,
+        },
       },
       headersActive: [
         'Strict-Transport-Security',
@@ -388,6 +450,7 @@ async function startServer() {
         'Referrer-Policy: no-referrer',
         'Permissions-Policy',
         'Cache-Control: no-store',
+        'X-RateLimit-Policy',
       ],
       checkedAt: new Date().toISOString(),
     });

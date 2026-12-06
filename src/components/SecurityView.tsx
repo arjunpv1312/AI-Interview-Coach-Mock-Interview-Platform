@@ -32,6 +32,15 @@ interface ServerSecurityStatus {
     limit: number;
     remaining: number;
     windowSeconds: number;
+    strategiesActive?: string[];
+    aiTokenBucket?: {
+      capacity: number;
+      remaining: number;
+    };
+    resumeLeakyBucket?: {
+      capacity: number;
+      remaining: number;
+    };
   };
   headersActive: string[];
   checkedAt: string;
@@ -382,9 +391,20 @@ export function SecurityView({
               value="Cache-Control: no-store, private"
             />
             <AuditRow
-              label="XSS &amp; Rate Protection"
-              value="Recursive input scrubber + 60 req/min limit"
+              label="Rate Limit Protection"
+              value={
+                serverAudit?.rateLimit?.strategiesActive
+                  ? serverAudit.rateLimit.strategiesActive.join(' · ')
+                  : 'IP Sliding Window + Token & Leaky Buckets'
+              }
             />
+            {serverAudit?.rateLimit?.aiTokenBucket &&
+              serverAudit?.rateLimit?.resumeLeakyBucket && (
+                <AuditRow
+                  label="Live AI & Upload Quotas"
+                  value={`${serverAudit.rateLimit.aiTokenBucket.remaining}/${serverAudit.rateLimit.aiTokenBucket.capacity} AI tokens · ${serverAudit.rateLimit.resumeLeakyBucket.remaining}/${serverAudit.rateLimit.resumeLeakyBucket.capacity} upload slots`}
+                />
+              )}
           </div>
         </div>
       </div>
