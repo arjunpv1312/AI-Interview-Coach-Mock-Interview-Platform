@@ -444,13 +444,19 @@ export class DifficultyOrchestrator {
   }
 
   public static orchestrate(input: OrchestratorInput): OrchestratedDifficultyPlan {
-    const playbook = getCompanyPlaybook(input.company);
+    const cleanCompanyInput = (input.company || 'Google')
+      .replace(/[\u0000-\u001f\u007f]/g, ' ')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .trim()
+      .slice(0, 80);
+    const playbook = getCompanyPlaybook(cleanCompanyInput);
     const calibration = getLevelCalibration(
       input.experienceYears,
       input.userDifficulty || 'Medium'
     );
     const { tier: baseTier, companyBarOffset, roleWeightOffset } = this.resolveTierNumber({
-      company: input.company,
+      company: cleanCompanyInput,
       role: input.role,
       experienceYears: input.experienceYears,
       userDifficulty: input.userDifficulty,
@@ -510,13 +516,17 @@ export class DifficultyOrchestrator {
 
     const safeFocusTopics = input.focusTopics
       ? input.focusTopics
-          .replace(/[\u0000-\u001f\u007f<>]/g, ' ')
+          .replace(/[\u0000-\u001f\u007f]/g, ' ')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
           .replace(/\s+/g, ' ')
           .trim()
           .slice(0, 240)
       : '';
     const safeRole = (input.role || 'Software Engineer')
-      .replace(/[\u0000-\u001f\u007f<>]/g, ' ')
+      .replace(/[\u0000-\u001f\u007f]/g, ' ')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
       .trim()
       .slice(0, 100);
 

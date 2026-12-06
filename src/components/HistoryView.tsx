@@ -63,19 +63,27 @@ export function HistoryView({ user, onNavigate }: HistoryViewProps) {
     return 'text-rose-700 dark:text-rose-400';
   };
 
+  const escapeCsvCell = (value: unknown): string => {
+    const str = String(value ?? '').replace(/\0/g, '');
+    const neutralized = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+    return `"${neutralized.replace(/"/g, '""')}"`;
+  };
+
   const handleExportCSV = () => {
     if (!pastSessions.length) return;
 
     const headers = ['Date', 'Company', 'Role', 'Score', 'Probability', 'Resume'];
     const rows = pastSessions.map((session) => [
-      session.date
-        ? format(parseISO(session.date), 'yyyy-MM-dd HH:mm:ss')
-        : 'Unknown Date',
-      `"${session.company.replace(/"/g, '""')}"`,
-      `"${session.role.replace(/"/g, '""')}"`,
-      session.score,
-      `"${session.crackProbability}"`,
-      `"${(session.resumeUsed || 'None').replace(/"/g, '""')}"`,
+      escapeCsvCell(
+        session.date
+          ? format(parseISO(session.date), 'yyyy-MM-dd HH:mm:ss')
+          : 'Unknown Date'
+      ),
+      escapeCsvCell(session.company),
+      escapeCsvCell(session.role),
+      escapeCsvCell(session.score),
+      escapeCsvCell(session.crackProbability),
+      escapeCsvCell(session.resumeUsed || 'None'),
     ]);
 
     const csvContent = [

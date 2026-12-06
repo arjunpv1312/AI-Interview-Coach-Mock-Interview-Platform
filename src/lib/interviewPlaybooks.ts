@@ -704,7 +704,12 @@ const COMPANY_DOMAIN_MAP: Record<string, keyof typeof DOMAIN_ARCHETYPES> = {
 };
 
 export function getCompanyPlaybook(company: string): CompanyPlaybook {
-  const cleanName = (company || 'Google').trim();
+  const cleanName = (company || 'Google')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .trim()
+    .slice(0, 80) || 'Google';
   const key = normalizeKey(cleanName);
   if (NORMALIZED_FLAGSHIPS[key]) {
     return NORMALIZED_FLAGSHIPS[key];

@@ -23,11 +23,24 @@ export function PublicCertificateView() {
     try {
       const params = new URLSearchParams(window.location.search);
       const dataStr = params.get('cert');
-      if (dataStr) {
-        setCertData(JSON.parse(atob(dataStr)));
-      } else {
+      if (!dataStr || dataStr.length > 2048) {
         window.location.href = '/';
+        return;
       }
+      const rawParsed = JSON.parse(atob(dataStr));
+      if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
+        window.location.href = '/';
+        return;
+      }
+      const cleanField = (val: unknown, fallback: string) =>
+        typeof val === 'string'
+          ? val.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 120) || fallback
+          : fallback;
+      setCertData({
+        name: cleanField((rawParsed as Record<string, unknown>).name, 'Candidate'),
+        title: cleanField((rawParsed as Record<string, unknown>).title, 'Achievement'),
+        date: cleanField((rawParsed as Record<string, unknown>).date, 'Verified'),
+      });
     } catch {
       window.location.href = '/';
     }
@@ -41,8 +54,10 @@ export function PublicCertificateView() {
         pixelRatio: 2,
         backgroundColor: isDark ? '#000000' : '#ffffff',
       });
+      const safeFilePart = (s: string) =>
+        s.replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 48) || 'Export';
       const link = document.createElement('a');
-      link.download = `Certificate_${certData.title.replace(/\s+/g, '_')}_${certData.name.replace(/\s+/g, '_')}.png`;
+      link.download = `Certificate_${safeFilePart(certData.title)}_${safeFilePart(certData.name)}.png`;
       link.href = dataUrl;
       link.click();
     } catch (err) {

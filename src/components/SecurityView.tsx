@@ -33,6 +33,11 @@ interface ServerSecurityStatus {
     remaining: number;
     windowSeconds: number;
     strategiesActive?: string[];
+    aiWindow15m?: {
+      limit: number;
+      remaining: number;
+      windowSeconds: number;
+    };
     aiTokenBucket?: {
       capacity: number;
       remaining: number;
@@ -402,7 +407,7 @@ export function SecurityView({
               serverAudit?.rateLimit?.resumeLeakyBucket && (
                 <AuditRow
                   label="Live AI & Upload Quotas"
-                  value={`${serverAudit.rateLimit.aiTokenBucket.remaining}/${serverAudit.rateLimit.aiTokenBucket.capacity} AI tokens · ${serverAudit.rateLimit.resumeLeakyBucket.remaining}/${serverAudit.rateLimit.resumeLeakyBucket.capacity} upload slots`}
+                  value={`${serverAudit.rateLimit.aiWindow15m ? `${serverAudit.rateLimit.aiWindow15m.remaining}/${serverAudit.rateLimit.aiWindow15m.limit} AI (15m) · ` : ''}${serverAudit.rateLimit.aiTokenBucket.remaining}/${serverAudit.rateLimit.aiTokenBucket.capacity} burst · ${serverAudit.rateLimit.resumeLeakyBucket.remaining}/${serverAudit.rateLimit.resumeLeakyBucket.capacity} uploads`}
                 />
               )}
           </div>

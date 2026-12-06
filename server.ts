@@ -36,12 +36,19 @@ function getCachedAiClient(apiKey: string): GoogleGenAI {
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQUESTS = 90;
+const AI_WINDOW_15M_MS = 15 * 60_000;
+const AI_WINDOW_15M_MAX = 60;
 const AI_TOKEN_BUCKET_CAPACITY = 24;
 const RESUME_LEAKY_CAPACITY = 8;
 
 const globalSlidingLimiter = new SlidingWindowLimiter(
   RATE_LIMIT_MAX_REQUESTS,
   RATE_LIMIT_WINDOW_MS,
+  5000
+);
+const aiQuarterHourLimiter = new SlidingWindowLimiter(
+  AI_WINDOW_15M_MAX,
+  AI_WINDOW_15M_MS,
   5000
 );
 const aiTokenBucketLimiter = new TokenBucketLimiter(
@@ -80,8 +87,116 @@ function sanitizeForPrompt(value: unknown, maxLen = 2000): string {
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
     .replace(/<\/?untrusted_[^>]*>/gi, '[delimiter]')
     .replace(/<\/?system[^>]*>/gi, '[delimiter]')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
     .slice(0, maxLen)
     .trim();
+}
+
+function detectUnsafePayload(
+  value: unknown,
+  skipKeys = new Set(['base64Data']),
+  depth = 0
+): string | null {
+  if (depth > MAX_PAYLOAD_DEPTH) {
+    return 'Payload exceeds maximum allowed nesting depth.';
+  }
+  if (Array.isArray(value)) {
+    if (value.length > 500) {
+      return 'Array payload exceeds maximum allowed item count.';
+    }
+    for (let i = 0; i < value.length; i++) {
+      const err = detectUnsafePayload(value[i], skipKeys, depth + 1);
+      if (err) return err;
+    }
+    return null;
+  }
+  if (value && typeof value === 'object') {
+    const keys = Object.getOwnPropertyNames(value);
+    for (const key of keys) {
+      if (DANGEROUS_KEYS.has(key)) {
+        return `Prohibited prototype-modifying key "${key}" rejected.`;
+      }
+      if (key.startsWith('$')) {
+        return `Prohibited operator key "${key}" rejected.`;
+      }
+      if (!skipKeys.has(key)) {
+        const desc = Object.getOwnPropertyDescriptor(value, key);
+        const err = detectUnsafePayload(desc?.value, skipKeys, depth + 1);
+        if (err) return err;
+      }
+    }
+  }
+  return null;
+}
+
+function hasExecutableOrDisguisedBinarySignature(
+  buffer: Buffer,
+  kind: 'pdf' | 'docx' | 'txt'
+): boolean {
+  if (buffer.byteLength < 2) return false;
+  const b0 = buffer[0];
+  const b1 = buffer[1];
+  const b2 = buffer.byteLength > 2 ? buffer[2] : -1;
+  const b3 = buffer.byteLength > 3 ? buffer[3] : -1;
+
+  // Windows PE / DOS MZ executable
+  if (b0 === 0x4d && b1 === 0x5a) return true;
+  // Linux ELF executable
+  if (b0 === 0x7f && b1 === 0x45 && b2 === 0x4c && b3 === 0x46) return true;
+  // Mach-O 32/64 & universal binaries / Java class
+  const sig4 = buffer.byteLength >= 4 ? buffer.readUInt32BE(0) : 0;
+  if (
+    sig4 === 0xfeedface ||
+    sig4 === 0xfeedfacf ||
+    sig4 === 0xcefaedfe ||
+    sig4 === 0xcffaedfe ||
+    sig4 === 0xcafebabe
+  ) {
+    return true;
+  }
+  // Legacy OLE2 / MSI / binary .doc container
+  if (sig4 === 0xd0cf11e0) return true;
+  // Unix shebang script (#!)
+  if (b0 === 0x23 && b1 === 0x21) return true;
+
+  if (kind === 'txt') {
+    const isUtf16LeBom = b0 === 0xff && b1 === 0xfe;
+    const isUtf16BeBom = b0 === 0xfe && b1 === 0xff;
+    if (!isUtf16LeBom && !isUtf16BeBom) {
+      const sample = buffer.subarray(0, Math.min(buffer.byteLength, 8192));
+      if (sample.includes(0x00)) return true;
+    }
+  }
+
+  return false;
+}
+
+function isSafeHttpsExternalUrl(rawUrl: unknown): string {
+  if (typeof rawUrl !== 'string') return '';
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:') return '';
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '[::1]' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      host.startsWith('169.254.') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal')
+    ) {
+      return '';
+    }
+    return parsed.toString();
+  } catch {
+    return '';
+  }
 }
 
 function sanitizePayload(
@@ -104,7 +219,7 @@ function sanitizePayload(
   if (value && typeof value === 'object') {
     const out: Record<string, any> = {};
     for (const [k, v] of Object.entries(value)) {
-      if (DANGEROUS_KEYS.has(k)) {
+      if (DANGEROUS_KEYS.has(k) || k.startsWith('$')) {
         continue;
       }
       if (skipKeys.has(k)) {
@@ -321,9 +436,12 @@ async function startServer() {
     next();
   });
 
-  app.use(express.json({ limit: '15mb' }));
+  // Resume uploads allow up to 12 MB JSON envelopes (~8 MB binary base64);
+  // all standard JSON API routes are strictly capped at 2 MB (returning 413 if exceeded).
+  app.use('/api/parse-resume', express.json({ limit: '12mb' }));
+  app.use(express.json({ limit: '2mb' }));
 
-  // Production Cross-Origin Guard + No-Store Cache + Sliding-Window Rate Limit + Sanitizer on /api/*
+  // Production Cross-Origin Guard + No-Store Cache + Layered Rate Limit + Injection Guard on /api/*
   app.use('/api', (req, res, next) => {
     res.setHeader(
       'Cache-Control',
@@ -367,7 +485,7 @@ async function startServer() {
     );
     res.setHeader(
       'X-RateLimit-Policy',
-      'ip-sliding-window;w=60;limit=90, ai-token-bucket;burst=24, upload-leaky-bucket;cap=8'
+      'ip-sliding-window;w=60;limit=90, ai-sliding-15m;w=900;limit=60, ai-token-bucket;burst=24, upload-leaky-bucket;cap=8'
     );
 
     if (!globalDecision.allowed) {
@@ -377,6 +495,23 @@ async function startServer() {
         error:
           'Global IP sliding-window rate limit exceeded. Please wait briefly before retrying.',
       });
+    }
+
+    const isAiRoute =
+      req.path === '/parse-resume' || AI_TOKEN_ROUTES.has(req.path);
+    if (isAiRoute) {
+      const quarterHourDecision = aiQuarterHourLimiter.consume(ip);
+      if (!quarterHourDecision.allowed) {
+        res.setHeader('X-RateLimit-Strategy', 'sliding-window-15m');
+        res.setHeader(
+          'Retry-After',
+          String(quarterHourDecision.retryAfterSeconds)
+        );
+        return res.status(429).json({
+          error:
+            'AI route quota exceeded (60 requests per 15 minutes). Please wait before issuing additional requests.',
+        });
+      }
     }
 
     if (req.path === '/parse-resume') {
@@ -402,6 +537,12 @@ async function startServer() {
     }
 
     if (req.body && typeof req.body === 'object') {
+      const unsafeReason = detectUnsafePayload(req.body);
+      if (unsafeReason) {
+        return res.status(400).json({
+          error: unsafeReason,
+        });
+      }
       req.body = sanitizePayload(req.body);
     }
 
@@ -412,6 +553,7 @@ async function startServer() {
   app.get('/api/security-status', (req, res) => {
     const ip = normalizeClientIp(req.ip || req.socket.remoteAddress);
     const sliding = globalSlidingLimiter.peek(ip);
+    const ai15m = aiQuarterHourLimiter.peek(ip);
     const aiTokens = aiTokenBucketLimiter.peek(ip);
     const uploadQueue = resumeLeakyLimiter.peek(ip);
 
@@ -430,10 +572,16 @@ async function startServer() {
         windowSeconds: RATE_LIMIT_WINDOW_MS / 1000,
         strategiesActive: [
           'IP-Based Isolation',
-          'Sliding Window Counter',
+          'Sliding Window (90/min)',
+          'AI 15m Window (60/15m)',
           'Token Bucket (AI)',
           'Leaky Bucket (Uploads)',
         ],
+        aiWindow15m: {
+          limit: AI_WINDOW_15M_MAX,
+          remaining: ai15m.remaining,
+          windowSeconds: AI_WINDOW_15M_MS / 1000,
+        },
         aiTokenBucket: {
           capacity: AI_TOKEN_BUCKET_CAPACITY,
           remaining: aiTokens.remaining,
@@ -587,12 +735,24 @@ async function startServer() {
         if (buffer.byteLength === 0 || buffer.byteLength > 8 * 1024 * 1024) {
           return res.status(400).json({ error: 'Resume file is empty or exceeds the 8 MB limit.' });
         }
-        if (
-          lowerName.endsWith('.docx') ||
-          mimeType ===
-            'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-        ) {
-          if (buffer.byteLength < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) {
+        const docKind: 'pdf' | 'docx' | 'txt' = isSupportedDocx
+          ? 'docx'
+          : isSupportedPdf
+            ? 'pdf'
+            : 'txt';
+        if (hasExecutableOrDisguisedBinarySignature(buffer, docKind)) {
+          return res.status(400).json({
+            error:
+              'Executable or disguised binary file signature rejected. Please upload a valid PDF, DOCX, or plain-text TXT resume.',
+          });
+        }
+        if (isSupportedDocx) {
+          if (
+            buffer.byteLength < 4 ||
+            buffer[0] !== 0x50 ||
+            buffer[1] !== 0x4b ||
+            (buffer[2] !== 0x03 && buffer[2] !== 0x05 && buffer[2] !== 0x07)
+          ) {
             return res.status(400).json({
               error:
                 'Invalid DOCX container signature. Please verify the file is a valid Word .docx document.',
@@ -600,15 +760,9 @@ async function startServer() {
           }
           const result = await mammoth.extractRawText({ buffer });
           extractedText = sanitizeString(result.value || '').replace(/^\uFEFF/, '');
-        } else if (
-          lowerName.endsWith('.txt') ||
-          mimeType?.startsWith('text/')
-        ) {
+        } else if (isSupportedTxt) {
           extractedText = sanitizeString(decodeTextBuffer(buffer));
-        } else if (
-          lowerName.endsWith('.pdf') ||
-          mimeType === 'application/pdf'
-        ) {
+        } else if (isSupportedPdf) {
           const headerChunk = buffer.subarray(0, 1024).toString('latin1');
           if (!headerChunk.includes('%PDF-')) {
             return res.status(400).json({
@@ -1329,9 +1483,15 @@ Respond ONLY in JSON format:
           },
         ],
       });
+      if (parsed && Array.isArray(parsed.resources)) {
+        parsed.resources = parsed.resources.slice(0, 8).map((r: any) => ({
+          name: typeof r?.name === 'string' ? r.name.slice(0, 140) : 'Documentation',
+          url: isSafeHttpsExternalUrl(r?.url),
+        }));
+      }
       res.json(parsed);
-    } catch (err: any) {
-      console.warn('Learner error', err?.message);
+    } catch {
+      console.warn('Learner error: generation unavailable');
       res.status(500).json({ error: 'Failed to generate learning module.' });
     }
   });
