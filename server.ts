@@ -346,43 +346,146 @@ async function startServer() {
     });
   });
 
+  function decodeTextBuffer(buf: Buffer): string {
+    if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+      return buf.subarray(2).toString('utf16le').replace(/^\uFEFF/, '');
+    }
+    if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+      const swapped = Buffer.from(buf.subarray(2));
+      for (let i = 0; i + 1 < swapped.length; i += 2) {
+        const tmp = swapped[i];
+        swapped[i] = swapped[i + 1];
+        swapped[i + 1] = tmp;
+      }
+      return swapped.toString('utf16le').replace(/^\uFEFF/, '');
+    }
+    return buf.toString('utf-8').replace(/^\uFEFF/, '');
+  }
+
+  function buildFallbackProfileFromText(rawText: string, fileName?: string) {
+    const lines = rawText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const candidateName =
+      lines.find((l) => /^[A-Za-z][A-Za-z\s.'-]{2,42}$/.test(l) && !/@/.test(l)) ||
+      (fileName ? fileName.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ') : 'Candidate');
+
+    const expMatch = rawText.match(/\b(\d{1,2})\+?\s*(?:years?|yrs?)\b/i);
+    const yearsExperience = expMatch ? Math.min(25, Math.max(0, Number(expMatch[1]))) : 2;
+
+    const knownSkills = [
+      'TypeScript', 'JavaScript', 'React', 'Next.js', 'Node.js', 'Express',
+      'Python', 'Go', 'Rust', 'Java', 'C++', 'SQL', 'PostgreSQL', 'Redis',
+      'MongoDB', 'Docker', 'Kubernetes', 'AWS', 'GCP', 'Azure', 'GraphQL',
+      'Kafka', 'Terraform', 'Tailwind CSS', 'WebSockets', 'PyTorch', 'TensorFlow',
+    ];
+    const lowerText = rawText.toLowerCase();
+    const skills = knownSkills.filter((skill) =>
+      lowerText.includes(skill.toLowerCase())
+    );
+
+    const projectLines = lines
+      .filter((l) => l.length > 24 && l.length < 180)
+      .slice(0, 3)
+      .map((l, idx) => ({
+        name: `Resume Highlight 0${idx + 1}`,
+        techStack: skills.slice(0, 4),
+        highlights: l,
+      }));
+
+    const topSkillA = skills[0] || 'your core backend/frontend stack';
+    const topSkillB = skills[1] || 'distributed state management';
+
+    return {
+      candidateName,
+      headline: skills.length
+        ? `Engineer · ${skills.slice(0, 3).join(' / ')}`
+        : 'Software Engineering Candidate',
+      yearsExperience,
+      rawSummary:
+        lines.slice(0, 4).join(' ').slice(0, 320) ||
+        'Extracted locally from uploaded resume text.',
+      skills: skills.length ? skills : ['System Design', 'Problem Solving'],
+      projects: projectLines,
+      experience: [],
+      tailoredAngles: [
+        `Walk through the hardest scaling or latency bottleneck you solved using ${topSkillA}.`,
+        `How did you handle failure recovery, data consistency, and edge cases around ${topSkillB}?`,
+        `Which architecture trade-off on your resume would you redesign today given hindsight?`,
+        `How did you measure reliability or performance impact before and after shipping?`,
+      ],
+    };
+  }
+
   // Ephemeral Zero-Retention Resume Parser (never saved to disk or logged)
   app.post('/api/parse-resume', async (req, res) => {
     let buffer: Buffer | null = null;
     let extractedText = '';
     try {
-      const { fileName, mimeType, base64Data, textContent } = req.body;
+      const { fileName, mimeType, textContent } = req.body;
+      let base64Data: string =
+        typeof req.body?.base64Data === 'string' ? req.body.base64Data : '';
+      if (base64Data.includes('base64,')) {
+        base64Data = base64Data.slice(base64Data.indexOf('base64,') + 7);
+      }
+      base64Data = base64Data.replace(/\s+/g, '');
+
       const apiKey = apiManager.getCurrentKey();
       if (!apiKey) {
         return res.status(500).json({
           error:
-            'Gemini API key is missing in server configuration. Please configure GEMINI_API_KEY.',
+            'Gemini API key is missing in server configuration. Please configure GEMINI_API_KEY in Settings > Secrets.',
         });
       }
 
-      extractedText = (textContent || '').trim();
+      extractedText = typeof textContent === 'string' ? textContent.replace(/^\uFEFF/, '').trim() : '';
       const lowerName = (fileName || '').toLowerCase();
 
+      if (lowerName.endsWith('.doc') && !lowerName.endsWith('.docx')) {
+        return res.status(400).json({
+          error:
+            'Legacy binary .doc files are not supported. Please save or export as .docx, .pdf, or .txt.',
+        });
+      }
+
       if (!extractedText && base64Data) {
-        if (typeof base64Data !== 'string' || base64Data.length > 14_000_000) {
-          return res.status(400).json({ error: 'Invalid or oversized file payload.' });
+        if (base64Data.length > 11_500_000) {
+          return res.status(400).json({ error: 'Resume file exceeds the 8 MB upload limit.' });
         }
         buffer = Buffer.from(base64Data, 'base64');
-        if (buffer.byteLength > 10 * 1024 * 1024) {
-          return res.status(400).json({ error: 'Resume exceeds 10 MB limit.' });
+        if (buffer.byteLength === 0 || buffer.byteLength > 8 * 1024 * 1024) {
+          return res.status(400).json({ error: 'Resume file is empty or exceeds the 8 MB limit.' });
         }
         if (
           lowerName.endsWith('.docx') ||
           mimeType ===
             'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
         ) {
+          if (buffer.byteLength < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) {
+            return res.status(400).json({
+              error:
+                'Invalid DOCX container signature. Please verify the file is a valid Word .docx document.',
+            });
+          }
           const result = await mammoth.extractRawText({ buffer });
-          extractedText = sanitizeString(result.value || '');
+          extractedText = sanitizeString(result.value || '').replace(/^\uFEFF/, '');
         } else if (
           lowerName.endsWith('.txt') ||
           mimeType?.startsWith('text/')
         ) {
-          extractedText = sanitizeString(buffer.toString('utf-8'));
+          extractedText = sanitizeString(decodeTextBuffer(buffer));
+        } else if (
+          lowerName.endsWith('.pdf') ||
+          mimeType === 'application/pdf'
+        ) {
+          const headerChunk = buffer.subarray(0, 1024).toString('latin1');
+          if (!headerChunk.includes('%PDF-')) {
+            return res.status(400).json({
+              error:
+                'Invalid PDF file header. Please verify the file is a non-corrupted PDF document.',
+            });
+          }
         }
       }
 
@@ -412,81 +515,158 @@ Generate 4 specific "tailoredAngles" representing sharp, realistic interview que
       } else {
         return res.status(400).json({
           error:
-            'Could not read resume content. Please upload a valid PDF, DOCX, or TXT file.',
+            'Could not read resume content. Please upload a valid non-empty PDF, DOCX, or TXT file.',
         });
       }
 
-      const response = await generateContentWithRetry({
-        model: 'gemini-4-hydrogen',
-        contents,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              candidateName: { type: Type.STRING },
-              headline: { type: Type.STRING },
-              yearsExperience: { type: Type.NUMBER },
-              rawSummary: { type: Type.STRING },
-              skills: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              projects: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    name: { type: Type.STRING },
-                    techStack: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
+      let parsed: any = null;
+      let usedSmartFallback = false;
+      let fallbackWarning: string | undefined;
+
+      try {
+        const response = await generateContentWithRetry(
+          {
+            model: 'gemini-4-hydrogen',
+            contents,
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  candidateName: { type: Type.STRING },
+                  headline: { type: Type.STRING },
+                  yearsExperience: { type: Type.NUMBER },
+                  rawSummary: { type: Type.STRING },
+                  skills: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                  projects: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        name: { type: Type.STRING },
+                        techStack: {
+                          type: Type.ARRAY,
+                          items: { type: Type.STRING },
+                        },
+                        highlights: { type: Type.STRING },
+                      },
                     },
-                    highlights: { type: Type.STRING },
+                  },
+                  experience: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        role: { type: Type.STRING },
+                        company: { type: Type.STRING },
+                        duration: { type: Type.STRING },
+                        impact: { type: Type.STRING },
+                      },
+                    },
+                  },
+                  tailoredAngles: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
                   },
                 },
-              },
-              experience: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    role: { type: Type.STRING },
-                    company: { type: Type.STRING },
-                    duration: { type: Type.STRING },
-                    impact: { type: Type.STRING },
-                  },
-                },
-              },
-              tailoredAngles: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
               },
             },
           },
-        },
-      });
+          45000
+        );
 
-      const parsed = safeJsonParse(response?.text || '{}', null);
+        parsed = safeJsonParse(response?.text || '{}', null);
+      } catch (aiErr: any) {
+        const msg = String(aiErr?.message || aiErr || '');
+        if (
+          msg.includes('API_KEY_INVALID') ||
+          msg.includes('PERMISSION_DENIED') ||
+          msg.includes('403') ||
+          msg.includes('Missing API Key')
+        ) {
+          return res.status(403).json({
+            error:
+              'Gemini API key was rejected. Please verify your GEMINI_API_KEY in Settings > Secrets.',
+          });
+        }
+        if (extractedText) {
+          parsed = buildFallbackProfileFromText(extractedText, fileName);
+          usedSmartFallback = true;
+          fallbackWarning =
+            msg.includes('429') || msg.includes('Quota') || msg.includes('ResourceExhausted')
+              ? 'Gemini quota limit reached — structured profile was extracted directly from your document text.'
+              : 'AI extraction timed out — structured profile was recovered directly from your document text.';
+        } else {
+          const isQuota =
+            msg.includes('429') || msg.includes('Quota') || msg.includes('ResourceExhausted');
+          return res.status(isQuota ? 429 : 504).json({
+            error: isQuota
+              ? 'AI quota temporarily exhausted while reading PDF. Wait briefly or upload DOCX/TXT.'
+              : 'PDF analysis timed out. Try a smaller/selectable-text PDF or upload DOCX/TXT.',
+          });
+        }
+      }
+
+      if (
+        (!parsed ||
+          !Array.isArray(parsed.skills) ||
+          parsed.skills.length === 0 ||
+          !parsed.rawSummary) &&
+        extractedText
+      ) {
+        const fb = buildFallbackProfileFromText(extractedText, fileName);
+        parsed = {
+          ...fb,
+          ...(parsed || {}),
+          candidateName: parsed?.candidateName || fb.candidateName,
+          headline: parsed?.headline || fb.headline,
+          rawSummary: parsed?.rawSummary || fb.rawSummary,
+          skills:
+            Array.isArray(parsed?.skills) && parsed.skills.length > 0
+              ? parsed.skills
+              : fb.skills,
+          projects:
+            Array.isArray(parsed?.projects) && parsed.projects.length > 0
+              ? parsed.projects
+              : fb.projects,
+          tailoredAngles:
+            Array.isArray(parsed?.tailoredAngles) && parsed.tailoredAngles.length > 0
+              ? parsed.tailoredAngles
+              : fb.tailoredAngles,
+        };
+        usedSmartFallback = true;
+        fallbackWarning =
+          fallbackWarning ||
+          'Supplemented sparse fields directly from your extracted resume text.';
+      }
+
       if (!parsed || (!parsed.skills?.length && !parsed.rawSummary)) {
         return res.status(422).json({
           error:
-            'Resume parsed with insufficient text. Please ensure the file is not an empty or corrupted scan.',
+            'Resume contained insufficient selectable text. If this is an image-only scan, export a text-based PDF, DOCX, or TXT file.',
         });
       }
 
+      const rawYears =
+        typeof parsed.yearsExperience === 'number' && Number.isFinite(parsed.yearsExperience)
+          ? parsed.yearsExperience
+          : 2;
+      const cleanYearsExperience = Math.min(50, Math.max(0, Math.round(rawYears * 10) / 10));
+
       res.json({
+        extractionMode: usedSmartFallback ? 'smart-fallback' : 'gemini-ai',
+        warning: fallbackWarning,
         profile: {
           id: randomUUID().replace(/-/g, '').slice(0, 12),
           fileName: fileName || 'resume',
           uploadedAt: new Date().toISOString(),
           candidateName: parsed.candidateName || 'Candidate',
           headline: parsed.headline || 'Software Candidate',
-          yearsExperience:
-            typeof parsed.yearsExperience === 'number'
-              ? parsed.yearsExperience
-              : 2,
+          yearsExperience: cleanYearsExperience,
           skills: Array.isArray(parsed.skills) ? parsed.skills.slice(0, 24) : [],
           projects: Array.isArray(parsed.projects)
             ? parsed.projects.slice(0, 6)
@@ -1001,10 +1181,10 @@ Respond ONLY in JSON format:
 
   app.post('/api/horizon-research', async (req, res) => {
     try {
-      const { domainTopic } = req.body;
+      const rawTopic = req.body?.topic ?? req.body?.domainTopic;
       const cleanTopic =
-        typeof domainTopic === 'string' && domainTopic.trim()
-          ? domainTopic.trim().slice(0, 120)
+        typeof rawTopic === 'string' && rawTopic.trim()
+          ? rawTopic.trim().slice(0, 120)
           : 'Ephemeral Semantic Web Applications & Self-Healing Algorithms in Year 5026';
 
       const apiKey = apiManager.getCurrentKey();
@@ -1015,14 +1195,14 @@ Respond ONLY in JSON format:
       const prompt = `You are a Principal Computer Science & Future Systems Researcher projecting computing 3,000 years into the future (Year 5026) from grounded 2026 physics and computer science first principles.
 Synthesize a deep research dossier on: "${cleanTopic}".
 
-Analyze concrete architectural shifts from naive brute-force approaches -> optimal 2026 engineering -> Year 5026 post-silicon computing:
+Analyze concrete architectural shifts from optimal 2026 engineering -> Year 5026 post-silicon computing:
 1. eraTitle: Concise technical title for the Year 5026 paradigm
 2. substrateShift: How physical compute, energy (Landauer limit), and memory operate in 5026
 3. algorithmBreakthrough: How algorithms eliminate brute force via proof-carrying code, sub-linear indexing, and self-healing invariants
 4. applicationForm: What a "website" or "application" looks like after 3,000 years (ephemeral semantic surfaces vs static apps)
 5. humanAiSymbiosis: How human engineers and autonomous AI meshes collaborate
-6. paradigmComparisons: Array of 3 objects with keys "dimension", "naive2026", "optimal2026", "horizon5026"
-7. frontierInterviewQuestions: Array of 3 deep architectural interview questions testing these concepts, each with "question", "testsConcept", and "tierHint"
+6. paradigmComparisons: Array of 3 objects with keys "dimension", "year2026", "year5026"
+7. frontierInterviewQuestions: Array of 3 deep architectural interview questions testing these concepts, each with "question" and "whyItMatters"
 
 Return ONLY valid JSON matching this schema.`;
 
@@ -1039,6 +1219,7 @@ Return ONLY valid JSON matching this schema.`;
       );
 
       const fallback = {
+        topic: cleanTopic,
         eraTitle: `Year 5026 Projection · ${cleanTopic}`,
         substrateShift:
           'Computation approaches reversible thermodynamic limits on optical-topological lattices, eliminating thermal bottlenecks of 21st-century silicon.',
@@ -1051,41 +1232,36 @@ Return ONLY valid JSON matching this schema.`;
         paradigmComparisons: [
           {
             dimension: 'Complexity & Verification',
-            naive2026: 'Brute-force scans & manual test suites',
-            optimal2026: 'Indexed O(log N) structures & typed invariants',
-            horizon5026: 'Zero-knowledge proof-carrying intent graphs',
+            year2026: 'Indexed O(log N) structures & typed invariants',
+            year5026: 'Zero-knowledge proof-carrying intent graphs',
           },
           {
             dimension: 'Interface Lifecycle',
-            naive2026: 'Static bundled pages & client polling',
-            optimal2026: 'Reactive edge-streamed components',
-            horizon5026: 'Ephemeral semantic synthesis on demand',
+            year2026: 'Reactive edge-streamed components',
+            year5026: 'Ephemeral semantic synthesis on demand',
           },
           {
             dimension: 'Fault Tolerance',
-            naive2026: 'Manual incident paging & restarts',
-            optimal2026: 'Circuit breakers & multi-region failover',
-            horizon5026: 'Autonomous topological self-healing meshes',
+            year2026: 'Circuit breakers & multi-region failover',
+            year5026: 'Autonomous topological self-healing meshes',
           },
         ],
         frontierInterviewQuestions: [
           {
             question:
               'If runtime latency approaches physical light-speed limits across planetary nodes, how do you design an intent-compiled system that preserves linearizability without blocking local user sovereignty?',
-            testsConcept: 'Locality-First Consensus & Speculative Proof Graphs',
-            tierHint: 'Tier 9–10 · Principal / Distinguished Architect',
+            whyItMatters: 'Tests locality-first consensus & causal proof graphs at Tier 9-10 depth.',
           },
           {
             question:
               'When interfaces are synthesized ephemerally per user intent rather than shipped as fixed codebases, how do you enforce deterministic accessibility, WCAG legibility, and zero-trust data boundaries?',
-            testsConcept: 'Invariant-Bounded Generative UI Governance',
-            tierHint: 'Tier 7–8 · Staff Systems Architect',
+            whyItMatters: 'Evaluates invariant-bounded generative UI governance & privacy isolation.',
           },
         ],
       };
 
       const parsed = safeJsonParse(response?.text || '', fallback);
-      res.json({ ...fallback, ...parsed });
+      res.json({ ...fallback, ...parsed, topic: cleanTopic });
     } catch (err: any) {
       console.warn('Horizon research error:', err?.message);
       res.status(500).json({ error: 'Unable to synthesize Year 5026 dossier.' });

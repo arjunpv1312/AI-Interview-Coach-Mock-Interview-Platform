@@ -55,6 +55,7 @@ export function SetupView({
   const [isDragging, setIsDragging] = useState(false);
   const [parsing, setParsing] = useState(false);
   const [parseError, setParseError] = useState('');
+  const [parseNotice, setParseNotice] = useState('');
   const [saveToProfile, setSaveToProfile] = useState(true);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -89,21 +90,36 @@ export function SetupView({
 
   const handleResumeFile = async (file: File) => {
     setParseError('');
+    setParseNotice('');
     const lower = file.name.toLowerCase();
     const isValidExt =
       lower.endsWith('.pdf') ||
       lower.endsWith('.docx') ||
       lower.endsWith('.txt');
     if (!isValidExt) {
-      setParseError('Please upload a PDF, DOCX, or TXT resume file.');
+      setParseError(
+        lower.endsWith('.doc')
+          ? 'Legacy .doc files are unsupported. Save or export as .docx, .pdf, or .txt.'
+          : 'Please upload a PDF, DOCX, or TXT resume file.'
+      );
+      if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
-    if (file.size > 10 * 1024 * 1024) {
-      setParseError('Resume file must be under 10 MB.');
+    if (file.size === 0) {
+      setParseError('The selected file is empty.');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setParseError('Resume file must be 8 MB or smaller.');
+      if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
 
     setParsing(true);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 48_000);
+
     try {
       const payload: any = {
         fileName: file.name,
@@ -119,13 +135,32 @@ export function SetupView({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+        signal: controller.signal,
       });
-      const data = await res.json();
+
+      const rawBody = await res.text();
+      let data: any = {};
+      try {
+        data = rawBody ? JSON.parse(rawBody) : {};
+      } catch {
+        throw new Error(
+          res.status === 413
+            ? 'Resume payload exceeded server upload limit. Try a file under 8 MB.'
+            : `Unexpected server response (HTTP ${res.status}). Please retry.`
+        );
+      }
+
       if (!res.ok || data.error || !data.profile) {
-        throw new Error(data.error || 'Could not parse resume.');
+        throw new Error(
+          data.error || `Could not parse resume (HTTP ${res.status}).`
+        );
       }
 
       const parsedProfile: ResumeProfile = data.profile;
+      if (data.warning) {
+        setParseNotice(String(data.warning));
+      }
+
       setConfig((prev) => ({
         ...prev,
         resumeProfile: parsedProfile,
@@ -139,9 +174,19 @@ export function SetupView({
         onSaveResume(parsedProfile);
       }
     } catch (err: any) {
-      setParseError(err?.message || 'Failed to parse resume.');
+      if (err?.name === 'AbortError') {
+        setParseError(
+          'Resume parsing timed out after 48s. Try a smaller PDF or upload as DOCX/TXT.'
+        );
+      } else {
+        setParseError(err?.message || 'Failed to parse resume.');
+      }
     } finally {
+      window.clearTimeout(timeoutId);
       setParsing(false);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
     }
   };
 
@@ -288,13 +333,13 @@ export function SetupView({
                       : 'Upload PDF, DOCX, or TXT Resume'}
                   </div>
                   <p className="text-xs text-[#5a5170] dark:text-[#a69cbe]">
-                    Drag and drop or browse · Max 10 MB
+                    Drag and drop or browse · Max 8 MB
                   </p>
                 </div>
               )}
             </div>
 
-            <div aria-live="polite">
+            <div aria-live="polite" className="space-y-2">
               {parseError && (
                 <div
                   role="alert"
@@ -302,6 +347,15 @@ export function SetupView({
                 >
                   <AlertCircle size={15} className="shrink-0" />
                   <span>{parseError}</span>
+                </div>
+              )}
+              {parseNotice && (
+                <div
+                  role="status"
+                  className="p-3 rounded-xl bg-violet-500/10 border border-violet-500/40 text-violet-800 dark:text-violet-200 text-xs flex items-center gap-2"
+                >
+                  <Sparkles size={15} className="shrink-0" />
+                  <span>{parseNotice}</span>
                 </div>
               )}
             </div>

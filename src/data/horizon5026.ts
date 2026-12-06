@@ -286,3 +286,463 @@ export const CURRENT_2026_TRACKS: FrontierTrack[] = [
   },
 ];
 
+export type TemporalDomainId =
+  | 'compute'
+  | 'algorithms'
+  | 'ai-mesh'
+  | 'applications'
+  | 'sovereignty';
+
+export interface TemporalDiscoveryNode {
+  id: string;
+  eraYear: 2026 | 3026 | 4026 | 5026;
+  domain: TemporalDomainId;
+  domainLabel: string;
+  name: string;
+  maturity: 'Production' | 'Emerging' | 'Discovered' | 'Theoretical';
+  complexityOrMetric: string;
+  summary: string;
+  breakthroughMechanism: string;
+  applicationImpact: string;
+  prerequisiteIds: string[];
+  interviewPromptSeed: {
+    company: string;
+    role: string;
+    type: 'System Design' | 'Technical' | 'Behavioural';
+    difficulty: 'Medium' | 'Hard';
+    experience: number;
+    focusTopics: string;
+  };
+}
+
+export const TEMPORAL_DOMAINS: {
+  id: TemporalDomainId;
+  label: string;
+  shortLabel: string;
+}[] = [
+  { id: 'compute', label: 'Compute Substrate', shortLabel: 'Substrate' },
+  { id: 'algorithms', label: 'Algorithmic Synthesis', shortLabel: 'Algorithms' },
+  { id: 'ai-mesh', label: 'Autonomous AI Meshes', shortLabel: 'AI Mesh' },
+  { id: 'applications', label: 'Application Delivery', shortLabel: 'Apps & UI' },
+  { id: 'sovereignty', label: 'Zero-Knowledge Custody', shortLabel: 'Security' },
+];
+
+export const TEMPORAL_DISCOVERY_NODES: TemporalDiscoveryNode[] = [
+  // Epoch 2026 (Production Baseline)
+  {
+    id: 'silicon-cmos-2026',
+    eraYear: 2026,
+    domain: 'compute',
+    domainLabel: 'Compute Substrate',
+    name: '3nm FinFET & HBM3e Clusters',
+    maturity: 'Production',
+    complexityOrMetric: '~10^-11 J / bit op',
+    summary:
+      'Irreversible CMOS transistor switching bound by thermal dissipation envelopes and copper interconnect latency.',
+    breakthroughMechanism:
+      'Chiplets stacked over silicon interposers maximize local bandwidth while fighting dark-silicon power walls.',
+    applicationImpact:
+      'Requires explicit memory hierarchies, cold-start warming, and server cluster autoscaling.',
+    prerequisiteIds: [],
+    interviewPromptSeed: {
+      company: 'Nvidia',
+      role: 'Staff Systems Engineer',
+      type: 'System Design',
+      difficulty: 'Hard',
+      experience: 8,
+      focusTopics: 'HBM bandwidth bottlenecks, NUMA-aware scheduling, and GPU cluster interconnects',
+    },
+  },
+  {
+    id: 'hnsw-raft-2026',
+    eraYear: 2026,
+    domain: 'algorithms',
+    domainLabel: 'Algorithmic Synthesis',
+    name: 'HNSW Indexing & Raft Quorums',
+    maturity: 'Production',
+    complexityOrMetric: 'O(log N) search · O(N) quorum',
+    summary:
+      'Classical optimal retrieval and strong-consistency consensus replacing quadratic brute-force scans and global two-phase locks.',
+    breakthroughMechanism:
+      'Multi-layer navigable small-world proximity graphs paired with leader-lease quorum heartbeats.',
+    applicationImpact:
+      'Powers sub-15ms vector search and regionally resilient transactional databases.',
+    prerequisiteIds: [],
+    interviewPromptSeed: {
+      company: 'Google',
+      role: 'Senior Software Engineer',
+      type: 'Technical',
+      difficulty: 'Hard',
+      experience: 7,
+      focusTopics: 'HNSW recall vs latency trade-offs, Raft leader leases, and split-brain prevention',
+    },
+  },
+  {
+    id: 'tool-agents-2026',
+    eraYear: 2026,
+    domain: 'ai-mesh',
+    domainLabel: 'Autonomous AI Meshes',
+    name: 'Server-Proxied Reasoning Agents',
+    maturity: 'Production',
+    complexityOrMetric: 'Bounded tool-call loops',
+    summary:
+      'Stateless structured-schema LLM orchestrators guarded by server rate limiters and deterministic validators.',
+    breakthroughMechanism:
+      'Separates reasoning generation from typed schema enforcement and explicit human confirmation gates.',
+    applicationImpact:
+      'Adapts live interview difficulty dynamically without exposing upstream credentials or raw system prompts.',
+    prerequisiteIds: [],
+    interviewPromptSeed: {
+      company: 'Anthropic',
+      role: 'Staff AI Engineer',
+      type: 'System Design',
+      difficulty: 'Medium',
+      experience: 7,
+      focusTopics: 'Deterministic tool boundaries, prompt injection isolation, and quota-resilient routing',
+    },
+  },
+  {
+    id: 'spa-edge-2026',
+    eraYear: 2026,
+    domain: 'applications',
+    domainLabel: 'Application Delivery',
+    name: 'Reactive Edge Web Applications',
+    maturity: 'Production',
+    complexityOrMetric: 'O(Delta) DOM updates',
+    summary:
+      'Componentized SPAs with compositor-only animations, WCAG AA contrast tokens, and zero-retention parsing routes.',
+    breakthroughMechanism:
+      'Fine-grained state diffing eliminates full-page reloads while keeping accessible keyboard/screen-reader trees intact.',
+    applicationImpact:
+      'Delivers sub-second interactive studios backed by local encrypted user vaults.',
+    prerequisiteIds: [],
+    interviewPromptSeed: {
+      company: 'Vercel',
+      role: 'Staff Frontend Engineer',
+      type: 'Technical',
+      difficulty: 'Medium',
+      experience: 6,
+      focusTopics: 'Fine-grained reactivity, compositor-only motion budgets, and WCAG AA multi-theme contrast',
+    },
+  },
+  {
+    id: 'aes-pbkdf2-2026',
+    eraYear: 2026,
+    domain: 'sovereignty',
+    domainLabel: 'Zero-Knowledge Custody',
+    name: 'AES-256-GCM Local CryptoVault',
+    maturity: 'Production',
+    complexityOrMetric: '120k PBKDF2 rounds · Non-extractable key',
+    summary:
+      'Client-controlled IndexedDB non-extractable Web Crypto keys encrypting user profiles and resumes locally.',
+    breakthroughMechanism:
+      'Pairs 96-bit random IV per write with constant-time credential verification and strict provider isolation.',
+    applicationImpact:
+      'Eliminates plaintext PII storage in server databases or unencrypted browser storage.',
+    prerequisiteIds: [],
+    interviewPromptSeed: {
+      company: 'Cloudflare',
+      role: 'Senior Security Engineer',
+      type: 'System Design',
+      difficulty: 'Hard',
+      experience: 8,
+      focusTopics: 'Non-extractable WebCrypto keys, AES-GCM IV hygiene, and zero-retention document parsing',
+    },
+  },
+
+  // Epoch 3026 (Discovered / Emerging)
+  {
+    id: 'photonic-waveguide-3026',
+    eraYear: 3026,
+    domain: 'compute',
+    domainLabel: 'Compute Substrate',
+    name: 'Integrated Silicon-Nitride Photonics',
+    maturity: 'Emerging',
+    complexityOrMetric: '99.4% lower wire heat',
+    summary:
+      'Replaces copper bus serialization with multiplexed optical waveguides computing matrix transforms directly in light interference.',
+    breakthroughMechanism:
+      'Mach-Zehnder interferometer meshes execute linear algebra passively at the speed of light inside dielectric cores.',
+    applicationImpact:
+      'Cross-rack inference latency collapses below microsecond thresholds with near-zero cooling overhead.',
+    prerequisiteIds: ['silicon-cmos-2026'],
+    interviewPromptSeed: {
+      company: 'OpenAI',
+      role: 'Principal Hardware-Software Architect',
+      type: 'System Design',
+      difficulty: 'Hard',
+      experience: 12,
+      focusTopics: 'Optical-electrical boundary buffers, thermal drift calibration, and photonic inference pipelines',
+    },
+  },
+  {
+    id: 'crdt-lattices-3026',
+    eraYear: 3026,
+    domain: 'algorithms',
+    domainLabel: 'Algorithmic Synthesis',
+    name: 'Verifiable Causal CRDT Lattices',
+    maturity: 'Discovered',
+    complexityOrMetric: 'O(1) local merge finality',
+    summary:
+      'Replaces cross-continent synchronous quorum locks with algebraic join-semilattice state synchronization.',
+    breakthroughMechanism:
+      'Every mutation carries a compact partial-order vector proof guaranteeing associative, commutative convergence.',
+    applicationImpact:
+      'Applications work identically offline or across inter-orbital links without merge conflicts or rollbacks.',
+    prerequisiteIds: ['hnsw-raft-2026'],
+    interviewPromptSeed: {
+      company: 'Stripe',
+      role: 'Principal Distributed Systems Engineer',
+      type: 'System Design',
+      difficulty: 'Hard',
+      experience: 12,
+      focusTopics: 'Invariant-preserving CRDTs, causal epochs, and bounded ledger reconciliation',
+    },
+  },
+  {
+    id: 'neuro-symbolic-custodians-3026',
+    eraYear: 3026,
+    domain: 'ai-mesh',
+    domainLabel: 'Autonomous AI Meshes',
+    name: 'Neuro-Symbolic Grey-Failure Custodians',
+    maturity: 'Discovered',
+    complexityOrMetric: 'Pre-fault migration < 12ms',
+    summary:
+      'AI custodians detect micro-degradation patterns hours before outage and verify remediations with formal SMT solvers.',
+    breakthroughMechanism:
+      'Combines causal anomaly models with formal state-machine proof checkers so autonomous mitigations never violate SLAs.',
+    applicationImpact:
+      'Eliminates 3 AM incident paging while keeping complete deterministic audit logs of every automated action.',
+    prerequisiteIds: ['tool-agents-2026', 'hnsw-raft-2026'],
+    interviewPromptSeed: {
+      company: 'Datadog',
+      role: 'Staff Reliability Architect',
+      type: 'System Design',
+      difficulty: 'Hard',
+      experience: 11,
+      focusTopics: 'Grey-failure detection, SMT-verified auto-remediation, and blast-radius circuit breakers',
+    },
+  },
+  {
+    id: 'pqc-lattice-zk-3026',
+    eraYear: 3026,
+    domain: 'sovereignty',
+    domainLabel: 'Zero-Knowledge Custody',
+    name: 'Post-Quantum Recursive ZK Credentials',
+    maturity: 'Discovered',
+    complexityOrMetric: 'O(1) recursive proof verification',
+    summary:
+      'Replaces plaintext resumes and static certificates with lattice-hardened zero-knowledge skill & history proofs.',
+    breakthroughMechanism:
+      'Recursively folds thousands of work artifacts and benchmark evaluations into a single quantum-resistant attestation.',
+    applicationImpact:
+      'Candidates prove exact project ownership and engineering depth without exposing proprietary employer source details.',
+    prerequisiteIds: ['aes-pbkdf2-2026'],
+    interviewPromptSeed: {
+      company: 'Cloudflare',
+      role: 'Principal Cryptography Engineer',
+      type: 'Technical',
+      difficulty: 'Hard',
+      experience: 12,
+      focusTopics: 'Post-quantum lattice signatures, recursive STARK proof folding, and selective disclosure',
+    },
+  },
+
+  // Epoch 4026 (Discovered / Theoretical)
+  {
+    id: 'reversible-adiabatic-4026',
+    eraYear: 4026,
+    domain: 'compute',
+    domainLabel: 'Compute Substrate',
+    name: 'Reversible Adiabatic Logic Fabrics',
+    maturity: 'Discovered',
+    complexityOrMetric: 'Sub-Landauer energy recycling',
+    summary:
+      'Bijective computation preserves information reversibility across cycles, recycling field energy instead of burning bits into heat.',
+    breakthroughMechanism:
+      'Uncomputes intermediate scratch registers symmetrically back to ground state after emitting output state.',
+    applicationImpact:
+      'Enables dense planetary-scale simulation substrates that run complex verification graphs continuously at minimal energy cost.',
+    prerequisiteIds: ['photonic-waveguide-3026'],
+    interviewPromptSeed: {
+      company: 'Google',
+      role: 'Distinguished Systems Researcher',
+      type: 'Technical',
+      difficulty: 'Hard',
+      experience: 16,
+      focusTopics: 'Reversible memory garbage uncomputation and thermodynamic-aware algorithm design',
+    },
+  },
+  {
+    id: 'intent-synthesis-4026',
+    eraYear: 4026,
+    domain: 'applications',
+    domainLabel: 'Application Delivery',
+    name: 'Intent-Compiled Capability Streams',
+    maturity: 'Discovered',
+    complexityOrMetric: 'Zero static bundle overhead',
+    summary:
+      'Fixed routes and hand-wired CRUD views dissolve into real-time capability projections compiled directly from user goals.',
+    breakthroughMechanism:
+      'Client cognitive constraints + accessibility invariants compile negotiated UI graphs on the fly with deterministic verification.',
+    applicationImpact:
+      'Eliminates bloated client bundles and nested navigation trees while guaranteeing WCAG legibility across every modality.',
+    prerequisiteIds: ['spa-edge-2026', 'neuro-symbolic-custodians-3026'],
+    interviewPromptSeed: {
+      company: 'Figma',
+      role: 'Principal UI Systems Architect',
+      type: 'System Design',
+      difficulty: 'Hard',
+      experience: 14,
+      focusTopics: 'Constraint-based UI compilation, deterministic accessibility invariants, and streaming capabilities',
+    },
+  },
+  {
+    id: 'sublinear-proof-4026',
+    eraYear: 4026,
+    domain: 'algorithms',
+    domainLabel: 'Algorithmic Synthesis',
+    name: 'Proof-Carrying Intent Synthesis',
+    maturity: 'Discovered',
+    complexityOrMetric: 'O(log log N) associative index',
+    summary:
+      'Engineers state invariants and worst-case latency budgets while synthesis compilers emit provably terminating sub-linear code.',
+    breakthroughMechanism:
+      'Embeds complexity and memory-safety certificates inside executable bytecode verified in constant time at admission.',
+    applicationImpact:
+      'Eliminates entire categories of O(N^2) regressions, race conditions, and memory leaks before deployment.',
+    prerequisiteIds: ['crdt-lattices-3026', 'pqc-lattice-zk-3026'],
+    interviewPromptSeed: {
+      company: 'Meta',
+      role: 'Principal Compiler & Infra Architect',
+      type: 'Technical',
+      difficulty: 'Hard',
+      experience: 15,
+      focusTopics: 'Proof-carrying code admission, sub-linear associative indexing, and formal termination proofs',
+    },
+  },
+
+  // Epoch 5026 (Year 5026 Horizon)
+  {
+    id: 'topological-hologram-5026',
+    eraYear: 5026,
+    domain: 'compute',
+    domainLabel: 'Compute Substrate',
+    name: 'Topological Optical-Hologram Unified Memory',
+    maturity: 'Theoretical',
+    complexityOrMetric: '0-copy RAM/archive continuum',
+    summary:
+      'Topological braiding and holographic phase storage unify volatile compute registers and thousand-year persistent archives.',
+    breakthroughMechanism:
+      'Non-Abelian anyonic braids protect coherent state against environmental noise without active cooling overhead.',
+    applicationImpact:
+      'Applications never cold-boot, serialize JSON to disk, or hydrate caches—state persists directly inside the unified substrate.',
+    prerequisiteIds: ['reversible-adiabatic-4026'],
+    interviewPromptSeed: {
+      company: 'OpenAI',
+      role: 'Distinguished Systems Architect',
+      type: 'System Design',
+      difficulty: 'Hard',
+      experience: 22,
+      focusTopics: 'Zero-serialization persistent memory architectures and fault-tolerant topological state continuity',
+    },
+  },
+  {
+    id: 'associative-resonance-5026',
+    eraYear: 5026,
+    domain: 'algorithms',
+    domainLabel: 'Algorithmic Synthesis',
+    name: 'Coherent Optical Associative Resonance',
+    maturity: 'Theoretical',
+    complexityOrMetric: 'O(log log N) + ZK recall proof',
+    summary:
+      'Queries resolve by holographic wave interference across 10^15+ records with cryptographic completeness guarantees.',
+    breakthroughMechanism:
+      'Encodes query constraints as phase fronts across associative lattices, collapsing multi-hop search into constant interference cycles.',
+    applicationImpact:
+      'Exhaustive brute-force scanning is strictly forbidden; every query produces both minimal latency and mathematical completeness.',
+    prerequisiteIds: ['sublinear-proof-4026', 'reversible-adiabatic-4026'],
+    interviewPromptSeed: {
+      company: 'Google',
+      role: 'Fellow Systems & Algorithms Architect',
+      type: 'Technical',
+      difficulty: 'Hard',
+      experience: 25,
+      focusTopics: 'Sub-logarithmic indexing invariants, verified recall bounds, and eliminating brute-force fallback paths',
+    },
+  },
+  {
+    id: 'autonomous-custodian-mesh-5026',
+    eraYear: 5026,
+    domain: 'ai-mesh',
+    domainLabel: 'Autonomous AI Meshes',
+    name: 'Self-Healing Centennial AI Custodians',
+    maturity: 'Theoretical',
+    complexityOrMetric: 'Autonomous zero-downtime strangler evolution',
+    summary:
+      'Causal neuro-symbolic meshes negotiate protocol upgrades, retire legacy schemas, and isolate faults seamlessly across centuries.',
+    breakthroughMechanism:
+      'Dual-running semantic adapters prove behavioral equivalence under formal world-model bounds before shifting traffic.',
+    applicationImpact:
+      'Human architects govern ethics, privacy boundaries, and strategic goals while infrastructure evolves autonomously.',
+    prerequisiteIds: ['neuro-symbolic-custodians-3026', 'sublinear-proof-4026'],
+    interviewPromptSeed: {
+      company: 'Anthropic',
+      role: 'Distinguished AI Safety Architect',
+      type: 'Behavioural',
+      difficulty: 'Hard',
+      experience: 20,
+      focusTopics: 'Autonomous schema evolution governance, causal safety invariants, and human override sovereignty',
+    },
+  },
+  {
+    id: 'ephemeral-semantic-app-5026',
+    eraYear: 5026,
+    domain: 'applications',
+    domainLabel: 'Application Delivery',
+    name: 'Ephemeral Semantic Projections (Post-Website Era)',
+    maturity: 'Theoretical',
+    complexityOrMetric: 'Zero fixed URLs · Live intent UI',
+    summary:
+      'Websites as static pages disappear; applications materialize momentarily as sovereign capability workspaces tailored to cognitive intent.',
+    breakthroughMechanism:
+      'Local sovereign vaults negotiate verifiable semantic contracts with remote compute, projecting accessible interfaces that dissolve cleanly on exit.',
+    applicationImpact:
+      'Zero persistent tracking cookies, zero bloat bundles, and instant cross-modality adaptation backed by mathematical UI guarantees.',
+    prerequisiteIds: ['intent-synthesis-4026', 'autonomous-custodian-mesh-5026'],
+    interviewPromptSeed: {
+      company: 'Anthropic',
+      role: 'Staff AI Engineer',
+      type: 'System Design',
+      difficulty: 'Hard',
+      experience: 18,
+      focusTopics: 'Ephemeral semantic UI synthesis, zero-retention session projections, and accessible determinism',
+    },
+  },
+  {
+    id: 'enclave-zk-sovereignty-5026',
+    eraYear: 5026,
+    domain: 'sovereignty',
+    domainLabel: 'Zero-Knowledge Custody',
+    name: 'Homomorphic Zero-Retention Enclave Custody',
+    maturity: 'Theoretical',
+    complexityOrMetric: '0 bytes raw PII transmitted',
+    summary:
+      'Remote services compute exclusively over homomorphic commitments and hardware-bound zero-knowledge attestations.',
+    breakthroughMechanism:
+      'Ephemeral optical enclaves evaluate encrypted predicates and emit verifiable receipts without ever materializing plaintext.',
+    applicationImpact:
+      'Centralized data breaches become mathematically inert—only users hold non-extractable identity roots.',
+    prerequisiteIds: ['pqc-lattice-zk-3026', 'sublinear-proof-4026'],
+    interviewPromptSeed: {
+      company: 'Apple',
+      role: 'Principal Privacy & Enclave Architect',
+      type: 'System Design',
+      difficulty: 'Hard',
+      experience: 20,
+      focusTopics: 'Homomorphic evaluation bounds, non-extractable identity custody, and breach-inert architectures',
+    },
+  },
+];
+
+

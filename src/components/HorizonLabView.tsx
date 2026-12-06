@@ -10,11 +10,13 @@ import {
   ChronosDirection,
   QuantumChronosTransition,
 } from './QuantumChronosTransition';
+import { TemporalDatabaseD3 } from './TemporalDatabaseD3';
 import {
   ArrowLeft,
   ArrowRight,
   Clock,
   Cpu,
+  Database,
   Layers,
   Loader2,
   PlayCircle,
@@ -31,7 +33,7 @@ interface HorizonLabViewProps {
   onLaunchTrack: (prefill: Partial<InterviewConfig>) => void;
 }
 
-type HorizonTabId = 'pillars' | 'algorithms' | 'dossier';
+type HorizonTabId = 'pillars' | 'temporal' | 'algorithms' | 'dossier';
 type EraMode = '2026' | '5026';
 
 interface HorizonDossier {
@@ -310,6 +312,11 @@ export function HorizonLabView({
               icon: <Layers size={15} />,
             },
             {
+              id: 'temporal' as HorizonTabId,
+              label: 'Temporal Database (D3)',
+              icon: <Database size={15} />,
+            },
+            {
               id: 'algorithms' as HorizonTabId,
               label: 'Algorithmic Evolution Lab',
               icon: <Cpu size={15} />,
@@ -471,6 +478,19 @@ export function HorizonLabView({
               activeTracks={activeTracks}
               onSwitchEra={handleSwitchEra}
               onLaunchTrack={onLaunchTrack}
+            />
+          </motion.div>
+        )}
+
+        {activeTab === 'temporal' && (
+          <motion.div
+            key={`temporal-${eraMode}`}
+            {...temporalStageMotion}
+            className="space-y-6"
+          >
+            <TemporalDatabaseD3
+              onLaunchTrack={onLaunchTrack}
+              activeEraMode={eraMode}
             />
           </motion.div>
         )}
