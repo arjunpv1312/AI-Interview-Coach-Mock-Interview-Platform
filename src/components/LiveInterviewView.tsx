@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import Webcam from 'react-webcam';
 import { ChatMessage, InterviewConfig } from '../types';
 import {
@@ -10,8 +10,10 @@ import {
   TierShiftDirection,
 } from '../lib/DifficultyOrchestrator';
 import {
-  consumePrewarmedOpeningTurn,
+  PrewarmedTurnResult,
+  clearPrewarmedOpeningTurn,
   markQuotaCooldown,
+  peekOrStartPrewarmedOpeningTurn,
 } from '../lib/interviewPrewarm';
 import {
   Clock,
@@ -34,6 +36,7 @@ import {
   UserCheck,
   X,
   Loader2,
+  Square,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import maleInterviewerImg from '../assets/images/interviewer_male_1794822328504.jpg';
@@ -76,6 +79,7 @@ export function LiveInterviewView({
   );
   const [answerText, setAnswerText] = useState('');
   const [isThinking, setIsThinking] = useState(true);
+  const [openingError, setOpeningError] = useState<string | null>(null);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [turnCount, setTurnCount] = useState(1);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
@@ -96,10 +100,13 @@ export function LiveInterviewView({
   const [voiceGender, setVoiceGender] = useState<'male' | 'female'>('female');
   const [avatarLoadError, setAvatarLoadError] = useState(false);
 
+  const historyRef = useRef<ChatMessage[]>([]);
+  const strictModeRef = useRef(Boolean(config.strictMode));
   const isMicOnRef = useRef(true);
   const voiceEnabledRef = useRef(true);
   const isThinkingRef = useRef(true);
   const isSpeakingRef = useRef(false);
+  const isSubmittingRef = useRef(false);
   const isRecognizingRef = useRef(false);
   const answerTextRef = useRef('');
   const persistedTranscriptRef = useRef('');
@@ -111,6 +118,18 @@ export function LiveInterviewView({
   const recognitionRef = useRef<any>(null);
   const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const speakingSessionRef = useRef(0);
+  const openingPromiseRef = useRef<Promise<PrewarmedTurnResult | null> | null>(
+    null
+  );
+  const isUnmountedRef = useRef(false);
+
+  useEffect(() => {
+    historyRef.current = history;
+  }, [history]);
+
+  useEffect(() => {
+    strictModeRef.current = strictMode;
+  }, [strictMode]);
 
   useEffect(() => {
     voiceEnabledRef.current = voiceEnabled;
@@ -202,52 +221,43 @@ export function LiveInterviewView({
     );
   };
 
-  const stopSpeech = () => {
+  const stopSpeech = useCallback(() => {
     speakingSessionRef.current++;
     if ('speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
     setIsSpeaking(false);
     isSpeakingRef.current = false;
-  };
+  }, []);
 
-  const speakText = (text: string) => {
-    stopSpeech();
-    if (!voiceEnabledRef.current || !('speechSynthesis' in window)) {
-      return;
-    }
-    const currentSession = speakingSessionRef.current;
-
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.abort();
-        isRecognizingRef.current = false;
-      } catch {
-        // ignore
-      }
-    }
-    setIsSpeaking(true);
-    isSpeakingRef.current = true;
-
-    if (window.speechSynthesis.paused) {
-      window.speechSynthesis.resume();
-    }
-
-    setTimeout(() => {
-      if (!text || !voiceEnabledRef.current) {
-        setIsSpeaking(false);
-        isSpeakingRef.current = false;
+  const speakText = useCallback(
+    (text: string) => {
+      stopSpeech();
+      if (!voiceEnabledRef.current || !('speechSynthesis' in window) || !text) {
         return;
       }
+      const currentSession = speakingSessionRef.current;
 
-      const sentences =
-        text.match(/[^.!?]+[.!?]+|[^.!?]+/g)?.filter((s) => s.trim().length > 0) ||
-        [text];
-      let currentIndex = 0;
+      if (recognitionRef.current && isRecognizingRef.current) {
+        try {
+          recognitionRef.current.abort();
+          isRecognizingRef.current = false;
+        } catch {
+          // ignore
+        }
+      }
+      setIsSpeaking(true);
+      isSpeakingRef.current = true;
 
-      const speakNext = () => {
+      if (window.speechSynthesis.paused) {
+        window.speechSynthesis.resume();
+      }
+
+      setTimeout(() => {
         if (
+          isUnmountedRef.current ||
           speakingSessionRef.current !== currentSession ||
+          !text ||
           !voiceEnabledRef.current
         ) {
           setIsSpeaking(false);
@@ -255,10 +265,16 @@ export function LiveInterviewView({
           return;
         }
 
-        if (currentIndex >= sentences.length) {
+        const sentences =
+          text
+            .match(/[^.!?]+[.!?]+|[^.!?]+/g)
+            ?.filter((s) => s.trim().length > 0) || [text];
+        let currentIndex = 0;
+
+        const finishSpeaking = () => {
+          if (speakingSessionRef.current !== currentSession) return;
           setIsSpeaking(false);
           isSpeakingRef.current = false;
-
           if (
             recognitionRef.current &&
             isMicOnRef.current &&
@@ -272,55 +288,98 @@ export function LiveInterviewView({
               // ignore
             }
           }
-          return;
-        }
-
-        const sentence = sentences[currentIndex];
-        const utterance = new SpeechSynthesisUtterance(sentence.trim());
-        utteranceRef.current = utterance;
-        const voice = getSelectedVoice(voiceGender);
-        if (voice) utterance.voice = voice;
-
-        utterance.volume = 1.0;
-        utterance.rate = 1.02;
-        utterance.pitch = 1.0;
-
-        let fallbackTimeout: ReturnType<typeof setTimeout>;
-
-        utterance.onend = () => {
-          clearTimeout(fallbackTimeout);
-          currentIndex++;
-          speakNext();
         };
 
-        utterance.onerror = (e: any) => {
-          clearTimeout(fallbackTimeout);
-          if (e.error === 'canceled' || e.error === 'interrupted') return;
-          if (e.error === 'not-allowed') {
+        const speakNext = () => {
+          if (
+            isUnmountedRef.current ||
+            speakingSessionRef.current !== currentSession ||
+            !voiceEnabledRef.current
+          ) {
             setIsSpeaking(false);
             isSpeakingRef.current = false;
             return;
           }
-          currentIndex++;
-          speakNext();
+
+          if (currentIndex >= sentences.length) {
+            finishSpeaking();
+            return;
+          }
+
+          const sentence = sentences[currentIndex];
+          const utterance = new SpeechSynthesisUtterance(sentence.trim());
+          utteranceRef.current = utterance;
+          const voice = getSelectedVoice(voiceGender);
+          if (voice) utterance.voice = voice;
+
+          utterance.volume = 1.0;
+          utterance.rate = 1.02;
+          utterance.pitch = 1.0;
+
+          let started = false;
+          let fallbackTimeout: ReturnType<typeof setTimeout>;
+          let startWatchdog: ReturnType<typeof setTimeout>;
+
+          utterance.onstart = () => {
+            started = true;
+            clearTimeout(startWatchdog);
+          };
+
+          utterance.onend = () => {
+            clearTimeout(fallbackTimeout);
+            clearTimeout(startWatchdog);
+            if (speakingSessionRef.current !== currentSession) return;
+            currentIndex++;
+            speakNext();
+          };
+
+          utterance.onerror = (e: any) => {
+            clearTimeout(fallbackTimeout);
+            clearTimeout(startWatchdog);
+            if (speakingSessionRef.current !== currentSession) return;
+            if (e.error === 'canceled' || e.error === 'interrupted') return;
+            if (e.error === 'not-allowed') {
+              finishSpeaking();
+              return;
+            }
+            currentIndex++;
+            speakNext();
+          };
+
+          try {
+            window.speechSynthesis.speak(utterance);
+          } catch {
+            finishSpeaking();
+            return;
+          }
+
+          // If browser blocks autoplay or TTS engine stalls silently, release speaking state quickly
+          startWatchdog = setTimeout(() => {
+            if (!started && speakingSessionRef.current === currentSession) {
+              clearTimeout(fallbackTimeout);
+              window.speechSynthesis.cancel();
+              finishSpeaking();
+            }
+          }, 1800);
+
+          const estimatedDuration = Math.max(
+            5000,
+            sentence.split(/\s+/).length * 800 + 5000
+          );
+          fallbackTimeout = setTimeout(() => {
+            clearTimeout(startWatchdog);
+            if (speakingSessionRef.current !== currentSession) return;
+            window.speechSynthesis.cancel();
+            currentIndex++;
+            speakNext();
+          }, estimatedDuration);
         };
 
-        window.speechSynthesis.speak(utterance);
-
-        const estimatedDuration = Math.max(
-          5000,
-          sentence.split(/\s+/).length * 800 + 5000
-        );
-        fallbackTimeout = setTimeout(() => {
-          window.speechSynthesis.cancel();
-          currentIndex++;
-          speakNext();
-        }, estimatedDuration);
-      };
-
-      speakNext();
-    }, 50);
-  };
+        speakNext();
+      }, 50);
+    },
+    [stopSpeech, voiceGender]
+  );
 
   useEffect(() => {
     const loadVoices = () => {
@@ -337,7 +396,7 @@ export function LiveInterviewView({
     }
   }, []);
 
-  // Audio Visualizer (Violet stroke, zero blue/cyan)
+  // Audio Visualizer (Violet stroke)
   useEffect(() => {
     let stream: MediaStream | null = null;
     let audioContext: AudioContext | null = null;
@@ -441,152 +500,224 @@ export function LiveInterviewView({
     };
   }, [isMicOn, isThinking, isSpeaking]);
 
-  const buildInteractPayload = (currentHistory: ChatMessage[]) => ({
-    company: config.company,
-    role: config.role,
-    type: config.type,
-    difficulty: config.difficulty,
-    experience: config.experience,
-    resumeProfile: config.resumeProfile || null,
-    startWithResume: config.startWithResume !== false,
-    strictMode,
-    focusTopics: config.focusTopics || '',
-    history: currentHistory,
-  });
-
-  const postInteractWithRetry = async (
-    currentHistory: ChatMessage[],
-    maxAttempts = 2
-  ) => {
-    let lastErr: any = null;
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 14000);
-      try {
-        const res = await fetch('/api/interact', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(buildInteractPayload(currentHistory)),
-          signal: controller.signal,
-        });
-        clearTimeout(timer);
-        const textResponse = await res.text();
-        try {
-          const parsed = JSON.parse(textResponse);
-          if (res.status === 429 || parsed?.quotaExceeded) {
-            markQuotaCooldown();
-            return parsed;
-          }
-          return parsed;
-        } catch {
-          return {
-            error: true,
-            text: "I'm having trouble connecting to the server. Please try again.",
-          };
-        }
-      } catch (err) {
-        clearTimeout(timer);
-        lastErr = err;
-        if (attempt < maxAttempts - 1) {
-          await new Promise((r) => setTimeout(r, 400));
-        }
-      }
-    }
-    throw lastErr || new Error('Connection timed out');
-  };
-
-  const syncAdaptiveTierFromResponse = (
-    data: {
-      difficultyTier?: number;
-      tierShift?: TierShiftDirection;
-    },
-    currentHistory: ChatMessage[]
-  ) => {
-    const localPlan = DifficultyOrchestrator.orchestrate({
+  const buildInteractPayload = useCallback(
+    (currentHistory: ChatMessage[]) => ({
       company: config.company,
       role: config.role,
-      experienceYears: config.experience,
-      roundType: config.type,
-      userDifficulty: config.difficulty,
-      strictMode,
+      type: config.type,
+      difficulty: config.difficulty,
+      experience: config.experience,
+      resumeProfile: config.resumeProfile || null,
+      startWithResume: config.startWithResume !== false,
+      strictMode: strictModeRef.current,
+      focusTopics: config.focusTopics || '',
       history: currentHistory,
-    });
-    const resolvedTier =
-      typeof data.difficultyTier === 'number'
-        ? data.difficultyTier
-        : localPlan.tier;
-    setActiveTier(resolvedTier);
-    setPeakTier((prev) => Math.max(prev, resolvedTier));
-    setTierShift(data.tierShift || localPlan.tierShift);
-  };
+    }),
+    [config]
+  );
 
-  // Initial greeting and resume-grounded opening question (instant when pre-warmed)
-  const hasFetchedInitialRef = useRef(false);
-  useEffect(() => {
-    let mounted = true;
-    const applyOpeningData = (data: {
-      text?: string;
-      error?: boolean;
-      difficultyTier?: number;
-      tierShift?: TierShiftDirection;
-    }) => {
-      if (!mounted) return;
-      if (
-        data.error ||
-        data.text?.includes('having a technical issue') ||
-        data.text?.includes('high load') ||
-        data.text?.includes('API key is missing')
-      ) {
-        setErrorToast(data.text || 'API connection failed. Retrying...');
-        setTimeout(() => setErrorToast(''), 5000);
-      } else {
-        syncAdaptiveTierFromResponse(data, []);
-        const aiMessage = {
-          role: 'interviewer' as const,
-          text:
-            data.text ||
-            'Let us begin. Could you walk me through your background?',
-        };
-        setHistory((prev) => [...prev, aiMessage]);
-      }
-      setIsThinking(false);
-      if (data.text) speakText(data.text);
-    };
-
-    const fetchNextResponse = async (currentHistory: ChatMessage[]) => {
-      try {
-        if (currentHistory.length === 0) {
-          const prewarmPromise = consumePrewarmedOpeningTurn(config);
-          if (prewarmPromise) {
-            const prewarmed = await prewarmPromise;
-            if (!mounted) return;
-            if (prewarmed && prewarmed.text && !prewarmed.error) {
-              applyOpeningData(prewarmed);
-              return;
+  const postInteractWithRetry = useCallback(
+    async (
+      currentHistory: ChatMessage[],
+      maxAttempts = 2
+    ): Promise<PrewarmedTurnResult> => {
+      let lastErr: any = null;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 22000);
+        try {
+          const res = await fetch('/api/interact', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(buildInteractPayload(currentHistory)),
+            signal: controller.signal,
+          });
+          clearTimeout(timer);
+          const textResponse = await res.text();
+          try {
+            const parsed = JSON.parse(textResponse) as PrewarmedTurnResult;
+            if (res.status === 429 || parsed?.quotaExceeded) {
+              markQuotaCooldown();
+              return parsed;
             }
+            if (!res.ok && !parsed?.text) {
+              return {
+                error: true,
+                text: 'Unable to reach the AI interviewer right now. Please retry.',
+              };
+            }
+            return parsed;
+          } catch {
+            return {
+              error: true,
+              text: "I'm having trouble connecting to the server. Please try again.",
+            };
+          }
+        } catch (err) {
+          clearTimeout(timer);
+          lastErr = err;
+          if (attempt < maxAttempts - 1) {
+            await new Promise((r) => setTimeout(r, 450));
           }
         }
-        const data = await postInteractWithRetry(currentHistory);
-        applyOpeningData(data);
-      } catch (err: any) {
-        if (!mounted) return;
-        console.warn('Initial prompt fetch retry exhausted:', err?.message || err);
-        setIsThinking(false);
-        setErrorToast(
-          'Connection interrupted. Click "Request Hint" or type a response to continue.'
-        );
-        setTimeout(() => setErrorToast(''), 6000);
       }
-    };
+      throw lastErr || new Error('Connection timed out');
+    },
+    [buildInteractPayload]
+  );
 
-    if (history.length === 0 && !hasFetchedInitialRef.current) {
-      hasFetchedInitialRef.current = true;
-      fetchNextResponse([]);
+  const syncAdaptiveTierFromResponse = useCallback(
+    (
+      data: {
+        difficultyTier?: number;
+        tierShift?: TierShiftDirection;
+      },
+      currentHistory: ChatMessage[]
+    ) => {
+      const localPlan = DifficultyOrchestrator.orchestrate({
+        company: config.company,
+        role: config.role,
+        experienceYears: config.experience,
+        roundType: config.type,
+        userDifficulty: config.difficulty,
+        strictMode: strictModeRef.current,
+        history: currentHistory,
+      });
+      const resolvedTier =
+        typeof data.difficultyTier === 'number'
+          ? data.difficultyTier
+          : localPlan.tier;
+      setActiveTier(resolvedTier);
+      setPeakTier((prev) => Math.max(prev, resolvedTier));
+      setTierShift(data.tierShift || localPlan.tierShift);
+    },
+    [config]
+  );
+
+  const isErrorResponsePayload = (data: PrewarmedTurnResult | null) => {
+    if (!data || !data.text) return true;
+    return Boolean(
+      data.error ||
+        data.quotaExceeded ||
+        data.text.includes('having a technical issue') ||
+        data.text.includes('high load') ||
+        data.text.includes('API key is missing') ||
+        data.text.includes('Gemini API Key')
+    );
+  };
+
+  // StrictMode-safe opening question loader (shares single in-flight promise across double-invocation)
+  useEffect(() => {
+    isUnmountedRef.current = false;
+    let cancelled = false;
+
+    if (historyRef.current.length > 0) {
+      setIsThinking(false);
+      isThinkingRef.current = false;
+      return () => {
+        cancelled = true;
+        isUnmountedRef.current = true;
+      };
     }
+
+    if (!openingPromiseRef.current) {
+      openingPromiseRef.current = (async () => {
+        try {
+          const prewarmed = await peekOrStartPrewarmedOpeningTurn(config);
+          if (prewarmed && prewarmed.text && !isErrorResponsePayload(prewarmed)) {
+            return prewarmed;
+          }
+        } catch {
+          // fall through to direct request
+        }
+        return postInteractWithRetry([]);
+      })();
+    }
+
+    openingPromiseRef.current
+      .then((data) => {
+        if (cancelled || isUnmountedRef.current) return;
+        clearPrewarmedOpeningTurn(config);
+
+        if (isErrorResponsePayload(data)) {
+          openingPromiseRef.current = null;
+          const msg =
+            data?.text ||
+            'Could not generate the opening question. Click Retry below to start.';
+          setOpeningError(msg);
+          setErrorToast(msg);
+          setIsThinking(false);
+          isThinkingRef.current = false;
+          return;
+        }
+
+        setOpeningError(null);
+        setErrorToast('');
+        syncAdaptiveTierFromResponse(data!, []);
+        const questionText = data!.text!.trim();
+        const aiMessage: ChatMessage = {
+          role: 'interviewer',
+          text: questionText,
+        };
+        setHistory((prev) => (prev.length === 0 ? [aiMessage] : prev));
+        setIsThinking(false);
+        isThinkingRef.current = false;
+        speakText(questionText);
+      })
+      .catch((err: any) => {
+        if (cancelled || isUnmountedRef.current) return;
+        openingPromiseRef.current = null;
+        clearPrewarmedOpeningTurn(config);
+        console.warn('Initial prompt fetch failed:', err?.message || err);
+        const msg =
+          'Connection timed out while preparing the opening question. Click Retry to start.';
+        setOpeningError(msg);
+        setErrorToast(msg);
+        setIsThinking(false);
+        isThinkingRef.current = false;
+      });
+
     return () => {
-      mounted = false;
+      cancelled = true;
+      isUnmountedRef.current = true;
     };
-  }, []);
+  }, [config, postInteractWithRetry, speakText, syncAdaptiveTierFromResponse]);
+
+  const retryOpeningQuestion = async () => {
+    clearPrewarmedOpeningTurn(config);
+    openingPromiseRef.current = null;
+    setOpeningError(null);
+    setErrorToast('');
+    setIsThinking(true);
+    isThinkingRef.current = true;
+
+    try {
+      const data = await postInteractWithRetry([]);
+      if (isUnmountedRef.current) return;
+      if (isErrorResponsePayload(data)) {
+        const msg =
+          data?.text || 'Still unable to reach the AI interviewer. Please retry.';
+        setOpeningError(msg);
+        setErrorToast(msg);
+        setIsThinking(false);
+        isThinkingRef.current = false;
+        return;
+      }
+      syncAdaptiveTierFromResponse(data, []);
+      const questionText = data.text!.trim();
+      setHistory([{ role: 'interviewer', text: questionText }]);
+      setIsThinking(false);
+      isThinkingRef.current = false;
+      speakText(questionText);
+    } catch {
+      if (isUnmountedRef.current) return;
+      const msg = 'Connection interrupted while loading the opening question.';
+      setOpeningError(msg);
+      setErrorToast(msg);
+      setIsThinking(false);
+      isThinkingRef.current = false;
+    }
+  };
 
   useEffect(() => {
     const interval = setInterval(() => {
@@ -647,23 +778,120 @@ export function LiveInterviewView({
     answerTextRef.current = answerText;
   }, [answerText]);
 
-  // Silence detection for auto-submit (scaled gently for Easy vs Hard loops)
+  const submitCandidateInteraction = useCallback(
+    async (textOverride?: string) => {
+      if (silenceTimerRef.current) {
+        clearTimeout(silenceTimerRef.current);
+        silenceTimerRef.current = null;
+      }
+
+      if (isSubmittingRef.current || isThinkingRef.current) return;
+
+      const finalAnswer = textOverride ?? answerTextRef.current;
+      if (!finalAnswer.trim()) return;
+
+      stopSpeech();
+      isSubmittingRef.current = true;
+
+      if (isMicOnRef.current && isRecognizingRef.current) {
+        try {
+          recognitionRef.current?.stop();
+        } catch {
+          // ignore
+        }
+        isRecognizingRef.current = false;
+      }
+
+      const previousHistory = historyRef.current;
+      const currentMessage: ChatMessage = {
+        role: 'candidate',
+        text: finalAnswer.trim(),
+      };
+      const newHistory = [...previousHistory, currentMessage];
+
+      setHistory(newHistory);
+      historyRef.current = newHistory;
+      if (!textOverride) {
+        setAnswerText('');
+        persistedTranscriptRef.current = '';
+      }
+      setIsThinking(true);
+      isThinkingRef.current = true;
+      setTurnCount((prev) => prev + 1);
+      setErrorToast('');
+
+      try {
+        const data = await postInteractWithRetry(newHistory);
+        if (isUnmountedRef.current) return;
+
+        if (isErrorResponsePayload(data)) {
+          setHistory(previousHistory);
+          historyRef.current = previousHistory;
+          if (!textOverride) {
+            setAnswerText(finalAnswer);
+            persistedTranscriptRef.current = finalAnswer;
+          }
+          setErrorToast(
+            data.text || 'API connection failed. Please try submitting again.'
+          );
+          setTimeout(() => setErrorToast(''), 5000);
+        } else {
+          syncAdaptiveTierFromResponse(data, newHistory);
+          const replyText = (
+            data.text || 'Could you elaborate a bit further on that?'
+          ).trim();
+          const aiMessage: ChatMessage = {
+            role: 'interviewer',
+            text: replyText,
+          };
+          const updated = [...newHistory, aiMessage];
+          setHistory(updated);
+          historyRef.current = updated;
+          speakText(replyText);
+        }
+      } catch (e: any) {
+        if (isUnmountedRef.current) return;
+        console.warn('Interaction request failed:', e?.message || e);
+        setHistory(previousHistory);
+        historyRef.current = previousHistory;
+        if (!textOverride) {
+          setAnswerText(finalAnswer);
+          persistedTranscriptRef.current = finalAnswer;
+        }
+        setErrorToast(
+          'Temporary network interruption. Your answer is preserved—please click Send Response.'
+        );
+        setTimeout(() => setErrorToast(''), 6000);
+      } finally {
+        isSubmittingRef.current = false;
+        if (!isUnmountedRef.current) {
+          setIsThinking(false);
+          isThinkingRef.current = false;
+        }
+      }
+    },
+    [postInteractWithRetry, speakText, stopSpeech, syncAdaptiveTierFromResponse]
+  );
+
+  // Silence detection for auto-submit
   useEffect(() => {
     if (
       autoSubmitEnabled &&
       isMicOn &&
       answerText.trim() &&
       !isThinking &&
-      !isSpeaking
+      !isSpeaking &&
+      history.length > 0
     ) {
       if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = setTimeout(() => {
         if (
           !isThinkingRef.current &&
           !isSpeakingRef.current &&
+          !isSubmittingRef.current &&
           answerTextRef.current.trim().length > 5
         ) {
-          handleSubmit();
+          submitCandidateInteraction();
         }
       }, silencePatienceMs);
     }
@@ -677,6 +905,8 @@ export function LiveInterviewView({
     isSpeaking,
     autoSubmitEnabled,
     silencePatienceMs,
+    history.length,
+    submitCandidateInteraction,
   ]);
 
   useEffect(() => {
@@ -684,11 +914,12 @@ export function LiveInterviewView({
       (window as any).SpeechRecognition ||
       (window as any).webkitSpeechRecognition;
     if (SpeechRecognition) {
-      recognitionRef.current = new SpeechRecognition();
-      recognitionRef.current.continuous = true;
-      recognitionRef.current.interimResults = true;
+      const recognition = new SpeechRecognition();
+      recognitionRef.current = recognition;
+      recognition.continuous = true;
+      recognition.interimResults = true;
 
-      recognitionRef.current.onresult = (event: any) => {
+      recognition.onresult = (event: any) => {
         if (isSpeakingRef.current) return;
 
         let finalStr = '';
@@ -708,15 +939,16 @@ export function LiveInterviewView({
         setAnswerText(persistedTranscriptRef.current + interimStr);
       };
 
-      recognitionRef.current.onend = () => {
+      recognition.onend = () => {
         isRecognizingRef.current = false;
         if (
+          recognitionRef.current === recognition &&
           isMicOnRef.current &&
           !isThinkingRef.current &&
           !isSpeakingRef.current
         ) {
           try {
-            recognitionRef.current.start();
+            recognition.start();
             isRecognizingRef.current = true;
           } catch {
             // ignore
@@ -724,12 +956,13 @@ export function LiveInterviewView({
         }
       };
 
-      recognitionRef.current.onerror = (event: any) => {
+      recognition.onerror = (event: any) => {
         isRecognizingRef.current = false;
-        if (event.error === 'not-allowed' || event.error === 'audio-capture') {
-          setIsMicOn(false);
-        }
-        if (event.error === 'network') {
+        if (
+          event.error === 'not-allowed' ||
+          event.error === 'audio-capture' ||
+          event.error === 'network'
+        ) {
           setIsMicOn(false);
         }
       };
@@ -740,7 +973,7 @@ export function LiveInterviewView({
         !isSpeakingRef.current
       ) {
         try {
-          recognitionRef.current.start();
+          recognition.start();
           isRecognizingRef.current = true;
         } catch {
           // ignore
@@ -750,12 +983,21 @@ export function LiveInterviewView({
 
     return () => {
       if (recognitionRef.current) {
-        recognitionRef.current.stop();
-        recognitionRef.current.onend = null;
+        const rec = recognitionRef.current;
+        rec.onresult = null;
+        rec.onend = null;
+        rec.onerror = null;
+        try {
+          rec.abort();
+        } catch {
+          // ignore
+        }
+        recognitionRef.current = null;
+        isRecognizingRef.current = false;
       }
       stopSpeech();
     };
-  }, []);
+  }, [stopSpeech]);
 
   useEffect(() => {
     let timer: ReturnType<typeof setInterval>;
@@ -772,71 +1014,6 @@ export function LiveInterviewView({
     const secs = seconds % 60;
     return `${mins}:${secs.toString().padStart(2, '0')}`;
   };
-
-  const submitCandidateInteraction = async (textOverride?: string) => {
-    if (silenceTimerRef.current) {
-      clearTimeout(silenceTimerRef.current);
-      silenceTimerRef.current = null;
-    }
-
-    const finalAnswer = textOverride || answerText;
-    if (!finalAnswer.trim()) return;
-
-    if (isMicOnRef.current && isRecognizingRef.current) {
-      recognitionRef.current?.stop();
-      isRecognizingRef.current = false;
-    }
-
-    const currentMessage: ChatMessage = { role: 'candidate', text: finalAnswer };
-    const newHistory = [...history, currentMessage];
-
-    setHistory(newHistory);
-    setAnswerText('');
-    persistedTranscriptRef.current = '';
-    setIsThinking(true);
-    setTurnCount((prev) => prev + 1);
-
-    try {
-      const data = await postInteractWithRetry(newHistory);
-
-      if (
-        data.error ||
-        data.text?.includes('having a technical issue') ||
-        data.text?.includes('high load') ||
-        data.text?.includes('API Key')
-      ) {
-        setHistory((prev) => prev.slice(0, -1));
-        setAnswerText(finalAnswer);
-        persistedTranscriptRef.current = finalAnswer;
-        setErrorToast(
-          data.text || 'API connection failed. Please try submitting again.'
-        );
-        setTimeout(() => setErrorToast(''), 5000);
-      } else {
-        syncAdaptiveTierFromResponse(data, newHistory);
-        const aiMessage = {
-          role: 'interviewer' as const,
-          text: data.text || 'Could you elaborate a bit further on that?',
-        };
-        setHistory((prev) => [...prev, aiMessage]);
-      }
-
-      setIsThinking(false);
-      if (data.text) speakText(data.text);
-    } catch (e: any) {
-      console.warn('Interaction request failed:', e?.message || e);
-      setHistory((prev) => prev.slice(0, -1));
-      setAnswerText(finalAnswer);
-      persistedTranscriptRef.current = finalAnswer;
-      setIsThinking(false);
-      setErrorToast(
-        'Temporary network interruption. Your answer is preserved—please click Send Response.'
-      );
-      setTimeout(() => setErrorToast(''), 6000);
-    }
-  };
-
-  const handleSubmit = () => submitCandidateInteraction();
 
   const handleStuck = () => {
     submitCandidateInteraction(
@@ -860,28 +1037,55 @@ export function LiveInterviewView({
   const interviewerAvatar =
     voiceGender === 'male' ? maleInterviewerImg : femaleInterviewerImg;
   const resume = config.resumeProfile;
+  const latestInterviewerMessage = [...history]
+    .reverse()
+    .find((msg) => msg.role === 'interviewer');
+
+  const statusHeadline = isThinking
+    ? history.length === 0
+      ? `Starting ${config.company} Interview`
+      : 'Preparing Follow-Up'
+    : openingError
+      ? 'Connection Interrupted'
+      : isSpeaking
+        ? 'Interviewer Speaking'
+        : 'Your Turn to Answer';
+
+  const statusSubline = isThinking
+    ? history.length === 0
+      ? `Preparing your opening ${config.type.toLowerCase()} question...`
+      : 'Reviewing your answer to ask the next question...'
+    : openingError
+      ? 'Click Retry Opening Question to start your session.'
+      : isSpeaking
+        ? 'Listen to the question or begin typing your answer anytime.'
+        : isMicOn
+          ? 'Microphone active · Speak naturally or edit your draft below.'
+          : 'Microphone muted · Type your response below.';
 
   return (
     <div className="w-full max-w-7xl mx-auto min-h-[calc(100vh-2rem)] flex flex-col gap-5 pb-6">
       {/* Top Studio Header Bar */}
       <div className="amoled-surface rounded-2xl p-4 sm:px-6 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-4 min-w-0">
           <div className="w-11 h-11 rounded-xl bg-violet-100 dark:bg-violet-600/20 border border-violet-300 dark:border-violet-500/35 flex items-center justify-center shrink-0">
             <Building2
               className="text-violet-700 dark:text-violet-400"
               size={22}
             />
           </div>
-          <div>
-            <h2 className="text-lg font-bold text-[#140f1f] dark:text-white tracking-tight">
+          <div className="min-w-0">
+            <h2 className="text-lg font-bold text-[#140f1f] dark:text-white tracking-tight truncate">
               {config.company} · {config.role}
             </h2>
             <div className="flex flex-wrap items-center gap-2 text-xs text-[#5a5170] dark:text-[#a69cbe] mt-0.5">
               <span>{config.type}</span>
               <span aria-hidden="true">·</span>
               <span>
-                {calibration.tier} ({calibration.yearsDisplay})
+                {calibration.tier} Level ({calibration.yearsDisplay})
               </span>
+              <span aria-hidden="true">·</span>
+              <span>{config.difficulty}</span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums text-violet-700 dark:text-violet-300 font-medium">
                 Tier {activeTier}/10
@@ -890,12 +1094,6 @@ export function LiveInterviewView({
                   : tierShift === 'down'
                     ? ' · Guided'
                     : ''}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>{config.difficulty}</span>
-              <span aria-hidden="true">·</span>
-              <span className="text-violet-700 dark:text-violet-300 font-medium">
-                {playbook.archetype.split('·')[0].trim()}
               </span>
               {resume && (
                 <>
@@ -909,7 +1107,7 @@ export function LiveInterviewView({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto justify-between lg:justify-end">
+        <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto justify-between lg:justify-end shrink-0">
           <div className="flex items-center gap-2 bg-white dark:bg-black px-3.5 py-2 rounded-xl border border-[#e4ddf5] dark:border-[#26193f]">
             <Clock
               size={15}
@@ -933,7 +1131,7 @@ export function LiveInterviewView({
                 stopSpeech();
                 onCancel();
               }}
-              className="px-3.5 py-2 rounded-xl text-xs font-semibold text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black transition-colors cursor-pointer whitespace-nowrap"
+              className="px-3.5 py-2 rounded-xl text-xs font-semibold text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               Discard
             </button>
@@ -947,7 +1145,7 @@ export function LiveInterviewView({
                   peakTier,
                 });
               }}
-              className="amoled-btn-primary text-white px-5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap"
+              className="amoled-btn-primary text-white px-5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0"
             >
               End &amp; Evaluate
             </button>
@@ -955,78 +1153,159 @@ export function LiveInterviewView({
         </div>
       </div>
 
-      {/* Multi-Toggle Session Control Dock */}
-      <div className="amoled-surface rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-xs font-semibold text-[#5a5170] dark:text-[#a69cbe]">
-          <SlidersHorizontal
-            size={14}
-            className="text-violet-700 dark:text-violet-400"
-          />
-          <span>Session Controls</span>
+      {/* Active Interviewer Prompt Stage — Featured Focal Anchor */}
+      <section
+        aria-label="Current Interviewer Question"
+        className="amoled-surface rounded-2xl p-5 sm:p-6"
+      >
+        <div className="flex flex-col sm:flex-row items-start gap-5">
+          {/* Compact Interviewer Portrait */}
+          <div className="flex items-center gap-4 shrink-0">
+            <div className="relative w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-black border border-violet-500/35 overflow-hidden shadow-lg shadow-violet-950/20 shrink-0">
+              {!avatarLoadError ? (
+                <img
+                  src={interviewerAvatar}
+                  alt={`${config.company} Interviewer`}
+                  referrerPolicy="no-referrer"
+                  onError={() => setAvatarLoadError(true)}
+                  className={`w-full h-full object-cover transition-transform duration-300 ${
+                    isThinking
+                      ? 'opacity-45 grayscale'
+                      : isSpeaking
+                        ? 'scale-105 opacity-95'
+                        : 'opacity-90'
+                  }`}
+                />
+              ) : (
+                <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-violet-950 to-black text-violet-300 font-bold text-lg">
+                  IC
+                </div>
+              )}
+
+              {isThinking && (
+                <div className="absolute inset-0 flex items-center justify-center bg-black/55">
+                  <Loader2
+                    size={22}
+                    className="text-violet-400 animate-spin"
+                  />
+                </div>
+              )}
+
+              {isSpeaking && !isThinking && (
+                <div className="absolute bottom-1.5 inset-x-1.5 flex gap-1 items-center justify-center bg-black/80 py-1 rounded-lg border border-violet-500/35">
+                  {[1, 2, 3, 4].map((i) => (
+                    <motion.div
+                      key={i}
+                      className="w-0.5 rounded-full bg-violet-400"
+                      animate={{ height: ['4px', '11px', '5px', '12px', '4px'] }}
+                      transition={{
+                        duration: 0.9,
+                        repeat: Infinity,
+                        ease: 'easeInOut',
+                        delay: i * 0.12,
+                        repeatType: 'mirror',
+                      }}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="sm:hidden">
+              <div className="text-base font-bold text-[#140f1f] dark:text-white">
+                {statusHeadline}
+              </div>
+              <div className="text-xs text-[#5a5170] dark:text-[#a69cbe] mt-0.5">
+                {statusSubline}
+              </div>
+            </div>
+          </div>
+
+          {/* Question Display / Loading / Retry */}
+          <div className="flex-1 min-w-0 space-y-3 w-full">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="hidden sm:block">
+                <div className="flex items-center gap-2.5">
+                  <h3 className="text-base font-bold text-[#140f1f] dark:text-white">
+                    {statusHeadline}
+                  </h3>
+                  <span className="text-xs font-mono text-[#5a5170] dark:text-[#a69cbe] tabular-nums">
+                    · Turn {turnCount}
+                  </span>
+                </div>
+                <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] mt-0.5">
+                  {statusSubline}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 ml-auto">
+                {isSpeaking && (
+                  <button
+                    type="button"
+                    onClick={stopSpeech}
+                    className="px-3 py-1.5 bg-violet-600/15 hover:bg-violet-600/25 border border-violet-500/40 rounded-xl text-violet-800 dark:text-violet-300 text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Square size={12} className="fill-current" />
+                    <span>Stop Voice</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={repeatLastAudio}
+                  disabled={
+                    isThinking || !voiceEnabled || !latestInterviewerMessage
+                  }
+                  className="px-3 py-1.5 bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] disabled:opacity-40 border border-[#e4ddf5] dark:border-[#26193f] rounded-xl text-[#140f1f] dark:text-white text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <RefreshCcw size={13} />
+                  <span>Replay Audio</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] p-4">
+              {isThinking && !latestInterviewerMessage ? (
+                <div className="space-y-2.5 animate-pulse" aria-busy="true">
+                  <div className="h-4 bg-[#efeafd] dark:bg-[#170f28] rounded w-3/4" />
+                  <div className="h-4 bg-[#efeafd] dark:bg-[#170f28] rounded w-1/2" />
+                </div>
+              ) : openingError && !latestInterviewerMessage ? (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5 text-xs sm:text-sm text-rose-700 dark:text-rose-300">
+                    <AlertCircle size={16} className="shrink-0 mt-0.5" />
+                    <span>{openingError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={retryOpeningQuestion}
+                    className="amoled-btn-primary text-white px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-auto"
+                  >
+                    <RefreshCcw size={13} />
+                    <span>Retry Opening Question</span>
+                  </button>
+                </div>
+              ) : isThinking && latestInterviewerMessage ? (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2 text-xs font-medium text-violet-700 dark:text-violet-300">
+                    <Loader2 size={13} className="animate-spin" />
+                    <span>Generating follow-up question...</span>
+                  </div>
+                  <p className="text-sm text-[#5a5170] dark:text-[#a69cbe] leading-relaxed">
+                    Previous: {latestInterviewerMessage.text}
+                  </p>
+                </div>
+              ) : (
+                <p className="text-base sm:text-lg font-medium text-[#140f1f] dark:text-white leading-relaxed">
+                  {latestInterviewerMessage?.text}
+                </p>
+              )}
+            </div>
+          </div>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <ToggleButton
-            active={voiceEnabled}
-            onClick={() => setVoiceEnabled((v) => !v)}
-            icon={voiceEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
-            label={voiceEnabled ? 'AI Voice: On' : 'AI Voice: Muted'}
-          />
-
-          <ToggleButton
-            active={voiceGender === 'male'}
-            onClick={() =>
-              setVoiceGender((g) => (g === 'female' ? 'male' : 'female'))
-            }
-            icon={<UserCheck size={14} />}
-            label={voiceGender === 'female' ? 'Voice: Female' : 'Voice: Male'}
-          />
-
-          <ToggleButton
-            active={autoSubmitEnabled}
-            onClick={() => setAutoSubmitEnabled((v) => !v)}
-            icon={<RefreshCcw size={14} />}
-            label={
-              autoSubmitEnabled
-                ? `Auto-Send: ${Math.round(silencePatienceMs / 1000)}s`
-                : 'Auto-Send: Off'
-            }
-          />
-
-          <ToggleButton
-            active={cameraEnabled}
-            onClick={() => setCameraEnabled((v) => !v)}
-            icon={cameraEnabled ? <Video size={14} /> : <VideoOff size={14} />}
-            label={cameraEnabled ? 'Camera: On' : 'Focus Audio'}
-          />
-
-          <ToggleButton
-            active={showTranscript}
-            onClick={() => setShowTranscript((v) => !v)}
-            icon={<MessageSquare size={14} />}
-            label="Transcript"
-          />
-
-          <ToggleButton
-            active={strictMode}
-            onClick={() => setStrictMode((v) => !v)}
-            icon={<ShieldAlert size={14} />}
-            label={strictMode ? 'Bar-Raiser: On' : 'Standard Rigor'}
-          />
-
-          {resume && (
-            <ToggleButton
-              active={showResumeDrawer}
-              onClick={() => setShowResumeDrawer((v) => !v)}
-              icon={<FileText size={14} />}
-              label="Resume Context"
-            />
-          )}
-        </div>
-      </div>
+      </section>
 
       <AnimatePresence>
-        {errorToast && (
+        {errorToast && !openingError && (
           <motion.div
             role="alert"
             initial={{ opacity: 0, y: -8 }}
@@ -1106,186 +1385,180 @@ export function LiveInterviewView({
         )}
       </AnimatePresence>
 
-      {/* Main Studio Split */}
-      <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        {/* Left Panel: Interviewer + Transcript (5 cols) */}
-        <div className="lg:col-span-5 amoled-surface rounded-2xl p-6 flex flex-col justify-between gap-5">
-          <div className="flex flex-col items-center text-center pt-2">
-            <div className="relative mb-5">
-              <div className="w-36 h-36 rounded-2xl bg-black border border-violet-500/35 flex items-center justify-center overflow-hidden shadow-2xl shadow-violet-950/30 relative">
-                {!avatarLoadError ? (
-                  <img
-                    src={interviewerAvatar}
-                    alt="AI Interviewer"
-                    referrerPolicy="no-referrer"
-                    onError={() => setAvatarLoadError(true)}
-                    className={`w-full h-full object-cover transition-transform duration-500 ${
-                      isThinking
-                        ? 'opacity-45 grayscale'
-                        : isSpeaking
-                          ? 'scale-105 opacity-95'
-                          : 'opacity-90'
-                    }`}
-                  />
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-violet-950 to-black text-violet-300 font-bold text-2xl">
-                    IC
-                  </div>
-                )}
-
-                {isThinking && (
-                  <div className="absolute inset-0 flex items-center justify-center bg-black/55">
-                    <Loader2
-                      size={28}
-                      className="text-violet-400 animate-spin"
-                    />
-                  </div>
-                )}
-
-                {isSpeaking && !isThinking && (
-                  <div className="absolute bottom-2.5 flex gap-1.5 items-center justify-center bg-black/85 px-3 py-1.5 rounded-xl border border-violet-500/35">
-                    {[1, 2, 3, 4, 5].map((i) => (
-                      <motion.div
-                        key={i}
-                        className="w-1 rounded-full bg-violet-400"
-                        animate={{ height: ['5px', '16px', '7px', '18px', '6px'] }}
-                        transition={{
-                          duration: 1.0,
-                          repeat: Infinity,
-                          ease: 'easeInOut',
-                          delay: i * 0.12,
-                          repeatType: 'mirror',
-                        }}
-                      />
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <h3 className="text-xl font-bold text-[#140f1f] dark:text-white">
-              {isThinking
-                ? history.length === 0
-                  ? `Opening ${config.company} Loop`
-                  : 'Formulating Follow-Up'
-                : isSpeaking
-                  ? 'Interviewer Speaking'
-                  : 'Your Turn to Respond'}
-            </h3>
-            <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] mt-1 max-w-xs">
-              {isThinking
-                ? history.length === 0
-                  ? `Preparing ${calibration.tier} (${config.difficulty}) opening question...`
-                  : 'Reviewing your response and calibrated bar...'
-                : isSpeaking
-                  ? 'Listen to the prompt or read along below.'
-                  : isMicOn
-                    ? 'Microphone active. Speak naturally or edit text.'
-                    : 'Microphone muted. Type your response below.'}
-            </p>
-          </div>
-
-          {/* Toggleable Live Transcript */}
+      {/* Main 2-Column Studio Workspace */}
+      <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+        {/* Left Column: Conversation Log & Session Controls (5 cols) */}
+        <div className="lg:col-span-5 flex flex-col gap-5">
           {showTranscript && (
-            <div className="flex-1 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl p-4 overflow-y-auto min-h-[190px] max-h-[260px] flex flex-col gap-3 custom-scrollbar">
-              <div className="text-[11px] font-semibold text-violet-700 dark:text-violet-400 sticky top-0 bg-white/95 dark:bg-black/95 pb-2 border-b border-[#e4ddf5] dark:border-[#26193f] flex items-center justify-between">
-                <span>Live Conversation</span>
-                <span className="font-mono text-[#5a5170] dark:text-[#a69cbe] tabular-nums">
-                  Turn {turnCount}
+            <div className="amoled-surface rounded-2xl p-5 flex-1 flex flex-col gap-3 min-h-[280px]">
+              <div className="flex items-center justify-between pb-2 border-b border-[#e4ddf5] dark:border-[#26193f]">
+                <span className="text-xs font-bold text-[#140f1f] dark:text-white flex items-center gap-2">
+                  <MessageSquare
+                    size={14}
+                    className="text-violet-700 dark:text-violet-400"
+                  />
+                  <span>Conversation Transcript</span>
+                </span>
+                <span className="text-xs font-mono text-[#5a5170] dark:text-[#a69cbe] tabular-nums">
+                  {history.length} message{history.length === 1 ? '' : 's'}
                 </span>
               </div>
 
-              {history.map((msg, i) => (
-                <div
-                  key={i}
-                  className={`flex flex-col gap-1 ${
-                    msg.role === 'interviewer' ? 'items-start' : 'items-end'
-                  }`}
-                >
-                  <span
-                    className={`text-[11px] font-semibold ${
-                      msg.role === 'interviewer'
-                        ? 'text-violet-700 dark:text-violet-400'
-                        : 'text-[#5a5170] dark:text-[#a69cbe]'
-                    }`}
-                  >
-                    {msg.role === 'interviewer' ? 'Interviewer' : 'You'}
-                  </span>
-                  <div
-                    className={`p-3 rounded-xl text-xs sm:text-sm leading-relaxed max-w-[92%] ${
-                      msg.role === 'interviewer'
-                        ? 'bg-[#faf8ff] dark:bg-[#120b1f] border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-[#e9e4f5]'
-                        : 'bg-violet-600/12 border border-violet-500/35 text-[#140f1f] dark:text-violet-100'
-                    }`}
-                  >
-                    {msg.text}
+              <div className="flex-1 overflow-y-auto max-h-[340px] pr-1 flex flex-col gap-3 custom-scrollbar">
+                {history.length === 0 ? (
+                  <div className="my-auto py-8 text-center text-xs text-[#5a5170] dark:text-[#a69cbe] space-y-1">
+                    {isThinking ? (
+                      <p>
+                        Connecting to {config.company} interviewer and preparing
+                        your first prompt...
+                      </p>
+                    ) : (
+                      <p>
+                        Waiting for the opening question to start the transcript.
+                      </p>
+                    )}
                   </div>
-                </div>
-              ))}
+                ) : (
+                  history.map((msg, i) => (
+                    <div
+                      key={i}
+                      className={`flex flex-col gap-1 ${
+                        msg.role === 'interviewer' ? 'items-start' : 'items-end'
+                      }`}
+                    >
+                      <span
+                        className={`text-[11px] font-semibold ${
+                          msg.role === 'interviewer'
+                            ? 'text-violet-700 dark:text-violet-400'
+                            : 'text-[#5a5170] dark:text-[#a69cbe]'
+                        }`}
+                      >
+                        {msg.role === 'interviewer' ? 'Interviewer' : 'You'}
+                      </span>
+                      <div
+                        className={`p-3 rounded-xl text-xs sm:text-sm leading-relaxed max-w-[92%] ${
+                          msg.role === 'interviewer'
+                            ? 'bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-[#e9e4f5]'
+                            : 'bg-violet-600/12 border border-violet-500/35 text-[#140f1f] dark:text-violet-100'
+                        }`}
+                      >
+                        {msg.text}
+                      </div>
+                    </div>
+                  ))
+                )}
 
-              {!isThinking && answerText.trim() && (
-                <div className="flex flex-col gap-1 items-end opacity-80">
-                  <span className="text-[11px] font-semibold text-[#5a5170] dark:text-[#a69cbe]">
-                    You (Draft)
-                  </span>
-                  <div className="p-3 rounded-xl text-xs sm:text-sm leading-relaxed max-w-[92%] bg-violet-600/10 border border-violet-500/25 text-[#140f1f] dark:text-violet-100">
-                    {answerText}
+                {!isThinking && answerText.trim() && (
+                  <div className="flex flex-col gap-1 items-end opacity-80">
+                    <span className="text-[11px] font-semibold text-[#5a5170] dark:text-[#a69cbe]">
+                      You (Draft)
+                    </span>
+                    <div className="p-3 rounded-xl text-xs sm:text-sm leading-relaxed max-w-[92%] bg-violet-600/10 border border-violet-500/25 text-[#140f1f] dark:text-violet-100">
+                      {answerText}
+                    </div>
                   </div>
-                </div>
-              )}
-              <div ref={liveTranscriptEndRef} className="h-1 w-full shrink-0" />
+                )}
+                <div ref={liveTranscriptEndRef} className="h-1 w-full shrink-0" />
+              </div>
             </div>
           )}
 
-          {/* Action Buttons */}
-          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-            <button
-              type="button"
-              onClick={repeatLastAudio}
-              disabled={isThinking || !voiceEnabled}
-              className="px-3.5 py-2.5 bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] disabled:opacity-40 border border-[#e4ddf5] dark:border-[#26193f] rounded-xl text-[#140f1f] dark:text-white text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer"
-            >
-              <RefreshCcw size={14} />
-              <span>Replay</span>
-            </button>
+          {/* Session Controls */}
+          <div className="amoled-surface rounded-2xl p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#140f1f] dark:text-white">
+                <SlidersHorizontal
+                  size={14}
+                  className="text-violet-700 dark:text-violet-400"
+                />
+                <span>Session Controls</span>
+              </div>
+              <span className="text-[11px] text-[#5a5170] dark:text-[#a69cbe]">
+                {playbook.archetype.split('·')[0].trim()}
+              </span>
+            </div>
 
-            <button
-              type="button"
-              onClick={handleStuck}
-              disabled={isThinking}
-              className="px-3.5 py-2.5 bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-40 text-amber-700 dark:text-amber-300 border border-amber-500/35 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer"
-            >
-              <HelpCircle size={14} />
-              <span>Request Hint</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <ToggleButton
+                active={voiceEnabled}
+                onClick={() => setVoiceEnabled((v) => !v)}
+                icon={voiceEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
+                label={voiceEnabled ? 'AI Voice: On' : 'AI Voice: Muted'}
+              />
 
-            <button
-              type="button"
-              onClick={() => submitCandidateInteraction()}
-              disabled={isThinking || !answerText.trim() || isSpeaking}
-              className="px-5 py-2.5 amoled-btn-primary text-white disabled:opacity-40 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer"
-            >
-              <Send size={14} />
-              <span>Send Response</span>
-            </button>
+              <ToggleButton
+                active={voiceGender === 'male'}
+                onClick={() =>
+                  setVoiceGender((g) => (g === 'female' ? 'male' : 'female'))
+                }
+                icon={<UserCheck size={14} />}
+                label={
+                  voiceGender === 'female' ? 'Voice: Female' : 'Voice: Male'
+                }
+              />
+
+              <ToggleButton
+                active={autoSubmitEnabled}
+                onClick={() => setAutoSubmitEnabled((v) => !v)}
+                icon={<RefreshCcw size={14} />}
+                label={
+                  autoSubmitEnabled
+                    ? `Auto-Send: ${Math.round(silencePatienceMs / 1000)}s`
+                    : 'Auto-Send: Off'
+                }
+              />
+
+              <ToggleButton
+                active={cameraEnabled}
+                onClick={() => setCameraEnabled((v) => !v)}
+                icon={
+                  cameraEnabled ? <Video size={14} /> : <VideoOff size={14} />
+                }
+                label={cameraEnabled ? 'Camera: On' : 'Audio Only'}
+              />
+
+              <ToggleButton
+                active={showTranscript}
+                onClick={() => setShowTranscript((v) => !v)}
+                icon={<MessageSquare size={14} />}
+                label="Transcript"
+              />
+
+              <ToggleButton
+                active={strictMode}
+                onClick={() => setStrictMode((v) => !v)}
+                icon={<ShieldAlert size={14} />}
+                label={strictMode ? 'Strict Follow-Ups: On' : 'Standard Rigor'}
+              />
+
+              {resume && (
+                <ToggleButton
+                  active={showResumeDrawer}
+                  onClick={() => setShowResumeDrawer((v) => !v)}
+                  icon={<FileText size={14} />}
+                  label="Resume Context"
+                />
+              )}
+            </div>
           </div>
         </div>
 
-        {/* Right Panel: Video / Focus Stage & Input Dock (7 cols) */}
-        <div className="lg:col-span-7 amoled-surface rounded-2xl p-6 flex flex-col gap-5 group/right">
-          <div className="flex-1 bg-[#140f1f] dark:bg-black rounded-2xl overflow-hidden relative border border-[#e4ddf5] dark:border-[#26193f] min-h-[280px] flex items-center justify-center">
+        {/* Right Column: Candidate Stage & Unified Response Composer (7 cols) */}
+        <div className="lg:col-span-7 amoled-surface rounded-2xl p-5 sm:p-6 flex flex-col gap-5 group/right">
+          {/* Camera / Audio Focus Viewport */}
+          <div className="flex-1 bg-[#140f1f] dark:bg-black rounded-xl overflow-hidden relative border border-[#e4ddf5] dark:border-[#26193f] min-h-[240px] flex items-center justify-center">
             {!cameraEnabled ? (
               <div className="flex flex-col items-center justify-center p-6 text-center space-y-3">
-                <div className="w-16 h-16 rounded-2xl bg-[#24173d] dark:bg-[#120b1f] border border-violet-500/35 flex items-center justify-center text-violet-300">
-                  <Mic size={28} />
+                <div className="w-14 h-14 rounded-2xl bg-[#24173d] dark:bg-[#120b1f] border border-violet-500/35 flex items-center justify-center text-violet-300">
+                  <Mic size={24} />
                 </div>
                 <div>
                   <h4 className="text-sm font-bold text-white">
                     Audio Focus Mode Active
                   </h4>
                   <p className="text-xs text-[#d8d0ea] dark:text-[#a69cbe] mt-1">
-                    Camera feed is paused to minimize distraction. Toggle Camera
-                    above anytime.
+                    Camera feed is paused to minimize distraction. Enable Camera
+                    in Session Controls anytime.
                   </p>
                 </div>
               </div>
@@ -1309,11 +1582,11 @@ export function LiveInterviewView({
               </>
             ) : (
               <div className="flex flex-col items-center justify-center p-6 text-center z-10 space-y-4 max-w-sm">
-                <div className="w-16 h-16 bg-[#24173d] dark:bg-[#120b1f] border border-[#352459] rounded-2xl flex items-center justify-center text-amber-400 relative">
-                  <VideoOff size={30} />
+                <div className="w-14 h-14 bg-[#24173d] dark:bg-[#120b1f] border border-[#352459] rounded-2xl flex items-center justify-center text-amber-400 relative">
+                  <VideoOff size={26} />
                   <AlertCircle
                     size={14}
-                    className="absolute bottom-2 right-2 text-amber-400"
+                    className="absolute bottom-1.5 right-1.5 text-amber-400"
                   />
                 </div>
                 <div>
@@ -1324,7 +1597,7 @@ export function LiveInterviewView({
                     {webcamErrorMessage || 'Could not start video source.'}
                   </p>
                   <p className="text-[11px] text-[#a69cbe]">
-                    Your voice and text interview continues seamlessly.
+                    Your voice and text interview continues normally.
                   </p>
                 </div>
                 <button
@@ -1338,9 +1611,9 @@ export function LiveInterviewView({
               </div>
             )}
 
-            {/* Camera Device Controls — always touch/focus reachable */}
+            {/* Camera Device Controls */}
             {cameraEnabled && (
-              <div className="absolute top-4 right-4 flex items-center gap-2 opacity-100 sm:opacity-0 sm:group-hover/right:opacity-100 focus-within:opacity-100 transition-opacity duration-200 z-30">
+              <div className="absolute top-3 right-3 flex items-center gap-2 opacity-100 sm:opacity-0 sm:group-hover/right:opacity-100 focus-within:opacity-100 transition-opacity duration-200 z-30">
                 {devices.length > 1 && (
                   <select
                     aria-label="Select camera device"
@@ -1376,7 +1649,7 @@ export function LiveInterviewView({
 
             {/* Active Audio Waveform */}
             {isMicOn && !isThinking && !isSpeaking && (
-              <div className="absolute bottom-4 right-4 flex items-center gap-3 bg-black/85 px-3.5 py-2 rounded-xl border border-[#26193f] z-20">
+              <div className="absolute bottom-3 right-3 flex items-center gap-3 bg-black/85 px-3.5 py-2 rounded-xl border border-[#26193f] z-20">
                 <canvas
                   ref={visualizerCanvasRef}
                   width={60}
@@ -1390,9 +1663,9 @@ export function LiveInterviewView({
             )}
           </div>
 
-          {/* Response Input Box */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between px-1">
+          {/* Unified Response Composer & Attached Actions */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
               <label
                 htmlFor="live-response-textarea"
                 className="text-xs font-semibold text-[#362f47] dark:text-[#d8d0ea] flex items-center gap-2"
@@ -1401,7 +1674,7 @@ export function LiveInterviewView({
                   size={14}
                   className="text-violet-700 dark:text-violet-400"
                 />
-                <span>Your Response Transcript</span>
+                <span>Your Response</span>
               </label>
               <span className="text-xs font-mono text-[#5a5170] dark:text-[#a69cbe] tabular-nums">
                 {autoSubmitEnabled
@@ -1423,63 +1696,93 @@ export function LiveInterviewView({
                   (e.ctrlKey || e.metaKey) &&
                   e.key === 'Enter' &&
                   !isThinking &&
-                  !isSpeaking &&
-                  answerText.trim()
+                  answerText.trim() &&
+                  history.length > 0
                 ) {
                   e.preventDefault();
                   submitCandidateInteraction();
                 }
               }}
-              disabled={isThinking}
+              disabled={isThinking || history.length === 0}
               placeholder={
-                isThinking
-                  ? 'Awaiting interviewer question...'
-                  : isSpeaking
-                    ? 'Interviewer is speaking...'
-                    : isMicOn
-                      ? 'Speak into your microphone or type your response here...'
-                      : 'Microphone muted. Type your response here...'
+                isThinking && history.length === 0
+                  ? 'Preparing your opening question...'
+                  : isThinking
+                    ? 'Reviewing your answer...'
+                    : history.length === 0
+                      ? 'Retry loading the opening question above to begin...'
+                      : isMicOn
+                        ? 'Speak into your microphone or type your response here...'
+                        : 'Microphone muted. Type your response here...'
               }
-              className="w-full h-28 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl p-4 text-[#140f1f] dark:text-[#f5f3ff] text-sm leading-relaxed focus:border-violet-500 focus:outline-none resize-none disabled:opacity-50"
+              className="w-full h-32 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl p-4 text-[#140f1f] dark:text-[#f5f3ff] text-sm leading-relaxed focus:border-violet-500 focus:outline-none resize-none disabled:opacity-50"
             />
-          </div>
 
-          {/* Bottom Microphone & Status Strip */}
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-black rounded-xl px-4 py-3 border border-[#e4ddf5] dark:border-[#26193f]">
-            <div className="text-xs font-medium">
-              {isThinking ? (
-                <span className="text-violet-700 dark:text-violet-400">
-                  Analyzing response...
-                </span>
-              ) : isSpeaking ? (
-                <span className="text-purple-700 dark:text-purple-400">
-                  Interviewer speaking...
-                </span>
-              ) : isMicOn ? (
-                <span className="text-emerald-700 dark:text-emerald-400">
-                  Listening via microphone
-                </span>
-              ) : (
-                <span className="text-[#5a5170] dark:text-[#a69cbe]">
-                  Microphone muted (text input active)
-                </span>
-              )}
+            {/* Bottom Mic & Submit Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-black rounded-xl px-4 py-3 border border-[#e4ddf5] dark:border-[#26193f]">
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  aria-pressed={isMicOn}
+                  onClick={() => setIsMicOn(!isMicOn)}
+                  disabled={isThinking}
+                  className={`px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                    isMicOn
+                      ? 'bg-violet-600/15 text-violet-700 dark:text-violet-300 border-violet-500/40 hover:bg-violet-600/25'
+                      : 'bg-[#faf8ff] dark:bg-[#120b1f] text-[#362f47] dark:text-[#d8d0ea] border-[#e4ddf5] dark:border-[#26193f] hover:text-[#140f1f] dark:hover:text-white'
+                  }`}
+                >
+                  {isMicOn ? <Mic size={13} /> : <MicOff size={13} />}
+                  <span>{isMicOn ? 'Mute Mic' : 'Enable Mic'}</span>
+                </button>
+
+                <div className="text-xs font-medium hidden sm:block">
+                  {isThinking ? (
+                    <span className="text-violet-700 dark:text-violet-400">
+                      {history.length === 0
+                        ? 'Preparing opening question...'
+                        : 'Analyzing response...'}
+                    </span>
+                  ) : isSpeaking ? (
+                    <span className="text-purple-700 dark:text-purple-400">
+                      Interviewer speaking (you can type anytime)
+                    </span>
+                  ) : isMicOn ? (
+                    <span className="text-emerald-700 dark:text-emerald-400">
+                      Listening via microphone
+                    </span>
+                  ) : (
+                    <span className="text-[#5a5170] dark:text-[#a69cbe]">
+                      Text input active
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={handleStuck}
+                  disabled={isThinking || history.length === 0}
+                  className="px-3.5 py-2 bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-40 text-amber-700 dark:text-amber-300 border border-amber-500/35 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <HelpCircle size={14} />
+                  <span>Request Hint</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => submitCandidateInteraction()}
+                  disabled={
+                    isThinking || !answerText.trim() || history.length === 0
+                  }
+                  className="px-5 py-2 amoled-btn-primary text-white disabled:opacity-40 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Send size={14} />
+                  <span>Send Response</span>
+                </button>
+              </div>
             </div>
-
-            <button
-              type="button"
-              aria-pressed={isMicOn}
-              onClick={() => setIsMicOn(!isMicOn)}
-              disabled={isThinking || isSpeaking}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-1.5 cursor-pointer ${
-                isMicOn
-                  ? 'bg-violet-600/15 text-violet-700 dark:text-violet-300 border-violet-500/40 hover:bg-violet-600/25'
-                  : 'bg-[#faf8ff] dark:bg-[#120b1f] text-[#362f47] dark:text-[#d8d0ea] border-[#e4ddf5] dark:border-[#26193f] hover:text-[#140f1f] dark:hover:text-white'
-              }`}
-            >
-              {isMicOn ? <Mic size={13} /> : <MicOff size={13} />}
-              <span>{isMicOn ? 'Mute Mic' : 'Enable Mic'}</span>
-            </button>
           </div>
         </div>
       </div>

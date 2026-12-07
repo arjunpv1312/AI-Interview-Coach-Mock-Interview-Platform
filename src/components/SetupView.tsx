@@ -7,6 +7,7 @@ import {
 } from '../lib/interviewPlaybooks';
 import { DifficultyOrchestrator } from '../lib/DifficultyOrchestrator';
 import { prewarmOpeningTurn } from '../lib/interviewPrewarm';
+import { generateSecureId } from '../lib/CryptoVault';
 import { ResumeQualityChecker } from './ResumeQualityChecker';
 import {
   DiagnosticLevel,
@@ -88,7 +89,7 @@ export function SetupView({
       [
         ...prev,
         {
-          id: `${now.getTime()}-${Math.random().toString(36).slice(2, 7)}`,
+          id: generateSecureId('log'),
           timestamp,
           stage,
           level,

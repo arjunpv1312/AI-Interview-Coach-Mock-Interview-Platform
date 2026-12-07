@@ -57,7 +57,7 @@ export function prewarmOpeningTurn(
   }
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 14000);
+  const timeoutId = setTimeout(() => controller.abort(), 22000);
 
   const requestPromise = fetch('/api/interact', {
     method: 'POST',
@@ -86,11 +86,11 @@ export function prewarmOpeningTurn(
         parsed?.text?.includes('high load')
       ) {
         markQuotaCooldown();
-        return null;
+        return parsed;
       }
       if (parsed?.error || !parsed?.text) {
         prewarmCache.delete(signature);
-        return null;
+        return parsed;
       }
       return parsed;
     })
@@ -104,6 +104,29 @@ export function prewarmOpeningTurn(
   return requestPromise;
 }
 
+/**
+ * Returns an existing in-flight or resolved prewarmed opening turn without
+ * evicting it early, ensuring React StrictMode double-mounts share the same call.
+ */
+export function peekOrStartPrewarmedOpeningTurn(
+  config: InterviewConfig
+): Promise<PrewarmedTurnResult | null> {
+  if (isQuotaCooldownActive()) {
+    return Promise.resolve(null);
+  }
+  const signature = getConfigPrewarmSignature(config);
+  const existing = prewarmCache.get(signature);
+  if (existing) {
+    return existing;
+  }
+  return prewarmOpeningTurn(config);
+}
+
+export function clearPrewarmedOpeningTurn(config: InterviewConfig): void {
+  const signature = getConfigPrewarmSignature(config);
+  prewarmCache.delete(signature);
+}
+
 export function consumePrewarmedOpeningTurn(
   config: InterviewConfig
 ): Promise<PrewarmedTurnResult | null> | null {
@@ -111,9 +134,5 @@ export function consumePrewarmedOpeningTurn(
     return null;
   }
   const signature = getConfigPrewarmSignature(config);
-  const cached = prewarmCache.get(signature) || null;
-  if (cached) {
-    prewarmCache.delete(signature);
-  }
-  return cached;
+  return prewarmCache.get(signature) || null;
 }
