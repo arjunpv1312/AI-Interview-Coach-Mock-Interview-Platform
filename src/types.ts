@@ -124,9 +124,19 @@ export interface Question {
   timesAsked?: number;
 }
 
+export type InterviewPhase =
+  | 'Warm-Up'
+  | 'Core Problem'
+  | 'Deep Follow-Up'
+  | 'Constraints & Edge Cases'
+  | 'Closing';
+
 export interface ChatMessage {
   role: 'interviewer' | 'candidate';
   text: string;
+  scratchpad?: string;
+  scratchpadMode?: 'code' | 'notes';
+  phase?: InterviewPhase;
 }
 
 export interface InterviewConfig {
