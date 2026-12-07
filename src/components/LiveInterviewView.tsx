@@ -122,6 +122,14 @@ export function LiveInterviewView({
     null
   );
   const isUnmountedRef = useRef(false);
+  const hasAutoCompletedRef = useRef(false);
+
+  useEffect(() => {
+    isUnmountedRef.current = false;
+    return () => {
+      isUnmountedRef.current = true;
+    };
+  }, []);
 
   useEffect(() => {
     historyRef.current = history;
@@ -130,13 +138,6 @@ export function LiveInterviewView({
   useEffect(() => {
     strictModeRef.current = strictMode;
   }, [strictMode]);
-
-  useEffect(() => {
-    voiceEnabledRef.current = voiceEnabled;
-    if (!voiceEnabled) {
-      stopSpeech();
-    }
-  }, [voiceEnabled]);
 
   useEffect(() => {
     const getDevices = async () => {
@@ -229,6 +230,13 @@ export function LiveInterviewView({
     setIsSpeaking(false);
     isSpeakingRef.current = false;
   }, []);
+
+  useEffect(() => {
+    voiceEnabledRef.current = voiceEnabled;
+    if (!voiceEnabled) {
+      stopSpeech();
+    }
+  }, [voiceEnabled, stopSpeech]);
 
   const speakText = useCallback(
     (text: string) => {
@@ -394,6 +402,14 @@ export function LiveInterviewView({
     ) {
       speechSynthesis.onvoiceschanged = loadVoices;
     }
+    return () => {
+      if (
+        'speechSynthesis' in window &&
+        speechSynthesis.onvoiceschanged === loadVoices
+      ) {
+        speechSynthesis.onvoiceschanged = null;
+      }
+    };
   }, []);
 
   // Audio Visualizer (Violet stroke)
@@ -606,9 +622,15 @@ export function LiveInterviewView({
     );
   };
 
+  const speakTextRef = useRef(speakText);
+  speakTextRef.current = speakText;
+  const postInteractWithRetryRef = useRef(postInteractWithRetry);
+  postInteractWithRetryRef.current = postInteractWithRetry;
+  const syncAdaptiveTierFromResponseRef = useRef(syncAdaptiveTierFromResponse);
+  syncAdaptiveTierFromResponseRef.current = syncAdaptiveTierFromResponse;
+
   // StrictMode-safe opening question loader (shares single in-flight promise across double-invocation)
   useEffect(() => {
-    isUnmountedRef.current = false;
     let cancelled = false;
 
     if (historyRef.current.length > 0) {
@@ -616,7 +638,6 @@ export function LiveInterviewView({
       isThinkingRef.current = false;
       return () => {
         cancelled = true;
-        isUnmountedRef.current = true;
       };
     }
 
@@ -630,7 +651,7 @@ export function LiveInterviewView({
         } catch {
           // fall through to direct request
         }
-        return postInteractWithRetry([]);
+        return postInteractWithRetryRef.current([]);
       })();
     }
 
@@ -653,7 +674,7 @@ export function LiveInterviewView({
 
         setOpeningError(null);
         setErrorToast('');
-        syncAdaptiveTierFromResponse(data!, []);
+        syncAdaptiveTierFromResponseRef.current(data!, []);
         const questionText = data!.text!.trim();
         const aiMessage: ChatMessage = {
           role: 'interviewer',
@@ -662,7 +683,7 @@ export function LiveInterviewView({
         setHistory((prev) => (prev.length === 0 ? [aiMessage] : prev));
         setIsThinking(false);
         isThinkingRef.current = false;
-        speakText(questionText);
+        speakTextRef.current(questionText);
       })
       .catch((err: any) => {
         if (cancelled || isUnmountedRef.current) return;
@@ -679,9 +700,8 @@ export function LiveInterviewView({
 
     return () => {
       cancelled = true;
-      isUnmountedRef.current = true;
     };
-  }, [config, postInteractWithRetry, speakText, syncAdaptiveTierFromResponse]);
+  }, [config]);
 
   const retryOpeningQuestion = async () => {
     clearPrewarmedOpeningTurn(config);
@@ -1000,14 +1020,28 @@ export function LiveInterviewView({
   }, [stopSpeech]);
 
   useEffect(() => {
-    let timer: ReturnType<typeof setInterval>;
-    if (timeLeft > 0) {
-      timer = setInterval(() => setTimeLeft((prev) => prev - 1), 1000);
-    } else if (timeLeft === 0 && !isThinking) {
+    const timer = setInterval(() => {
+      setTimeLeft((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (timeLeft === 0 && !isThinking && !hasAutoCompletedRef.current) {
+      hasAutoCompletedRef.current = true;
+      stopSpeech();
       onComplete(history, { baseTier, finalTier: activeTier, peakTier });
     }
-    return () => clearInterval(timer);
-  }, [timeLeft, isThinking, history, onComplete, baseTier, activeTier, peakTier]);
+  }, [
+    timeLeft,
+    isThinking,
+    history,
+    onComplete,
+    baseTier,
+    activeTier,
+    peakTier,
+    stopSpeech,
+  ]);
 
   const formatTime = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
