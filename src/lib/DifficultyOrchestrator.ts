@@ -271,9 +271,28 @@ const SPECIALIST_SYSTEMS_ROLES = [
   'engineering manager',
 ];
 
+function coerceString(value: unknown, fallback: string, maxLen = 120): string {
+  if (typeof value !== 'string') return fallback;
+  const cleaned = value
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/<\/?untrusted_[^>]*>/gi, '[delimiter]')
+    .replace(/<\/?system[^>]*>/gi, '[delimiter]')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .trim()
+    .slice(0, maxLen);
+  return cleaned || fallback;
+}
+
+function coerceYears(value: unknown): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Math.max(0, Math.min(35, num));
+}
+
 export class DifficultyOrchestrator {
   private static normalizeKey(value: string): string {
-    return (value || '').replace(/\s+/g, '').toLowerCase();
+    return coerceString(value, '', 100).replace(/\s+/g, '').toLowerCase();
   }
 
   public static computeCompanyBarOffset(company: string): number {
@@ -284,14 +303,14 @@ export class DifficultyOrchestrator {
   }
 
   public static computeRoleWeightOffset(role: string): number {
-    const lower = (role || '').toLowerCase();
+    const lower = coerceString(role, '', 120).toLowerCase();
     if (ARCHITECT_ROLES.some((kw) => lower.includes(kw))) return 1.5;
     if (SPECIALIST_SYSTEMS_ROLES.some((kw) => lower.includes(kw))) return 0.75;
     return 0.0;
   }
 
   public static mapExperienceToBaseScore(experienceYears: number): number {
-    const yrs = Math.max(0, Math.min(35, Number(experienceYears) || 0));
+    const yrs = coerceYears(experienceYears);
     if (yrs === 0) return 1.25;
     if (yrs === 1) return 2.0;
     if (yrs <= 3) return 3.25;
@@ -315,7 +334,7 @@ export class DifficultyOrchestrator {
     companyBarOffset: number;
     roleWeightOffset: number;
   } {
-    const yrs = Math.max(0, Math.min(35, Number(input.experienceYears) || 0));
+    const yrs = coerceYears(input.experienceYears);
     const companyBarOffset = this.computeCompanyBarOffset(input.company);
     const roleWeightOffset = this.computeRoleWeightOffset(input.role);
     const baseScore = this.mapExperienceToBaseScore(yrs);
@@ -371,7 +390,8 @@ export class DifficultyOrchestrator {
     tierShift: TierShiftDirection;
     adaptiveReason: string;
   } {
-    const candidateTurns = (history || []).filter(
+    const safeHistory = Array.isArray(history) ? history : [];
+    const candidateTurns = safeHistory.filter(
       (msg) => msg && msg.role === 'candidate' && typeof msg.text === 'string' && msg.text.trim().length > 0
     );
 
@@ -412,7 +432,7 @@ export class DifficultyOrchestrator {
     else if (netSignal >= 1) desiredDelta = 1;
     else if (netSignal <= -1) desiredDelta = -1;
 
-    const yrs = Math.max(0, Math.min(35, Number(experienceYears) || 0));
+    const yrs = coerceYears(experienceYears);
     let minAllowed = Math.max(1, baseTier - 1);
     let maxAllowed = Math.min(10, baseTier + 2);
 
@@ -449,66 +469,83 @@ export class DifficultyOrchestrator {
   }
 
   public static orchestrate(input: OrchestratorInput): OrchestratedDifficultyPlan {
-    const cleanCompanyInput = (input.company || 'Google')
-      .replace(/[\u0000-\u001f\u007f]/g, ' ')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .trim()
-      .slice(0, 80);
+    const cleanCompanyInput = coerceString(input?.company, 'Google', 80);
+    const safeRole = coerceString(input?.role, 'Software Engineer', 100);
+    const safeExperience = coerceYears(input?.experienceYears);
+    const rawDiff = coerceString(input?.userDifficulty, 'Medium', 20);
+    const safeDifficulty =
+      rawDiff === 'Easy' || rawDiff === 'Medium' || rawDiff === 'Hard'
+        ? rawDiff
+        : 'Medium';
+    const rawRound = coerceString(input?.roundType, 'Technical', 40);
+    const roundType = rawRound;
+    const safeHistory = Array.isArray(input?.history) ? input.history : [];
+    const safeTurnNum =
+      typeof input?.turnNumber === 'number' && Number.isFinite(input.turnNumber)
+        ? Math.max(1, Math.min(50, Math.round(input.turnNumber)))
+        : 1;
+    const safeOverrideTier =
+      typeof input?.overrideTier === 'number' &&
+      Number.isFinite(input.overrideTier) &&
+      input.overrideTier >= 1 &&
+      input.overrideTier <= 10
+        ? Math.round(input.overrideTier)
+        : undefined;
+
     const playbook = getCompanyPlaybook(cleanCompanyInput);
-    const calibration = getLevelCalibration(
-      input.experienceYears,
-      input.userDifficulty || 'Medium'
-    );
+    const calibration = getLevelCalibration(safeExperience, safeDifficulty);
     const { tier: baseTier, companyBarOffset, roleWeightOffset } = this.resolveTierNumber({
       company: cleanCompanyInput,
-      role: input.role,
-      experienceYears: input.experienceYears,
-      userDifficulty: input.userDifficulty,
-      strictMode: input.strictMode,
+      role: safeRole,
+      experienceYears: safeExperience,
+      userDifficulty: safeDifficulty,
+      strictMode: Boolean(input?.strictMode),
     });
 
     const adaptive =
-      typeof input.overrideTier === 'number' && input.overrideTier >= 1 && input.overrideTier <= 10
+      safeOverrideTier !== undefined
         ? {
-            effectiveTier: Math.round(input.overrideTier) as DifficultyTierNumber,
-            adaptiveDelta: Math.round(input.overrideTier) - baseTier,
+            effectiveTier: safeOverrideTier as DifficultyTierNumber,
+            adaptiveDelta: safeOverrideTier - baseTier,
             tierShift: (
-              Math.round(input.overrideTier) > baseTier
+              safeOverrideTier > baseTier
                 ? 'up'
-                : Math.round(input.overrideTier) < baseTier
+                : safeOverrideTier < baseTier
                   ? 'down'
                   : 'steady'
             ) as TierShiftDirection,
             adaptiveReason: 'Locked to final session tier reached.',
           }
         : this.computeAdaptiveTierStep(
-            input.history,
+            safeHistory,
             baseTier,
-            input.experienceYears,
-            input.userDifficulty
+            safeExperience,
+            safeDifficulty
           );
 
     const tier = adaptive.effectiveTier;
     const descriptor = TIER_CATALOG[tier];
     const tierLabel = `Tier ${tier}/10 · ${descriptor.label}`;
-    const roundType = input.roundType || 'Technical';
-    const turnNumber = input.turnNumber ?? 1;
-    const candidateTurns = (input.history || []).filter(
-      (m) => m && m.role === 'candidate'
+    const turnNumber = safeTurnNum;
+    const candidateTurns = safeHistory.filter(
+      (m) => m && typeof m === 'object' && m.role === 'candidate'
     );
     const lastCandidate = candidateTurns[candidateTurns.length - 1];
-    const lastWordCount = lastCandidate?.text
-      ? lastCandidate.text.trim().split(/\s+/).filter(Boolean).length
-      : 0;
-    const hasScratchpadOnLast = Boolean(lastCandidate?.scratchpad?.trim());
+    const lastWordCount =
+      typeof lastCandidate?.text === 'string'
+        ? lastCandidate.text.trim().split(/\s+/).filter(Boolean).length
+        : 0;
+    const hasScratchpadOnLast = Boolean(
+      typeof lastCandidate?.scratchpad === 'string' &&
+        lastCandidate.scratchpad.trim()
+    );
 
     let phase: InterviewPhase = 'Warm-Up';
     let phaseDirective = '';
 
     if (turnNumber <= 1) {
       phase = 'Warm-Up';
-      phaseDirective = input.hasResume && input.startWithResume !== false
+      phaseDirective = input?.hasResume && input?.startWithResume !== false
         ? `PHASE 1 — WARM-UP & RESUME GROUNDING: Greet the candidate briefly like a real ${playbook.company} engineer on a video call (1 short natural greeting, no cheesy hype) and immediately open with one concrete, Tier ${tier}/10 question anchored in a real project, production metric, or technical decision from their resume.`
         : `PHASE 1 — WARM-UP & OPENING SCENARIO: Give a brief, natural human greeting (1 short sentence, no robotic preamble) and immediately pose ONE concrete, realistic ${roundType} opening question calibrated to Tier ${tier}/10 for ${calibration.yearsDisplay}.`;
     } else if (turnNumber === 2) {
@@ -535,7 +572,7 @@ export class DifficultyOrchestrator {
           ? `BEHAVIORAL & CULTURE FRAMEWORK AT ${playbook.company.toUpperCase()}: ${playbook.behavioralFramework}\nBEHAVIORAL EXPECTATION FOR TIER ${tier}/10: ${descriptor.behavioralExpectation}`
           : `CODING & TECHNICAL METHOD AT ${playbook.company.toUpperCase()}: ${playbook.codingStyle}\nTECHNICAL EXPECTATION FOR TIER ${tier}/10: ${descriptor.codingExpectation}`;
 
-    const strictDirective = input.strictMode
+    const strictDirective = input?.strictMode
       ? 'STRICT FOLLOW-UP MODE ACTIVE: Never let hand-wavy claims slide. If the candidate uses buzzwords ("we scaled it", "used caching", "fixed latency") without exact numbers, mechanisms, or trade-offs, immediately press for specifics.'
       : `Maintain ${playbook.company}'s authentic interviewer demeanor (${playbook.pacingProfile}). Be respectful yet incisive—react briefly and ask what matters.`;
 
@@ -546,27 +583,16 @@ export class DifficultyOrchestrator {
           ? `ADAPTIVE SCAFFOLDING (-1 FROM BASE TIER ${baseTier} -> TIER ${tier}): ${adaptive.adaptiveReason} Narrow the question scope constructively at Tier ${tier}/10 without patronizing.`
           : `ACTIVE BAR: Steady at Tier ${tier}/10.`;
 
-    const resumeDirective = input.hasResume
-      ? input.startWithResume !== false && turnNumber <= 2
+    const resumeDirective = input?.hasResume
+      ? input?.startWithResume !== false && turnNumber <= 2
         ? `RESUME ANCHOR (Turn ${turnNumber}): Anchor your question directly in a specific project, role, or stack from the candidate's resume context, calibrated to Tier ${tier}/10 (${descriptor.label}).`
         : `Blend the candidate's actual resume experience with ${playbook.company}'s ${roundType} rubric at Tier ${tier}/10.`
-      : `Evaluate ${input.role} readiness strictly through ${playbook.company}'s ${roundType} lens at Tier ${tier}/10.`;
+      : `Evaluate ${safeRole} readiness strictly through ${playbook.company}'s ${roundType} lens at Tier ${tier}/10.`;
 
-    const safeFocusTopics = input.focusTopics
-      ? input.focusTopics
-          .replace(/[\u0000-\u001f\u007f]/g, ' ')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;')
-          .replace(/\s+/g, ' ')
-          .trim()
-          .slice(0, 240)
-      : '';
-    const safeRole = (input.role || 'Software Engineer')
-      .replace(/[\u0000-\u001f\u007f]/g, ' ')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .trim()
-      .slice(0, 100);
+    const safeFocusTopics =
+      typeof input?.focusTopics === 'string'
+        ? coerceString(input.focusTopics, '', 240).replace(/\s+/g, ' ')
+        : '';
 
     const systemInstruction = `You are a seasoned ${roundType} interviewer at ${playbook.company} conducting a live remote interview for "${safeRole}" calibrated to DIFFICULTY TIER ${tier}/10 (${descriptor.label}) for a candidate with ${calibration.yearsDisplay} (${calibration.difficulty} mode).
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { User, InterviewConfig } from '../types';
 import {
   ArrowLeft,
@@ -27,12 +27,19 @@ export function SuggestionsView({
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<any>(null);
   const [error, setError] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const isMountedRef = useRef(true);
 
-  useEffect(() => {
-    fetchInsights();
-  }, []);
+  const fetchInsights = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 25000);
 
-  const fetchInsights = async () => {
     setLoading(true);
     setError(false);
 
@@ -64,16 +71,37 @@ export function SuggestionsView({
           historyStr,
           resumeProfile: user.resumeProfile || null,
         }),
+        signal: controller.signal,
       });
 
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
       const result = await res.json();
-      setData(result);
-    } catch {
-      setError(true);
+      if (isMountedRef.current) {
+        setData(result);
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError' && !timedOut) return;
+      if (isMountedRef.current) {
+        setError(true);
+      }
     } finally {
-      setLoading(false);
+      window.clearTimeout(timeoutId);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
-  };
+  }, [user]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    fetchInsights();
+    return () => {
+      isMountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, [fetchInsights]);
 
   return (
     <div className="max-w-5xl mx-auto space-y-6 pb-12">

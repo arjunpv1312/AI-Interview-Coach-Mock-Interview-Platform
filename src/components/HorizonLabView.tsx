@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { InterviewConfig, User } from '../types';
 import {
   ALGORITHM_EVOLUTION_CASES,
@@ -92,6 +92,16 @@ export function HorizonLabView({
   const [loadingDossier, setLoadingDossier] = useState(false);
   const [dossierError, setDossierError] = useState<string | null>(null);
   const [dossier, setDossier] = useState<HorizonDossier | null>(null);
+  const dossierAbortRef = useRef<AbortController | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      dossierAbortRef.current?.abort();
+    };
+  }, []);
 
   const selectedPillar =
     HORIZON_5026_PILLARS.find((p) => p.id === selectedPillarId) ||
@@ -125,6 +135,15 @@ export function HorizonLabView({
     if (eraMode !== '5026') {
       handleSwitchEra('5026');
     }
+    dossierAbortRef.current?.abort();
+    const controller = new AbortController();
+    dossierAbortRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 25000);
+
     setLoadingDossier(true);
     setDossierError(null);
     try {
@@ -132,18 +151,34 @@ export function HorizonLabView({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ topic: query }),
+        signal: controller.signal,
       });
       if (!res.ok) {
-        throw new Error('Failed to synthesize Year 5026 dossier.');
+        throw new Error(
+          res.status === 429
+            ? 'Too many research requests right now. Please wait a moment and try again.'
+            : 'Failed to synthesize Year 5026 dossier.'
+        );
       }
       const data = (await res.json()) as HorizonDossier;
-      setDossier(data);
-    } catch {
-      setDossierError(
-        'Unable to synthesize a custom Year 5026 dossier right now. Explore the curated research pillars and interview modules below.'
-      );
+      if (isMountedRef.current) {
+        setDossier(data);
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError' && !timedOut) return;
+      if (isMountedRef.current) {
+        setDossierError(
+          timedOut
+            ? 'Research synthesis timed out. Please retry or explore the curated research pillars below.'
+            : err?.message ||
+                'Unable to synthesize a custom Year 5026 dossier right now. Explore the curated research pillars and interview modules below.'
+        );
+      }
     } finally {
-      setLoadingDossier(false);
+      window.clearTimeout(timeoutId);
+      if (isMountedRef.current) {
+        setLoadingDossier(false);
+      }
     }
   };
 

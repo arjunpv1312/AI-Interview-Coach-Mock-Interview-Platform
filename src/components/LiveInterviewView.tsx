@@ -180,6 +180,7 @@ export function LiveInterviewView({
   const attachScratchpadRef = useRef(true);
   const persistedTranscriptRef = useRef('');
   const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const errorToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const transcriptTextareaRef = useRef<HTMLTextAreaElement>(null);
   const liveTranscriptEndRef = useRef<HTMLDivElement>(null);
   const visualizerCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -214,6 +215,9 @@ export function LiveInterviewView({
     });
     return () => {
       isUnmountedRef.current = true;
+      if (errorToastTimerRef.current) {
+        clearTimeout(errorToastTimerRef.current);
+      }
       logTransition('Unmounted live interview workspace');
     };
   }, [config, logTransition]);
@@ -1096,7 +1100,12 @@ export function LiveInterviewView({
           setErrorToast(
             data.text || 'API connection failed. Please try submitting again.'
           );
-          setTimeout(() => setErrorToast(''), 5000);
+          if (errorToastTimerRef.current) {
+            clearTimeout(errorToastTimerRef.current);
+          }
+          errorToastTimerRef.current = setTimeout(() => {
+            if (!isUnmountedRef.current) setErrorToast('');
+          }, 5000);
         } else {
           syncAdaptiveTierFromResponse(data, newHistory);
           const replyText = (
@@ -1124,7 +1133,12 @@ export function LiveInterviewView({
         setErrorToast(
           'Temporary network interruption. Your answer and scratchpad are preserved—please click Send Response.'
         );
-        setTimeout(() => setErrorToast(''), 6000);
+        if (errorToastTimerRef.current) {
+          clearTimeout(errorToastTimerRef.current);
+        }
+        errorToastTimerRef.current = setTimeout(() => {
+          if (!isUnmountedRef.current) setErrorToast('');
+        }, 6000);
       } finally {
         isSubmittingRef.current = false;
         if (!isUnmountedRef.current) {

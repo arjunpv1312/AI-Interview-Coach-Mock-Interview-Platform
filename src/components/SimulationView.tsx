@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { User, InterviewConfig } from '../types';
 import {
   Brain,
@@ -38,6 +38,16 @@ export function SimulationView({
   const [loading, setLoading] = useState(false);
   const [questions, setQuestions] = useState<string[]>([]);
   const [error, setError] = useState('');
+  const abortRef = useRef<AbortController | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const playbook = getCompanyPlaybook(config.company);
   const calibration = getLevelCalibration(config.experience, config.difficulty);
@@ -52,6 +62,15 @@ export function SimulationView({
 
   const handleGenerate = async () => {
     if (!isFormValid) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 25000);
+
     setLoading(true);
     setError('');
     try {
@@ -65,17 +84,33 @@ export function SimulationView({
           difficulty: config.difficulty,
           resumeProfile: config.useResume ? user?.resumeProfile || null : null,
         }),
+        signal: controller.signal,
       });
-      const data = await response.json();
-      if (data.questions) {
+      const data = await response.json().catch(() => null);
+      if (!isMountedRef.current) return;
+      if (response.ok && Array.isArray(data?.questions)) {
         setQuestions(data.questions);
       } else {
-        setError(data.error || 'Failed to generate questions.');
+        setError(
+          response.status === 429
+            ? 'Rate limit reached. Please pause briefly before generating again.'
+            : data?.error || 'Failed to generate questions.'
+        );
       }
-    } catch {
-      setError('Failed to connect to the question generator.');
+    } catch (err: any) {
+      if (err?.name === 'AbortError' && !timedOut) return;
+      if (isMountedRef.current) {
+        setError(
+          timedOut
+            ? 'Question generation timed out. Please try again.'
+            : 'Failed to connect to the question generator.'
+        );
+      }
     } finally {
-      setLoading(false);
+      window.clearTimeout(timeoutId);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
   };
 

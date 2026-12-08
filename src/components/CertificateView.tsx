@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { User } from '../types';
 import {
   ArrowLeft,
@@ -13,6 +13,7 @@ import {
   Check,
 } from 'lucide-react';
 import { toPng } from 'html-to-image';
+import { encodeSharePayload, sanitizeDownloadFilename } from '../lib/shareCodec';
 
 interface CertificateViewProps {
   user: User;
@@ -22,8 +23,17 @@ interface CertificateViewProps {
 export function CertificateView({ user, onNavigate }: CertificateViewProps) {
   const [selectedCert, setSelectedCert] = useState<any>(null);
   const certificateRef = useRef<HTMLDivElement>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const highestScore =
     user.scoreHistory && user.scoreHistory.length > 0
@@ -75,17 +85,15 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
   ];
 
   const getPublicCertUrl = (cert: any) => {
-    const certPayload = btoa(
-      JSON.stringify({
-        name: user.fullName,
-        title: cert.title,
-        date: new Date().toLocaleDateString('en-US', {
-          year: 'numeric',
-          month: 'long',
-          day: 'numeric',
-        }),
-      })
-    );
+    const certPayload = encodeSharePayload({
+      name: user.fullName,
+      title: cert.title,
+      date: new Date().toLocaleDateString('en-US', {
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+      }),
+    });
     return `${window.location.origin}/?cert=${certPayload}`;
   };
 
@@ -99,7 +107,7 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
         backgroundColor: isDark ? '#000000' : '#ffffff',
       });
       const link = document.createElement('a');
-      link.download = `Certificate_${selectedCert.title.replace(/\s+/g, '_')}_${user.fullName.replace(/\s+/g, '_')}.png`;
+      link.download = `Certificate_${sanitizeDownloadFilename(selectedCert.title)}_${sanitizeDownloadFilename(user.fullName, 'Candidate')}.png`;
       link.href = dataUrl;
       link.click();
     } catch (err) {
@@ -114,7 +122,10 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
     try {
       await navigator.clipboard.writeText(getPublicCertUrl(selectedCert));
       setCopiedUrl(true);
-      setTimeout(() => setCopiedUrl(false), 2000);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => setCopiedUrl(false), 2000);
     } catch {
       // ignore clipboard errors
     }

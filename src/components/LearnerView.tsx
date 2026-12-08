@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { User, InterviewConfig } from '../types';
 import {
   ArrowLeft,
@@ -35,31 +35,72 @@ export function LearnerView({
   const [topic, setTopic] = useState('System Design');
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<any>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const isMountedRef = useRef(true);
 
   const resumeSkills = (user?.resumeProfile?.skills || []).slice(0, 4);
   const quickTopics = Array.from(
     new Set([...resumeSkills, ...DEFAULT_TOPICS])
   ).slice(0, 6);
 
-  const fetchModule = async (searchTopic: string) => {
+  const fetchModule = useCallback(async (searchTopic: string) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 25000);
+
     setLoading(true);
     try {
       const res = await fetch('/api/learner', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ topic: searchTopic }),
+        signal: controller.signal,
       });
+      if (!res.ok) {
+        const errPayload = await res.json().catch(() => null);
+        if (isMountedRef.current) {
+          setData({
+            error:
+              res.status === 429
+                ? 'Rate limit reached. Please wait a moment before loading another module.'
+                : errPayload?.error || 'Unable to load learning module right now.',
+          });
+        }
+        return;
+      }
       const json = await res.json();
-      setData(json);
-    } catch {
-      setData({ error: 'Unable to load learning module right now.' });
+      if (isMountedRef.current) {
+        setData(json);
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError' && !timedOut) return;
+      if (isMountedRef.current) {
+        setData({
+          error: timedOut
+            ? 'Learning module request timed out. Please retry.'
+            : 'Unable to load learning module right now.',
+        });
+      }
     } finally {
-      setLoading(false);
+      window.clearTimeout(timeoutId);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
-  };
+  }, []);
 
   useEffect(() => {
+    isMountedRef.current = true;
     fetchModule(topic);
+    return () => {
+      isMountedRef.current = false;
+      abortRef.current?.abort();
+    };
   }, []);
 
   const resolveSafeResourceUrl = (

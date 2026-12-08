@@ -1,0 +1,97 @@
+# Security Summary
+
+**Reviewed Files**: 17
+**Issues Resolved**: 7
+
+### Issues Resolved
+| Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
+|---|---|---|---|---|---|---|
+| Plain-Object Body Guard & Type Safety | `server.ts`, `src/lib/DifficultyOrchestrator.ts` | 538, 84 | JSON arrays, `null`, primitives, or non-string fields (`role`, `company`, `experience`) could reach route handlers and cause runtime `TypeError`s or `[object Object]` prompt interpolation. | High | Fixed | Added root plain-object JSON check (`400 Bad Request` on arrays/primitives) and strict `asCleanField` / `asBoundedYears` / `coerceString` coercion across API and orchestrator layers. |
+| Dependency Vulnerability (`ws`) | `package.json` | 35 | Direct dependency `ws` was below the patched `8.23.0` release handling excessive payload frames safely. | High | Fixed | Upgraded `ws` to `^8.23.0` via package upgrade. (Transitive advisories inside `jspdf > dompurify` and `express > body-parser > qs` are mitigated by strict server-side payload depth/array caps and absence of untrusted HTML sinks.) |
+| Unicode Certificate Link Crash & Token Mismatch | `src/lib/shareCodec.ts`, `src/components/CertificateView.tsx`, `src/components/PublicCertificateView.tsx` | 29, 75, 22 | `btoa(JSON.stringify(...))` threw exceptions on non-ASCII names/titles, raw `+` characters broke URLs, malformed tokens poisoned prototype keys or triggered forced redirects, and export filenames varied in sanitization. | Medium | Fixed | Added UTF-8-safe Base64URL encoding/decoding, prototype-key rejection, safe fallback rendering (`Invalid or Expired Certificate Link`), and consistent filename sanitization (`sanitizeDownloadFilename`). |
+| Local Vault Storage Quota & Legacy Migration Edge Cases | `src/lib/CryptoVault.ts` | 64, 299, 448 | Unchecked `localStorage.setItem` calls could crash on storage exhaustion; non-object legacy migration JSON could throw; non-crypto ID fallback lacked collision protection; and federated/demo accounts defaulted to a static placeholder token. | Medium | Fixed | Added `safeSetItem` with graceful session summary trimming on quota errors, plain-object migration guards, monotonic ID counter fallback, and runtime random secret generation for federated/demo profiles. |
+| Unhandled UI Render Crashes | `src/components/ErrorBoundary.tsx`, `src/main.tsx` | 1, 7 | An uncaught render exception inside any view crashed the entire SPA to a blank page. | Medium | Fixed | Wrapped `<App />` in an `ErrorBoundary` offering safe view reset and page reload recovery without displaying internal stack traces. |
+| Request Timeouts & Component Unmount Leaks | `src/components/HorizonLabView.tsx`, `LearnerView.tsx`, `SimulationView.tsx`, `SuggestionsView.tsx`, `SecurityView.tsx`, `ResultsView.tsx`, `AuthView.tsx`, `LiveInterviewView.tsx` | 126, 44, 54, 33, 81, 200, 120, 216 | Long-running AI requests lacked request timeouts or unmount abort signals, error status codes were silently swallowed in several views, and timers could update unmounted component state. | Medium | Fixed | Wired `AbortController` with explicit timeouts (`25s` AI routes, `10s` diagnostics), handled HTTP `429`/error status explicitly, and cleared all timers and controllers on unmount. |
+| Unknown API Route Fallback | `server.ts` | 1605 | Requests to unknown `/api/*` paths fell through to Express default HTML/SPA handling instead of a structured JSON error. | Low | Fixed | Added a clean `/api/*` `404` JSON response handler prior to SPA middleware fallback. |
+
+### Safeguards Verified
+| Area | File | How It's Protected |
+|---|---|---|
+| API Keys & Server Proxy | `server.ts` | Gemini API keys are read strictly from server environment variables (`process.env`) and never bundled or sent to browser clients. |
+| Input Boundaries & Sanitization | `server.ts` | Untrusted resume, job description, and transcript inputs are wrapped in XML data boundaries with angle-bracket escaping, length caps, `$` operator rejection, prototype-key rejection, and depth limits (`<= 12`). |
+| Binary Upload & Payload Limits | `server.ts` | JSON requests are size-capped (`413` on oversized bodies) and resume uploads reject disguised PE (`MZ`), ELF, Mach-O, shebang scripts, legacy `.doc`, and invalid PDF/DOCX container signatures with `400`. |
+| Security Headers & Rate Limiting | `server.ts`, `src/lib/RateLimiter.ts` | Enforces Content Security Policy, HSTS, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, plus sliding-window, token-bucket, and leaky-bucket rate limiters. |
+| Client-Side Vault Encryption | `src/lib/CryptoVault.ts` | Sensitive user profiles and practice histories are encrypted in browser storage using non-extractable Web Crypto `AES-256-GCM` keys isolated in IndexedDB and `PBKDF2-SHA-256` (120,000 iterations) credential hashing. |
+
+## PoC Verification
+
+### Prototype Pollution, Root Array, and Type-Confusion Rejection
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Improper Request Structure & Type Confusion Handling |
+| Impact | High |
+| Affected File | `server.ts:538` & `server.ts:991` |
+| Test Scenario | `POST /api/interact` with `{"__proto__":{"polluted":true}}`, `["root","array"]`, and `{ company: 12345, role: { malicious: true }, experience: "bad" }` |
+
+#### How It Was Fixed
+Added a root plain-object JSON check before body inspection, preserved existing prototype-key/operator rejection (`detectUnsafePayload`), and wrapped every string/numeric field extraction across `/api/interact`, `/api/simulate-questions`, `/api/evaluate`, and `DifficultyOrchestrator` with safe type-coercing helpers (`asCleanField`, `asBoundedYears`, `coerceString`).
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Adversarial payloads arrive at `/api` middleware (`server.ts:457`) | Enters request guard |
+| 2 | Non-object JSON roots (`[]`, `null`, `"str"`) fail plain-object validation (`server.ts:539`) | Rejected immediately (`400 Bad Request`) |
+| 3 | Own keys matching `__proto__`, `constructor`, `prototype`, or `$*` trigger `detectUnsafePayload` (`server.ts:544`) | Rejected immediately (`400 Bad Request`) |
+| 4 | Type-confused fields in valid objects enter `asCleanField` / `asBoundedYears` (`server.ts:84, 991`) | Coerced cleanly to safe defaults; zero `TypeError`s |
+
+#### Conclusion
+**Fix Verified** - Structural checks, prototype guards, and field coercion prevent request crashes and injection paths across all AI endpoints (verified live by `tests/live-stress.test.ts`).
+
+---
+
+### Unicode Certificate Share Links & Malformed Token Handling
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Encoding Crash & Unvalidated URL Payload |
+| Impact | Medium |
+| Affected File | `src/lib/shareCodec.ts:29`, `src/components/PublicCertificateView.tsx:22` |
+| Test Scenario | Generating and decoding a `?cert=` link for `"José García 🚀 田中"` plus submitting a `?cert=` token encoding `{"__proto__":{"x":1}}` or array JSON |
+
+#### How It Was Fixed
+Replaced raw `btoa`/`atob` calls with UTF-8 `TextEncoder`/`TextDecoder` Base64URL encoding and decoding, added explicit checks rejecting array JSON, oversized tokens, or prototype-modifying own keys, and added an inline recovery card when a link is invalid.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Unicode name enters `encodeSharePayload` (`src/lib/shareCodec.ts:46`) | Encoded cleanly into URL-safe Base64URL without throwing |
+| 2 | Share token arrives in `PublicCertificateView` (`src/components/PublicCertificateView.tsx:22`) | Passed to `decodeSharePayload` |
+| 3 | Malformed/prototype-key tokens fail validation (`src/lib/shareCodec.ts:85`); valid Unicode tokens decode via UTF-8 | Invalid tokens render a safe recovery prompt; valid tokens display properly |
+
+#### Conclusion
+**Fix Verified** - International names/emoji encode cleanly and malformed share tokens fail safely (verified by `tests/audit.test.ts`).
+
+---
+
+### Disguised Executable & Binary Resume Upload Blocking
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Malicious File Upload & Extension Spoofing |
+| Impact | High |
+| Affected File | `server.ts:747` & `server.ts:145` |
+| Test Scenario | `POST /api/parse-resume` uploading `MZ...` as `resume.pdf`, ELF bytes as `resume.txt`, shebang script as `notes.txt`, and corrupted headers for PDF/DOCX/DOC |
+
+#### How It Was Fixed
+Validated extension/MIME combinations alongside binary magic-byte inspection inside `hasExecutableOrDisguisedBinarySignature` and container header verification (`%PDF-` and `PK` ZIP headers) before any parser or AI model inspects the uploaded bytes.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Spoofed binary payload arrives at `/api/parse-resume` (`server.ts:697`) | Base64 decoded to in-memory buffer |
+| 2 | `hasExecutableOrDisguisedBinarySignature` checks magic bytes (`server.ts:760`) | PE, ELF, Mach-O, and `#!` scripts rejected (`400`) |
+| 3 | Non-PDF/non-DOCX headers fail signature checks (`server.ts:766-789`) | Corrupted or misnamed files rejected (`400`) |
+
+#### Conclusion
+**Fix Verified** - Disguised executables and malformed documents are rejected at the boundary before reaching parsers or AI prompts (verified live by `tests/live-stress.test.ts`).

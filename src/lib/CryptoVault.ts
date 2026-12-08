@@ -59,6 +59,18 @@ let inMemoryFallbackKey: CryptoKey | null = null;
 let keyStoredInIdb = false;
 let lastSessionExpiredByInactivity = false;
 
+let fallbackCounter = 0;
+
+function safeSetItem(key: string, value: string): boolean {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch (err) {
+    console.warn(`[CryptoVault] localStorage write failed for "${key}":`, err);
+    return false;
+  }
+}
+
 export function generateSecureId(prefix = ''): string {
   let core: string;
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -68,7 +80,8 @@ export function generateSecureId(prefix = ''): string {
     crypto.getRandomValues(arr);
     core = Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
   } else {
-    core = Date.now().toString(36);
+    fallbackCounter = (fallbackCounter + 1) % 1_000_000;
+    core = `${Date.now().toString(36)}-${fallbackCounter.toString(36)}`;
   }
   return prefix ? `${prefix}-${core}` : core;
 }
@@ -297,32 +310,37 @@ async function migrateLegacyStorageIfPresent(): Promise<void> {
   try {
     const legacyUsersRaw = localStorage.getItem(LEGACY_USERS_KEY);
     if (legacyUsersRaw) {
-      const legacyUsers = JSON.parse(legacyUsersRaw) as VaultUsersMap;
-      const migrated: VaultUsersMap = {};
-      for (const [email, rec] of Object.entries(legacyUsers)) {
-        const cleanRec: VaultUserRecord = { user: rec.user };
-        if (rec.passwordHash) {
-          cleanRec.passwordHash = rec.passwordHash;
-        } else if (typeof rec.password === 'string') {
-          cleanRec.passwordHash = await hashPassword(rec.password);
+      const parsedLegacy: unknown = JSON.parse(legacyUsersRaw);
+      if (
+        parsedLegacy &&
+        typeof parsedLegacy === 'object' &&
+        !Array.isArray(parsedLegacy)
+      ) {
+        const legacyUsers = parsedLegacy as VaultUsersMap;
+        const migrated: VaultUsersMap = {};
+        for (const [email, rec] of Object.entries(legacyUsers)) {
+          if (!rec || typeof rec !== 'object' || !rec.user) continue;
+          const cleanRec: VaultUserRecord = { user: rec.user };
+          if (rec.passwordHash) {
+            cleanRec.passwordHash = rec.passwordHash;
+          } else if (typeof rec.password === 'string') {
+            cleanRec.passwordHash = await hashPassword(rec.password);
+          }
+          migrated[email] = cleanRec;
         }
-        migrated[email] = cleanRec;
+        const existingRaw = localStorage.getItem(VAULT_USERS_KEY);
+        const existing = await decryptPayload<VaultUsersMap>(existingRaw, {});
+        const merged = { ...migrated, ...existing };
+        safeSetItem(VAULT_USERS_KEY, await encryptPayload(merged));
       }
-      const existingRaw = localStorage.getItem(VAULT_USERS_KEY);
-      const existing = await decryptPayload<VaultUsersMap>(existingRaw, {});
-      const merged = { ...migrated, ...existing };
-      localStorage.setItem(VAULT_USERS_KEY, await encryptPayload(merged));
       localStorage.removeItem(LEGACY_USERS_KEY);
     }
 
     const legacyAuthRaw = localStorage.getItem(LEGACY_AUTH_KEY);
     if (legacyAuthRaw) {
       const legacyAuth = JSON.parse(legacyAuthRaw) as VaultSession;
-      if (legacyAuth?.email) {
-        localStorage.setItem(
-          VAULT_SESSION_KEY,
-          await encryptPayload(legacyAuth)
-        );
+      if (legacyAuth && typeof legacyAuth === 'object' && legacyAuth.email) {
+        safeSetItem(VAULT_SESSION_KEY, await encryptPayload(legacyAuth));
       }
       localStorage.removeItem(LEGACY_AUTH_KEY);
     }
@@ -346,7 +364,31 @@ export async function getVaultUsers(): Promise<VaultUsersMap> {
 
 export async function saveVaultUsers(users: VaultUsersMap): Promise<void> {
   const encrypted = await encryptPayload(users);
-  localStorage.setItem(VAULT_USERS_KEY, encrypted);
+  if (safeSetItem(VAULT_USERS_KEY, encrypted)) {
+    return;
+  }
+  // If browser storage quota is exceeded, trim oldest session summaries gracefully and retry
+  const compacted: VaultUsersMap = {};
+  for (const [email, rec] of Object.entries(users)) {
+    const past = Array.isArray(rec.user.pastSessions)
+      ? rec.user.pastSessions.slice(-12).map((s) => ({
+          ...s,
+          overallSummary:
+            typeof s.overallSummary === 'string'
+              ? s.overallSummary.slice(0, 240)
+              : s.overallSummary,
+        }))
+      : rec.user.pastSessions;
+    compacted[email] = {
+      ...rec,
+      user: {
+        ...rec.user,
+        pastSessions: past,
+      },
+    };
+  }
+  const compactedEncrypted = await encryptPayload(compacted);
+  safeSetItem(VAULT_USERS_KEY, compactedEncrypted);
 }
 
 export async function getVaultUser(email: string): Promise<User | null> {
@@ -431,7 +473,7 @@ export async function authenticateVaultUser(
 
 export async function ensureFederatedOrDemoUser(
   user: User,
-  secretToken = 'federated-vault-access'
+  secretToken?: string
 ): Promise<{ ok: boolean; user?: User; error?: string }> {
   const normalizedEmail = user.email.trim().toLowerCase();
   const users = await getVaultUsers();
@@ -451,7 +493,11 @@ export async function ensureFederatedOrDemoUser(
     return { ok: true, user: existing.user };
   }
   const cleanUser: User = { ...user, email: normalizedEmail };
-  const passwordHash = await hashPassword(secretToken);
+  const runtimeSecret =
+    secretToken && secretToken.trim()
+      ? secretToken
+      : `${generateSecureId('fed')}${generateSecureId()}`;
+  const passwordHash = await hashPassword(runtimeSecret);
   users[normalizedEmail] = { passwordHash, user: cleanUser };
   await saveVaultUsers(users);
   return { ok: true, user: cleanUser };
@@ -479,7 +525,7 @@ export async function saveVaultSession(email: string): Promise<void> {
     timestamp: now,
     lastActivityAt: now,
   };
-  localStorage.setItem(VAULT_SESSION_KEY, await encryptPayload(session));
+  safeSetItem(VAULT_SESSION_KEY, await encryptPayload(session));
 }
 
 export async function touchVaultSessionActivity(): Promise<void> {
@@ -496,7 +542,7 @@ export async function touchVaultSessionActivity(): Promise<void> {
     ...session,
     lastActivityAt: Date.now(),
   };
-  localStorage.setItem(VAULT_SESSION_KEY, await encryptPayload(updated));
+  safeSetItem(VAULT_SESSION_KEY, await encryptPayload(updated));
 }
 
 export async function getVaultSession(): Promise<VaultSession | null> {
@@ -532,10 +578,10 @@ export async function rotateVaultKey(): Promise<void> {
 
   // Re-encrypt all data under the new master key with fresh random IVs
   const encryptedUsers = await encryptPayload(users);
-  localStorage.setItem(VAULT_USERS_KEY, encryptedUsers);
+  safeSetItem(VAULT_USERS_KEY, encryptedUsers);
   if (session) {
     const encryptedSession = await encryptPayload(session);
-    localStorage.setItem(VAULT_SESSION_KEY, encryptedSession);
+    safeSetItem(VAULT_SESSION_KEY, encryptedSession);
   }
 }
 

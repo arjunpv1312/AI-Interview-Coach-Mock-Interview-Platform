@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   ArrowLeft,
   ShieldCheck,
@@ -74,30 +74,66 @@ export function SecurityView({
   const [rotateMessage, setRotateMessage] = useState('');
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [wiping, setWiping] = useState(false);
+  const auditAbortRef = useRef<AbortController | null>(null);
+  const rotateTimerRef = useRef<number | null>(null);
+  const isMountedRef = useRef(true);
 
   const runLiveAudit = useCallback(async () => {
+    auditAbortRef.current?.abort();
+    const controller = new AbortController();
+    auditAbortRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 10000);
+
     setAuditing(true);
     setServerError('');
     try {
       const [clientResult, serverRes] = await Promise.all([
         getSecurityAuditSnapshot(),
-        fetch('/api/security-status', { cache: 'no-store' }),
+        fetch('/api/security-status', {
+          cache: 'no-store',
+          signal: controller.signal,
+        }),
       ]);
+      if (!isMountedRef.current) return;
       setClientAudit(clientResult);
       if (!serverRes.ok) {
         throw new Error('Could not query server security diagnostics.');
       }
       const serverData = (await serverRes.json()) as ServerSecurityStatus;
-      setServerAudit(serverData);
+      if (isMountedRef.current) {
+        setServerAudit(serverData);
+      }
     } catch (err: any) {
-      setServerError(err?.message || 'Server security check failed.');
+      if (err?.name === 'AbortError' && !timedOut) return;
+      if (isMountedRef.current) {
+        setServerError(
+          timedOut
+            ? 'Server security check timed out.'
+            : err?.message || 'Server security check failed.'
+        );
+      }
     } finally {
-      setAuditing(false);
+      window.clearTimeout(timeoutId);
+      if (isMountedRef.current) {
+        setAuditing(false);
+      }
     }
   }, []);
 
   useEffect(() => {
+    isMountedRef.current = true;
     runLiveAudit();
+    return () => {
+      isMountedRef.current = false;
+      auditAbortRef.current?.abort();
+      if (rotateTimerRef.current !== null) {
+        window.clearTimeout(rotateTimerRef.current);
+      }
+    };
   }, [runLiveAudit]);
 
   const handleRotateKey = async () => {
@@ -106,12 +142,20 @@ export function SecurityView({
     try {
       await rotateVaultKey();
       await runLiveAudit();
+      if (!isMountedRef.current) return;
       setRotateMessage(
         'Master AES-256-GCM key rotated and all stored records re-encrypted with fresh random IVs.'
       );
-      setTimeout(() => setRotateMessage(''), 5000);
+      if (rotateTimerRef.current !== null) {
+        window.clearTimeout(rotateTimerRef.current);
+      }
+      rotateTimerRef.current = window.setTimeout(() => {
+        if (isMountedRef.current) setRotateMessage('');
+      }, 5000);
     } finally {
-      setRotating(false);
+      if (isMountedRef.current) {
+        setRotating(false);
+      }
     }
   };
 

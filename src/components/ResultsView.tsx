@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { InterviewSession, QuestionReview, SkillScores } from '../types';
 import { DifficultyOrchestrator } from '../lib/DifficultyOrchestrator';
+import { sanitizeDownloadFilename } from '../lib/shareCodec';
 import {
   RefreshCcw,
   Target,
@@ -163,6 +164,8 @@ export function ResultsView({
   const [downloading, setDownloading] = useState(false);
   const reportRef = useRef<HTMLDivElement>(null);
   const savedScoreRef = useRef(false);
+  const activeAbortRef = useRef<AbortController | null>(null);
+  const isMountedRef = useRef(true);
 
   const handleDownloadPDF = async () => {
     if (!reportRef.current) return;
@@ -191,7 +194,9 @@ export function ResultsView({
         heightLeft -= pdf.internal.pageSize.getHeight();
       }
 
-      pdf.save(`interview-report-${session.company.toLowerCase()}.pdf`);
+      pdf.save(
+        `interview-report-${sanitizeDownloadFilename(session.company.toLowerCase(), 'session')}.pdf`
+      );
     } catch (error) {
       console.error('Failed to download PDF', error);
     } finally {
@@ -200,6 +205,7 @@ export function ResultsView({
   };
 
   const fetchEvaluation = useCallback(async () => {
+    activeAbortRef.current?.abort();
     setLoading(true);
     setIsFallbackEval(false);
 
@@ -225,9 +231,12 @@ export function ResultsView({
 
     try {
       let res: Response | null = null;
+      let lastStatus = 0;
       for (let attempt = 0; attempt < 2; attempt++) {
+        if (!isMountedRef.current) return;
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 25000);
+        activeAbortRef.current = controller;
+        const timer = window.setTimeout(() => controller.abort(), 25000);
         try {
           res = await fetch('/api/evaluate', {
             method: 'POST',
@@ -245,16 +254,39 @@ export function ResultsView({
             }),
             signal: controller.signal,
           });
-          clearTimeout(timer);
+          window.clearTimeout(timer);
+          lastStatus = res.status;
+          if (!res.ok) {
+            if (attempt === 0 && res.status >= 500) {
+              await new Promise((r) => setTimeout(r, 700));
+              continue;
+            }
+          }
           break;
-        } catch (err) {
-          clearTimeout(timer);
+        } catch (err: any) {
+          window.clearTimeout(timer);
+          if (!isMountedRef.current) return;
           if (attempt === 1) throw err;
           await new Promise((r) => setTimeout(r, 700));
         }
       }
 
-      const textResponse = res ? await res.text() : '';
+      if (!isMountedRef.current) return;
+
+      if (!res || !res.ok) {
+        const rateLimitMsg =
+          lastStatus === 429
+            ? 'Rate limit reached while generating your scorecard. Please pause briefly and click Retry Evaluation.'
+            : fallbackEval.overallSummary;
+        setIsFallbackEval(true);
+        setEvaluation({
+          ...fallbackEval,
+          overallSummary: rateLimitMsg,
+        });
+        return;
+      }
+
+      const textResponse = await res.text();
       let data;
       try {
         data = JSON.parse(textResponse);
@@ -263,22 +295,31 @@ export function ResultsView({
         setIsFallbackEval(true);
       }
 
+      if (!isMountedRef.current) return;
       setEvaluation(data);
       if (onSaveScore && !savedScoreRef.current && !data?.error) {
         savedScoreRef.current = true;
         onSaveScore(data);
       }
     } catch (e: any) {
+      if (!isMountedRef.current) return;
       console.warn('Evaluation fetch failed:', e?.message || e);
       setIsFallbackEval(true);
       setEvaluation(fallbackEval);
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
   }, [session, onSaveScore]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     fetchEvaluation();
+    return () => {
+      isMountedRef.current = false;
+      activeAbortRef.current?.abort();
+    };
   }, [fetchEvaluation]);
 
   if (loading) {

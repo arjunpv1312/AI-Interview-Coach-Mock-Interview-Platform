@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ColorMode, User } from '../types';
 import { Logo } from './Logo';
 import {
@@ -76,6 +76,18 @@ export function AuthView({
   const [unlockStep, setUnlockStep] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const forgotTimerRef = useRef<number | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (forgotTimerRef.current !== null) {
+        window.clearTimeout(forgotTimerRef.current);
+      }
+    };
+  }, []);
 
   const strength = evaluatePasswordStrength(password);
 
@@ -89,10 +101,13 @@ export function AuthView({
     }
     setUnlockStep('Deriving PBKDF2-SHA-256 session key...');
     await new Promise((r) => setTimeout(r, 220));
+    if (!isMountedRef.current) return;
     setUnlockStep('Verifying AES-256-GCM encrypted vault...');
     await new Promise((r) => setTimeout(r, 220));
+    if (!isMountedRef.current) return;
     setUnlockStep('Entering InterviewCoach studio...');
     await new Promise((r) => setTimeout(r, 180));
+    if (!isMountedRef.current) return;
     setUnlockStep(null);
     onLogin(resolvedUser, remember);
   };
@@ -116,7 +131,14 @@ export function AuthView({
         setSuccess(
           'If an encrypted vault profile exists for that email, sign in with your password or create a new local vault profile.'
         );
-        setTimeout(() => setIsForgotPassword(false), 2200);
+        if (forgotTimerRef.current !== null) {
+          window.clearTimeout(forgotTimerRef.current);
+        }
+        forgotTimerRef.current = window.setTimeout(() => {
+          if (isMountedRef.current) {
+            setIsForgotPassword(false);
+          }
+        }, 2200);
         return;
       }
 

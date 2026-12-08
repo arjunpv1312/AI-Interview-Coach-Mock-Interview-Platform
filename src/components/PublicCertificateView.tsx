@@ -1,10 +1,16 @@
 import React, { useRef, useState, useEffect } from 'react';
-import { Award, DownloadCloud, Moon, Sun } from 'lucide-react';
+import { Award, DownloadCloud, Moon, Sun, AlertTriangle } from 'lucide-react';
 import { toPng } from 'html-to-image';
 import { Logo } from './Logo';
+import {
+  decodeSharePayload,
+  PublicCertPayload,
+  sanitizeDownloadFilename,
+} from '../lib/shareCodec';
 
 export function PublicCertificateView() {
-  const [certData, setCertData] = useState<any>(null);
+  const [certData, setCertData] = useState<PublicCertPayload | null>(null);
+  const [invalidLink, setInvalidLink] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
@@ -20,30 +26,13 @@ export function PublicCertificateView() {
   }, [isDark]);
 
   useEffect(() => {
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const dataStr = params.get('cert');
-      if (!dataStr || dataStr.length > 2048) {
-        window.location.href = '/';
-        return;
-      }
-      const rawParsed = JSON.parse(atob(dataStr));
-      if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
-        window.location.href = '/';
-        return;
-      }
-      const cleanField = (val: unknown, fallback: string) =>
-        typeof val === 'string'
-          ? val.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 120) || fallback
-          : fallback;
-      setCertData({
-        name: cleanField((rawParsed as Record<string, unknown>).name, 'Candidate'),
-        title: cleanField((rawParsed as Record<string, unknown>).title, 'Achievement'),
-        date: cleanField((rawParsed as Record<string, unknown>).date, 'Verified'),
-      });
-    } catch {
-      window.location.href = '/';
+    const params = new URLSearchParams(window.location.search);
+    const decoded = decodeSharePayload(params.get('cert'));
+    if (!decoded) {
+      setInvalidLink(true);
+      return;
     }
+    setCertData(decoded);
   }, []);
 
   const handleDownload = async () => {
@@ -54,10 +43,8 @@ export function PublicCertificateView() {
         pixelRatio: 2,
         backgroundColor: isDark ? '#000000' : '#ffffff',
       });
-      const safeFilePart = (s: string) =>
-        s.replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 48) || 'Export';
       const link = document.createElement('a');
-      link.download = `Certificate_${safeFilePart(certData.title)}_${safeFilePart(certData.name)}.png`;
+      link.download = `Certificate_${sanitizeDownloadFilename(certData.title)}_${sanitizeDownloadFilename(certData.name, 'Candidate')}.png`;
       link.href = dataUrl;
       link.click();
     } catch (err) {
@@ -66,6 +53,35 @@ export function PublicCertificateView() {
       setDownloading(false);
     }
   };
+
+  if (invalidLink) {
+    return (
+      <div className="min-h-screen bg-white dark:bg-black flex items-center justify-center p-6">
+        <div className="max-w-md w-full amoled-surface rounded-2xl p-8 text-center space-y-5 border border-[#e4ddf5] dark:border-[#26193f]">
+          <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
+            <AlertTriangle size={24} />
+          </div>
+          <div className="space-y-2">
+            <h1 className="text-lg font-bold text-[#140f1f] dark:text-white">
+              Invalid or Expired Certificate Link
+            </h1>
+            <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] leading-relaxed">
+              This credential link appears incomplete or corrupted. Request a
+              fresh share link from the certificate holder or open
+              InterviewCoach to continue practicing.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => (window.location.href = '/')}
+            className="w-full py-3 rounded-xl amoled-btn-primary text-white text-xs font-bold cursor-pointer"
+          >
+            Go to InterviewCoach
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (!certData) {
     return (
