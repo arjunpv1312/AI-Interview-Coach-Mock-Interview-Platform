@@ -13,6 +13,15 @@ import {
   TokenBucketLimiter,
   normalizeClientIp,
 } from './src/lib/RateLimiter';
+import {
+  buildSafeHttpsRedirectUrl,
+  createSessionToken,
+  getServerSessionSecret,
+  parseCookies,
+  resolveExpectedHost,
+  verifySameOriginRequest,
+  verifySessionToken,
+} from './src/lib/requestSecurity';
 
 dns.setDefaultResultOrder('ipv4first');
 
@@ -61,6 +70,7 @@ const resumeLeakyLimiter = new LeakyBucketLimiter(
   0.2,
   5000
 );
+const sessionBootstrapLimiter = new SlidingWindowLimiter(30, 60_000, 5000);
 const AI_TOKEN_ROUTES = new Set([
   '/interact',
   '/simulate-questions',
@@ -410,13 +420,21 @@ async function startServer() {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
-  // Production HTTPS / TLS enforcement behind reverse proxy
+  // Production HTTPS / TLS enforcement behind reverse proxy (Host allowlist validated)
   app.use((req, res, next) => {
     if (
       process.env.NODE_ENV === 'production' &&
       req.headers['x-forwarded-proto'] === 'http'
     ) {
-      return res.redirect(301, `https://${req.headers.host}${req.originalUrl}`);
+      const targetUrl = buildSafeHttpsRedirectUrl(
+        req.headers['x-forwarded-host'] || req.headers.host,
+        req.originalUrl,
+        process.env.APP_URL
+      );
+      if (!targetUrl) {
+        return res.status(400).json({ error: 'Invalid Host header.' });
+      }
+      return res.redirect(301, targetUrl);
     }
     next();
   });
@@ -457,7 +475,7 @@ async function startServer() {
   app.use('/api/parse-resume', express.json({ limit: '12mb' }));
   app.use(express.json({ limit: '2mb' }));
 
-  // Production Cross-Origin Guard + No-Store Cache + Layered Rate Limit + Injection Guard on /api/*
+  // Cross-Origin / Fetch-Metadata Guard + Session Auth + No-Store Cache + Layered Rate Limit + Injection Guard on /api/*
   app.use('/api', (req, res, next) => {
     res.setHeader(
       'Cache-Control',
@@ -466,24 +484,20 @@ async function startServer() {
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
 
-    if (
-      process.env.NODE_ENV === 'production' &&
-      req.method !== 'GET' &&
-      req.headers.origin
-    ) {
-      try {
-        const originHost = new URL(req.headers.origin).host;
-        const expectedHost = String(
-          req.headers['x-forwarded-host'] || req.headers.host || ''
-        ).split(',')[0].trim();
-        if (expectedHost && originHost !== expectedHost) {
-          return res.status(403).json({
-            error: 'Cross-origin request rejected.',
-          });
-        }
-      } catch {
-        return res.status(403).json({ error: 'Invalid request origin.' });
-      }
+    const isProduction = process.env.NODE_ENV === 'production';
+    const isMutatingMethod =
+      req.method === 'POST' ||
+      req.method === 'PUT' ||
+      req.method === 'PATCH' ||
+      req.method === 'DELETE';
+
+    const expectedHost = resolveExpectedHost(req.headers, process.env.APP_URL);
+    const originCheck = verifySameOriginRequest(req.headers, expectedHost, {
+      isProduction,
+      requireExplicitOrigin: isMutatingMethod,
+    });
+    if (!originCheck.ok) {
+      return res.status(originCheck.status).json({ error: originCheck.error });
     }
 
     const ip = normalizeClientIp(req.ip || req.socket.remoteAddress);
@@ -513,15 +527,33 @@ async function startServer() {
       });
     }
 
+    // Mutating API routes require a valid server-signed ephemeral session token
+    if (isMutatingMethod) {
+      const cookies = parseCookies(req.headers.cookie);
+      const sessionCheck = verifySessionToken(
+        req.headers['x-ic-session'],
+        getServerSessionSecret(),
+        expectedHost,
+        cookies.ic_session_sid
+      );
+      if (!sessionCheck.ok) {
+        return res.status(401).json({
+          error: sessionCheck.error || 'Valid API session token required.',
+        });
+      }
+    }
+
+    // Rate-limit AI routes: pre-check 15m quota first, then consume burst/leaky bucket,
+    // and only deduct 15m quota once burst/leaky permits the request.
     const isAiRoute =
       req.path === '/parse-resume' || AI_TOKEN_ROUTES.has(req.path);
     if (isAiRoute) {
-      const quarterHourDecision = aiQuarterHourLimiter.consume(ip);
-      if (!quarterHourDecision.allowed) {
+      const quarterHourPeek = aiQuarterHourLimiter.peek(ip);
+      if (!quarterHourPeek.allowed) {
         res.setHeader('X-RateLimit-Strategy', 'sliding-window-15m');
         res.setHeader(
           'Retry-After',
-          String(quarterHourDecision.retryAfterSeconds)
+          String(quarterHourPeek.retryAfterSeconds)
         );
         return res.status(429).json({
           error:
@@ -552,6 +584,21 @@ async function startServer() {
       }
     }
 
+    if (isAiRoute) {
+      const quarterHourDecision = aiQuarterHourLimiter.consume(ip);
+      if (!quarterHourDecision.allowed) {
+        res.setHeader('X-RateLimit-Strategy', 'sliding-window-15m');
+        res.setHeader(
+          'Retry-After',
+          String(quarterHourDecision.retryAfterSeconds)
+        );
+        return res.status(429).json({
+          error:
+            'AI route quota exceeded (60 requests per 15 minutes). Please wait before issuing additional requests.',
+        });
+      }
+    }
+
     if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') {
       if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
         return res.status(400).json({
@@ -568,6 +615,45 @@ async function startServer() {
     }
 
     next();
+  });
+
+  // Ephemeral HMAC-signed Session Token Bootstrap (binds browser/app session + HttpOnly cookie)
+  app.get('/api/session', (req, res) => {
+    const ip = normalizeClientIp(req.ip || req.socket.remoteAddress);
+    const bootstrapLimit = sessionBootstrapLimiter.consume(ip);
+    if (!bootstrapLimit.allowed) {
+      res.setHeader('Retry-After', String(bootstrapLimit.retryAfterSeconds));
+      return res.status(429).json({
+        error: 'Too many session requests. Please wait briefly.',
+      });
+    }
+
+    const expectedHost = resolveExpectedHost(req.headers, process.env.APP_URL);
+    if (!expectedHost) {
+      return res.status(400).json({ error: 'Invalid Host header.' });
+    }
+
+    const { token, payload } = createSessionToken(
+      expectedHost,
+      getServerSessionSecret()
+    );
+    const isHttps =
+      Boolean(req.secure) || req.headers['x-forwarded-proto'] === 'https';
+    const cookieAttrs = [
+      `ic_session_sid=${encodeURIComponent(payload.sid)}`,
+      'Path=/api',
+      'HttpOnly',
+      'Max-Age=14400',
+      isHttps ? 'SameSite=None' : 'SameSite=Lax',
+    ];
+    if (isHttps) {
+      cookieAttrs.push('Secure');
+    }
+    res.setHeader('Set-Cookie', cookieAttrs.join('; '));
+    res.json({
+      token,
+      expiresAt: payload.exp,
+    });
   });
 
   // Live Security & Encryption Diagnostics Endpoint
@@ -587,6 +673,7 @@ async function startServer() {
       zeroRetentionResumeProcessing: true,
       inputSanitizationActive: true,
       geminiServerProxied: true,
+      sessionAuthActive: true,
       rateLimit: {
         limit: sliding.limit,
         remaining: sliding.remaining,

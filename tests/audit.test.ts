@@ -28,6 +28,14 @@ import {
   normalizeThemeVariant,
 } from '../src/lib/prepAnalytics';
 import { QUICK_PRACTICE_PRESETS, mockQuestions } from '../src/data';
+import {
+  buildSafeHttpsRedirectUrl,
+  createSessionToken,
+  isValidHostHeader,
+  parseCookies,
+  verifySameOriginRequest,
+  verifySessionToken,
+} from '../src/lib/requestSecurity';
 import { InterviewConfig, PastSession, User } from '../src/types';
 
 test('DifficultyOrchestrator handles extreme, invalid, and adversarial inputs safely', () => {
@@ -366,3 +374,103 @@ test('mockQuestions and QUICK_PRACTICE_PRESETS maintain clean structural integri
     assert.ok(p.company && p.role && p.focusTopics);
   }
 });
+
+test('requestSecurity enforces host validation, safe HTTPS redirects, origin/fetch-metadata rules, and HMAC session binding', () => {
+  assert.equal(isValidHostHeader('evil.com/path'), null);
+  assert.equal(isValidHostHeader('user@evil.com'), null);
+  assert.equal(
+    isValidHostHeader('evil.com', 'https://app.example.com'),
+    null
+  );
+  assert.equal(
+    isValidHostHeader('app.example.com', 'https://app.example.com'),
+    'app.example.com'
+  );
+
+  assert.equal(
+    buildSafeHttpsRedirectUrl('evil.com', '/dashboard', 'https://app.example.com'),
+    null
+  );
+  assert.equal(
+    buildSafeHttpsRedirectUrl('app.example.com', '//evil.com/phish', 'https://app.example.com'),
+    'https://app.example.com/'
+  );
+  assert.equal(
+    buildSafeHttpsRedirectUrl('app.example.com', '/setup?mode=1', 'https://app.example.com'),
+    'https://app.example.com/setup?mode=1'
+  );
+
+  assert.deepEqual(
+    verifySameOriginRequest(
+      { host: 'app.example.com', 'sec-fetch-site': 'cross-site' },
+      'app.example.com',
+      { isProduction: false, requireExplicitOrigin: true }
+    ),
+    {
+      ok: false,
+      status: 403,
+      error: 'Cross-origin request rejected by Fetch Metadata policy.',
+    }
+  );
+  assert.equal(
+    verifySameOriginRequest(
+      { host: 'app.example.com', origin: 'https://attacker.example' },
+      'app.example.com',
+      { isProduction: false, requireExplicitOrigin: true }
+    ).ok,
+    false
+  );
+  assert.equal(
+    verifySameOriginRequest(
+      { host: 'app.example.com' },
+      'app.example.com',
+      { isProduction: true, requireExplicitOrigin: true }
+    ).ok,
+    false
+  );
+  assert.equal(
+    verifySameOriginRequest(
+      {
+        host: 'app.example.com',
+        origin: 'https://app.example.com',
+        'sec-fetch-site': 'same-origin',
+      },
+      'app.example.com',
+      { isProduction: true, requireExplicitOrigin: true }
+    ).ok,
+    true
+  );
+
+  const secret = Buffer.from('0123456789abcdef0123456789abcdef', 'utf8');
+  const now = 1_700_000_000_000;
+  const { token, payload } = createSessionToken('localhost:3000', secret, 60_000, now);
+  assert.equal(
+    verifySessionToken(token, secret, 'localhost:3000', payload.sid, now + 1000).ok,
+    true
+  );
+  assert.equal(
+    verifySessionToken(token, secret, 'localhost:3000', undefined, now + 1000).ok,
+    true
+  );
+  assert.equal(
+    verifySessionToken(token, secret, 'localhost:3000', 'wrong-cookie-sid', now + 1000).ok,
+    false
+  );
+  assert.equal(
+    verifySessionToken(`${token}tamper`, secret, 'localhost:3000', payload.sid, now + 1000).ok,
+    false
+  );
+  assert.equal(
+    verifySessionToken(token, secret, 'other.example.com', payload.sid, now + 1000).ok,
+    false
+  );
+  assert.equal(
+    verifySessionToken(token, secret, 'localhost:3000', payload.sid, now + 120_000).ok,
+    false
+  );
+
+  const parsedCookies = parseCookies('ic_session_sid=abc%2B123; theme=dark');
+  assert.equal(parsedCookies.ic_session_sid, 'abc+123');
+  assert.equal(parsedCookies.theme, 'dark');
+});
+

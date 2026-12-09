@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { User, InterviewConfig } from '../types';
+import { apiFetch } from '../lib/sessionToken';
 import {
   ArrowLeft,
   Sparkles,
@@ -63,7 +64,7 @@ export function SuggestionsView({
           .join('\n');
       }
 
-      const res = await fetch('/api/insights', {
+      const res = await apiFetch('/api/insights', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

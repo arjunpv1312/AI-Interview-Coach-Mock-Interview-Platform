@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { User, InterviewConfig } from '../types';
+import { apiFetch } from '../lib/sessionToken';
 import {
   ArrowLeft,
   BookOpen,
@@ -55,7 +56,7 @@ export function LearnerView({
 
     setLoading(true);
     try {
-      const res = await fetch('/api/learner', {
+      const res = await apiFetch('/api/learner', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ topic: searchTopic }),

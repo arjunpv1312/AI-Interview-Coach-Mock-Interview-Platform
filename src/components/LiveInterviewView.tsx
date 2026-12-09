@@ -16,6 +16,7 @@ import {
   markQuotaCooldown,
   peekOrStartPrewarmedOpeningTurn,
 } from '../lib/interviewPrewarm';
+import { apiFetch } from '../lib/sessionToken';
 import {
   Clock,
   Video,
@@ -651,7 +652,7 @@ export function LiveInterviewView({
             attempt: attempt + 1,
             historyLength: currentHistory.length,
           });
-          const res = await fetch('/api/interact', {
+          const res = await apiFetch('/api/interact', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(buildInteractPayload(currentHistory)),

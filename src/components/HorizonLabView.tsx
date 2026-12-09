@@ -11,6 +11,7 @@ import {
   QuantumChronosTransition,
 } from './QuantumChronosTransition';
 import { TemporalDatabaseD3 } from './TemporalDatabaseD3';
+import { apiFetch } from '../lib/sessionToken';
 import {
   ArrowLeft,
   ArrowRight,
@@ -147,7 +148,7 @@ export function HorizonLabView({
     setLoadingDossier(true);
     setDossierError(null);
     try {
-      const res = await fetch('/api/horizon-research', {
+      const res = await apiFetch('/api/horizon-research', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ topic: query }),

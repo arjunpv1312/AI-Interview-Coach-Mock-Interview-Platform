@@ -16,6 +16,7 @@ import {
   getLevelCalibration,
 } from '../lib/interviewPlaybooks';
 import { DifficultyOrchestrator } from '../lib/DifficultyOrchestrator';
+import { apiFetch } from '../lib/sessionToken';
 
 interface SimulationViewProps {
   user?: User | null;
@@ -74,7 +75,7 @@ export function SimulationView({
     setLoading(true);
     setError('');
     try {
-      const response = await fetch('/api/simulate-questions', {
+      const response = await apiFetch('/api/simulate-questions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

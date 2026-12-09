@@ -2,6 +2,7 @@ import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { InterviewSession, QuestionReview, SkillScores } from '../types';
 import { DifficultyOrchestrator } from '../lib/DifficultyOrchestrator';
 import { sanitizeDownloadFilename } from '../lib/shareCodec';
+import { apiFetch } from '../lib/sessionToken';
 import {
   RefreshCcw,
   Target,
@@ -238,7 +239,7 @@ export function ResultsView({
         activeAbortRef.current = controller;
         const timer = window.setTimeout(() => controller.abort(), 25000);
         try {
-          res = await fetch('/api/evaluate', {
+          res = await apiFetch('/api/evaluate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({

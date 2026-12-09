@@ -1,4 +1,5 @@
 import { InterviewConfig, InterviewPhase } from '../types';
+import { apiFetch } from './sessionToken';
 
 export interface PrewarmedTurnResult {
   text?: string;
@@ -127,7 +128,7 @@ export function prewarmOpeningTurn(
     promise: Promise.resolve(null),
   };
 
-  const requestPromise = fetch('/api/interact', {
+  const requestPromise = apiFetch('/api/interact', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({

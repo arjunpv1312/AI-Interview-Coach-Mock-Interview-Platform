@@ -17,7 +17,23 @@ async function isServerReachable(): Promise<boolean> {
   }
 }
 
-test('Live server security headers, payload guards, binary checks, and stress suite', async (t) => {
+async function bootstrapSession(): Promise<{
+  token: string;
+  cookieHeader: string;
+}> {
+  const res = await fetch(`${BASE_URL}/api/session`);
+  assert.equal(res.status, 200, `Expected /api/session 200, got ${res.status}`);
+  const data = (await res.json()) as { token?: string; expiresAt?: number };
+  assert.ok(data.token && typeof data.token === 'string');
+  const setCookie = res.headers.get('set-cookie') || '';
+  const cookiePair = setCookie.split(';')[0]?.trim() || '';
+  return {
+    token: data.token,
+    cookieHeader: cookiePair,
+  };
+}
+
+test('Live server security headers, session auth, payload guards, binary checks, and stress suite', async (t) => {
   const reachable = await isServerReachable();
   if (!reachable) {
     t.skip(`Dev server not reachable at ${BASE_URL}; skipping live HTTP stress tests.`);
@@ -37,13 +53,75 @@ test('Live server security headers, payload guards, binary checks, and stress su
     assert.equal(body.hstsEnabled, true);
     assert.equal(body.inputSanitizationActive, true);
     assert.equal(body.zeroRetentionResumeProcessing, true);
+    assert.equal(body.sessionAuthActive, true);
   });
+
+  await t.test('Enforces ephemeral session tokens and rejects cross-origin / mismatched requests', async () => {
+    const unauthRes = await fetch(`${BASE_URL}/api/interact`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ company: 'Google', role: 'SWE' }),
+    });
+    assert.equal(unauthRes.status, 401);
+
+    const forgedRes = await fetch(`${BASE_URL}/api/interact`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-IC-Session': 'forged.signature',
+      },
+      body: JSON.stringify({ company: 'Google', role: 'SWE' }),
+    });
+    assert.equal(forgedRes.status, 401);
+
+    const session = await bootstrapSession();
+
+    const crossOriginRes = await fetch(`${BASE_URL}/api/interact`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://evil.example',
+        'X-IC-Session': session.token,
+      },
+      body: JSON.stringify({ company: 'Google', role: 'SWE' }),
+    });
+    assert.equal(crossOriginRes.status, 403);
+
+    const crossSiteFetchRes = await fetch(`${BASE_URL}/api/interact`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Sec-Fetch-Site': 'cross-site',
+        'X-IC-Session': session.token,
+      },
+      body: JSON.stringify({ company: 'Google', role: 'SWE' }),
+    });
+    assert.equal(crossSiteFetchRes.status, 403);
+
+    const mismatchedCookieRes = await fetch(`${BASE_URL}/api/interact`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-IC-Session': session.token,
+        Cookie: 'ic_session_sid=tampered_sid_value',
+      },
+      body: JSON.stringify({ company: 'Google', role: 'SWE' }),
+    });
+    assert.equal(mismatchedCookieRes.status, 401);
+  });
+
+  const session = await bootstrapSession();
+  const authHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-IC-Session': session.token,
+    ...(session.cookieHeader ? { Cookie: session.cookieHeader } : {}),
+  };
 
   await t.test('Rejects prototype pollution, $ operators, non-object JSON roots, deep nesting, and >2MB bodies', async () => {
     const postRaw = async (rawBody: string, path = '/api/interact') =>
       fetch(`${BASE_URL}${path}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: rawBody,
       });
 
@@ -74,7 +152,7 @@ test('Live server security headers, payload guards, binary checks, and stress su
     const upload = async (fileName: string, buf: Buffer, mimeType: string) =>
       fetch(`${BASE_URL}/api/parse-resume`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: JSON.stringify({
           fileName,
           mimeType,
@@ -107,7 +185,7 @@ test('Live server security headers, payload guards, binary checks, and stress su
   await t.test('Returns clean JSON 404 for unknown /api/* endpoints without stack traces', async () => {
     const res = await fetch(`${BASE_URL}/api/nonexistent-endpoint-check`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({ test: true }),
     });
     assert.equal(res.status, 404);
@@ -154,7 +232,7 @@ test('Live server security headers, payload guards, binary checks, and stress su
     for (const ep of endpoints) {
       const res = await fetch(`${BASE_URL}${ep.path}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: JSON.stringify(ep.payload),
       });
       assert.ok(

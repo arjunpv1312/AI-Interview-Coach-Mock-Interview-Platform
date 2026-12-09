@@ -8,6 +8,7 @@ import {
 import { DifficultyOrchestrator } from '../lib/DifficultyOrchestrator';
 import { prewarmOpeningTurn } from '../lib/interviewPrewarm';
 import { generateSecureId } from '../lib/CryptoVault';
+import { apiFetch } from '../lib/sessionToken';
 import { ResumeQualityChecker } from './ResumeQualityChecker';
 import {
   DiagnosticLevel,
@@ -224,7 +225,7 @@ export function SetupView({
         'Sending document to ephemeral memory parser (/api/parse-resume, 48s timeout).'
       );
 
-      const res = await fetch('/api/parse-resume', {
+      const res = await apiFetch('/api/parse-resume', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
