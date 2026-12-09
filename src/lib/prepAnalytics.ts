@@ -276,3 +276,144 @@ export function buildMarkdownSessionReport(session: PastSession): string {
 
   return `${lines.join('\n')}\n`;
 }
+
+export function toLocalDateKey(dateInput: Date | string | number): string | null {
+  const date = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  if (Number.isNaN(date.getTime())) return null;
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function calculatePracticeStreak(
+  sessions?: Array<{ date?: string }>,
+  referenceDate: Date = new Date()
+): number {
+  const list = Array.isArray(sessions) ? sessions : [];
+  const practicedDays = new Set<string>();
+  for (const s of list) {
+    if (!s || typeof s.date !== 'string') continue;
+    const key = toLocalDateKey(s.date);
+    if (key) practicedDays.add(key);
+  }
+  if (practicedDays.size === 0) return 0;
+
+  const refNoon = new Date(
+    referenceDate.getFullYear(),
+    referenceDate.getMonth(),
+    referenceDate.getDate(),
+    12,
+    0,
+    0,
+    0
+  );
+  const todayKey = toLocalDateKey(refNoon);
+  if (!todayKey) return 0;
+
+  let cursor = new Date(refNoon);
+  if (!practicedDays.has(todayKey)) {
+    cursor.setDate(cursor.getDate() - 1);
+    const yesterdayKey = toLocalDateKey(cursor);
+    if (!yesterdayKey || !practicedDays.has(yesterdayKey)) {
+      return 0;
+    }
+  }
+
+  let streak = 0;
+  while (true) {
+    const key = toLocalDateKey(cursor);
+    if (!key || !practicedDays.has(key)) break;
+    streak += 1;
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  return streak;
+}
+
+export function isValidEvaluationScore(score: any): boolean {
+  if (!score || typeof score !== 'object' || Array.isArray(score)) {
+    return false;
+  }
+  if (score.error) return false;
+  return (
+    typeof score.overallScore === 'number' &&
+    Number.isFinite(score.overallScore)
+  );
+}
+
+export function buildUpdatedUserAfterEvaluation(
+  latestUser: User,
+  session: {
+    id: string;
+    startTime: string;
+    company: string;
+    role: string;
+    resumeProfile?: { fileName?: string } | null;
+  } | null,
+  score: any,
+  nowMs = Date.now()
+): User | null {
+  if (!isValidEvaluationScore(score)) {
+    return null;
+  }
+
+  const prevTotal = Math.max(0, latestUser.totalInterviews || 0);
+  const newTotal = prevTotal + 1;
+  const scoreNum = clampScore(Math.round(score.overallScore));
+
+  const newAvg = Math.round(
+    ((latestUser.averageScore || 0) * prevTotal + scoreNum) / newTotal
+  );
+
+  const updatedSessions = [...(latestUser.pastSessions || [])];
+  const companies = [...(latestUser.companiesInterviewed || [])];
+  let updatedTimeSpent = latestUser.timeSpentSeconds || 0;
+
+  if (session) {
+    const startMs = new Date(session.startTime).getTime();
+    if (Number.isFinite(startMs) && nowMs >= startMs) {
+      updatedTimeSpent += Math.min(4 * 60 * 60, (nowMs - startMs) / 1000);
+    }
+
+    if (session.company && !companies.includes(session.company)) {
+      companies.push(session.company);
+    }
+
+    updatedSessions.unshift({
+      id: session.id,
+      date: session.startTime,
+      company: session.company,
+      role: session.role,
+      score: scoreNum,
+      crackProbability:
+        typeof score.crackProbability === 'string' && score.crackProbability.trim()
+          ? score.crackProbability
+          : 'Unknown',
+      overallSummary: score.overallSummary,
+      improvements: score.improvements,
+      studyTopics: score.studyTopics,
+      resumeUsed: session.resumeProfile?.fileName || undefined,
+      skillScores: score.skillScores,
+    });
+  }
+
+  const streakReference = new Date(nowMs);
+  const loginStreak = calculatePracticeStreak(
+    updatedSessions.length > 0
+      ? updatedSessions
+      : [{ date: streakReference.toISOString() }],
+    streakReference
+  );
+
+  return {
+    ...latestUser,
+    totalInterviews: newTotal,
+    averageScore: newAvg,
+    scoreHistory: [...(latestUser.scoreHistory || []), scoreNum],
+    loginStreak,
+    timeSpentSeconds: updatedTimeSpent,
+    companiesInterviewed: companies,
+    pastSessions: updatedSessions,
+  };
+}
+

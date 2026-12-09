@@ -180,7 +180,7 @@ export function prewarmOpeningTurn(
           quotaExceeded: parsed?.quotaExceeded,
         });
         markQuotaCooldown();
-        return parsed;
+        return { ...parsed, error: true, quotaExceeded: true };
       }
 
       if (!res.ok || parsed?.error || !parsed?.text) {

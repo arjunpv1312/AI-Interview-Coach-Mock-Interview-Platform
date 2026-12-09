@@ -75,9 +75,9 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
     {
       id: 'streak-7',
       title: 'Consistency Champion',
-      subtitle: '7-Session Practice Streak',
+      subtitle: '7-Day Practice Streak',
       description:
-        'Awarded for disciplined daily execution across seven consecutive preparation sessions.',
+        'Awarded for disciplined daily execution across seven consecutive calendar days.',
       isUnlocked: streak >= 7,
       progress: `${streak}/7`,
       progressPercent: Math.min(100, (streak / 7) * 100),

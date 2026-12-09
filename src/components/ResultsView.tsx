@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { InterviewSession, QuestionReview, SkillScores } from '../types';
 import { DifficultyOrchestrator } from '../lib/DifficultyOrchestrator';
+import { isValidEvaluationScore } from '../lib/prepAnalytics';
 import { sanitizeDownloadFilename } from '../lib/shareCodec';
 import { apiFetch } from '../lib/sessionToken';
 import {
@@ -159,7 +160,7 @@ export function ResultsView({
 }: ResultsViewProps) {
   const [loading, setLoading] = useState(true);
   const [evaluation, setEvaluation] = useState<any>(null);
-  const [isFallbackEval, setIsFallbackEval] = useState(false);
+  const [evaluationError, setEvaluationError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<SummaryTab>('scorecard');
   const [expandedReviewIdx, setExpandedReviewIdx] = useState<number | null>(0);
   const [downloading, setDownloading] = useState(false);
@@ -208,27 +209,10 @@ export function ResultsView({
   const fetchEvaluation = useCallback(async () => {
     activeAbortRef.current?.abort();
     setLoading(true);
-    setIsFallbackEval(false);
+    setEvaluationError(null);
 
-    const fallbackEval = {
-      crackProbability: 'Needs Work',
-      overallScore: 0,
-      overallSummary:
-        'Evaluation could not reach the AI engine due to a temporary network error. Your transcript was preserved.',
-      speakingSkills: 'Transcript captured safely.',
-      technicalSkills: 'Click Retry Evaluation above or run another round.',
-      deepDive: 'Temporary network interruption during scoring.',
-      skillScores: {
-        technicalDepth: 0,
-        resumeAlignment: 0,
-        systemArchitecture: 0,
-        communication: 0,
-        problemSolving: 0,
-      },
-      questionReviews: [],
-      improvements: ['Retry evaluation or verify network connection.'],
-      studyTopics: ['System Design Fundamentals'],
-    };
+    const defaultFailureMessage =
+      'Evaluation could not reach the AI engine. Your interview transcript is preserved—please click Retry Evaluation.';
 
     try {
       let res: Response | null = null;
@@ -258,7 +242,7 @@ export function ResultsView({
           window.clearTimeout(timer);
           lastStatus = res.status;
           if (!res.ok) {
-            if (attempt === 0 && res.status >= 500) {
+            if (attempt === 0 && res.status === 502) {
               await new Promise((r) => setTimeout(r, 700));
               continue;
             }
@@ -274,39 +258,46 @@ export function ResultsView({
 
       if (!isMountedRef.current) return;
 
-      if (!res || !res.ok) {
-        const rateLimitMsg =
-          lastStatus === 429
-            ? 'Rate limit reached while generating your scorecard. Please pause briefly and click Retry Evaluation.'
-            : fallbackEval.overallSummary;
-        setIsFallbackEval(true);
-        setEvaluation({
-          ...fallbackEval,
-          overallSummary: rateLimitMsg,
-        });
+      if (!res) {
+        setEvaluation(null);
+        setEvaluationError(defaultFailureMessage);
         return;
       }
 
       const textResponse = await res.text();
-      let data;
+      let data: any = null;
       try {
         data = JSON.parse(textResponse);
       } catch {
-        data = fallbackEval;
-        setIsFallbackEval(true);
+        data = null;
+      }
+
+      if (!res.ok || !isValidEvaluationScore(data)) {
+        const failureMsg =
+          lastStatus === 429
+            ? 'Rate limit reached while generating your scorecard. Please pause briefly and click Retry Evaluation.'
+            : typeof data?.message === 'string' && data.message.trim()
+              ? data.message
+              : typeof data?.error === 'string' && data.error.trim()
+                ? data.error
+                : defaultFailureMessage;
+        setEvaluation(null);
+        setEvaluationError(failureMsg);
+        return;
       }
 
       if (!isMountedRef.current) return;
       setEvaluation(data);
-      if (onSaveScore && !savedScoreRef.current && !data?.error) {
+      setEvaluationError(null);
+      if (onSaveScore && !savedScoreRef.current && isValidEvaluationScore(data)) {
         savedScoreRef.current = true;
         onSaveScore(data);
       }
     } catch (e: any) {
       if (!isMountedRef.current) return;
       console.warn('Evaluation fetch failed:', e?.message || e);
-      setIsFallbackEval(true);
-      setEvaluation(fallbackEval);
+      setEvaluation(null);
+      setEvaluationError(defaultFailureMessage);
     } finally {
       if (isMountedRef.current) {
         setLoading(false);
@@ -337,7 +328,54 @@ export function ResultsView({
     );
   }
 
-  if (!evaluation) return null;
+  if (evaluationError || !evaluation) {
+    return (
+      <div className="max-w-3xl mx-auto py-10 space-y-6">
+        <div
+          role="alert"
+          className="amoled-surface rounded-2xl p-6 sm:p-8 border border-amber-500/40 space-y-5"
+        >
+          <div className="flex items-start gap-3 text-amber-800 dark:text-amber-300">
+            <AlertTriangle size={22} className="shrink-0 mt-0.5" />
+            <div className="space-y-1.5">
+              <h1 className="text-lg font-bold text-[#140f1f] dark:text-white">
+                Executive Scorecard Unavailable
+              </h1>
+              <p className="text-sm text-[#362f47] dark:text-[#d8d0ea] leading-relaxed">
+                {evaluationError ||
+                  'AI scoring is temporarily unavailable. No failed or 0% score was saved to your history.'}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={fetchEvaluation}
+              className="px-4 py-2.5 rounded-xl amoled-btn-primary text-white text-xs font-semibold flex items-center gap-2 cursor-pointer"
+            >
+              <RefreshCcw size={14} />
+              <span>Retry Evaluation</span>
+            </button>
+            <button
+              type="button"
+              onClick={onRetake}
+              className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#140f1f] dark:text-white cursor-pointer"
+            >
+              New Session
+            </button>
+            <button
+              type="button"
+              onClick={onDashboard}
+              className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#5a5170] dark:text-[#a69cbe] flex items-center gap-1.5 cursor-pointer"
+            >
+              <ArrowLeft size={14} />
+              <span>Dashboard</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const overallScore = evaluation.overallScore ?? 0;
   const skillScores: SkillScores = evaluation.skillScores || {
@@ -396,28 +434,6 @@ export function ResultsView({
 
   return (
     <div className="max-w-5xl mx-auto space-y-6 pb-14" ref={reportRef}>
-      {isFallbackEval && (
-        <div
-          role="alert"
-          className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/40 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-800 dark:text-amber-200"
-          data-html2canvas-ignore="true"
-        >
-          <div className="flex items-center gap-2">
-            <AlertTriangle size={16} className="shrink-0" />
-            <span>
-              AI scoring timed out temporarily. Your interview transcript is
-              intact.
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={fetchEvaluation}
-            className="px-3.5 py-1.5 rounded-lg amoled-btn-primary text-white font-semibold cursor-pointer"
-          >
-            Retry Evaluation
-          </button>
-        </div>
-      )}
 
       {/* Executive Summary Banner */}
       <div className="amoled-surface rounded-2xl p-6 md:p-8">

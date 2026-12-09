@@ -24,7 +24,10 @@ import {
 import {
   buildMarkdownSessionReport,
   buildRecommendedDrill,
+  buildUpdatedUserAfterEvaluation,
+  calculatePracticeStreak,
   computeCompetencyAverages,
+  isValidEvaluationScore,
   normalizeThemeVariant,
 } from '../src/lib/prepAnalytics';
 import { QUICK_PRACTICE_PRESETS, mockQuestions } from '../src/data';
@@ -473,4 +476,102 @@ test('requestSecurity enforces host validation, safe HTTPS redirects, origin/fet
   assert.equal(parsedCookies.ic_session_sid, 'abc+123');
   assert.equal(parsedCookies.theme, 'dark');
 });
+
+test('prepAnalytics prevents corrupt 0% saves, preserves exact 50% scores, and computes consecutive-day streaks', () => {
+  const ref = new Date(2026, 11, 9, 14, 0, 0); // Dec 9, 2026 local
+  const day = (offsetDays: number, hour = 10) =>
+    new Date(2026, 11, 9 - offsetDays, hour, 0, 0).toISOString();
+
+  // Multiple sessions on the same day must still equal a 1-day streak
+  assert.equal(
+    calculatePracticeStreak(
+      [{ date: day(0, 9) }, { date: day(0, 12) }, { date: day(0, 18) }],
+      ref
+    ),
+    1
+  );
+
+  // Three consecutive calendar days (with duplicates on day 0 and day 2) -> streak 3
+  assert.equal(
+    calculatePracticeStreak(
+      [
+        { date: day(0, 9) },
+        { date: day(0, 15) },
+        { date: day(1, 11) },
+        { date: day(2, 10) },
+        { date: day(2, 20) },
+        { date: day(5, 10) }, // separated by a gap -> stops streak at 3
+      ],
+      ref
+    ),
+    3
+  );
+
+  // Gap of >= 2 days with no session today or yesterday -> streak resets to 0
+  assert.equal(calculatePracticeStreak([{ date: day(2, 10) }], ref), 0);
+
+  // Evaluation validity checks
+  assert.equal(isValidEvaluationScore(null), false);
+  assert.equal(isValidEvaluationScore({ error: true, overallScore: 0 }), false);
+  assert.equal(isValidEvaluationScore({ overallScore: Number.NaN }), false);
+  assert.equal(isValidEvaluationScore({ overallScore: 50 }), true);
+
+  const baseUser: User = {
+    id: 'u-streak',
+    email: 'streak@example.com',
+    fullName: 'Streak Tester',
+    joinDate: day(5),
+    totalInterviews: 1,
+    averageScore: 80,
+    scoreHistory: [80],
+    loginStreak: 1,
+    pastSessions: [
+      {
+        id: 'prev-1',
+        date: day(1, 10),
+        company: 'Stripe',
+        role: 'SWE',
+        score: 80,
+        crackProbability: 'Highly Likely',
+      },
+    ],
+  };
+
+  // Failed evaluation must return null (never corrupt history with 0%)
+  assert.equal(
+    buildUpdatedUserAfterEvaluation(
+      baseUser,
+      { id: 's-fail', startTime: day(0, 12), company: 'Google', role: 'SWE' },
+      { error: true, overallScore: 0 },
+      ref.getTime()
+    ),
+    null
+  );
+
+  // Genuine 50% score must remain 50 (never overwritten to 90/70/40) and increment streak to 2 across yesterday->today
+  const afterDay0First = buildUpdatedUserAfterEvaluation(
+    baseUser,
+    { id: 's-50', startTime: day(0, 12), company: 'Google', role: 'SWE' },
+    { overallScore: 50, crackProbability: 'Needs Work', overallSummary: 'Even 50.' },
+    ref.getTime()
+  );
+  assert.ok(afterDay0First);
+  assert.equal(afterDay0First.totalInterviews, 2);
+  assert.equal(afterDay0First.scoreHistory?.[1], 50);
+  assert.equal(afterDay0First.pastSessions?.[0].score, 50);
+  assert.equal(afterDay0First.averageScore, 65);
+  assert.equal(afterDay0First.loginStreak, 2);
+
+  // Second completed session on the same day must NOT inflate loginStreak past 2
+  const afterDay0Second = buildUpdatedUserAfterEvaluation(
+    afterDay0First,
+    { id: 's-85', startTime: day(0, 16), company: 'Meta', role: 'SWE' },
+    { overallScore: 85, crackProbability: 'Highly Likely', overallSummary: 'Strong.' },
+    new Date(2026, 11, 9, 16, 5, 0).getTime()
+  );
+  assert.ok(afterDay0Second);
+  assert.equal(afterDay0Second.totalInterviews, 3);
+  assert.equal(afterDay0Second.loginStreak, 2);
+});
+
 

@@ -48,8 +48,8 @@ export function Badges({ user, onNavigate }: BadgesProps) {
     },
     {
       id: 'seven-day-streak',
-      title: '7-Session Cadence',
-      description: 'Practice across 7 consecutive sessions',
+      title: '7-Day Streak',
+      description: 'Practice across 7 consecutive calendar days',
       icon: Flame,
       active: streak >= 7,
       statusText: streak >= 7 ? 'Unlocked' : `${streak}/7`,

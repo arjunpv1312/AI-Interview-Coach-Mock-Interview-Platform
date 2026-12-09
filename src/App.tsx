@@ -24,7 +24,10 @@ import {
   updateVaultUser,
 } from './lib/CryptoVault';
 import { prewarmOpeningTurn } from './lib/interviewPrewarm';
-import { normalizeThemeVariant } from './lib/prepAnalytics';
+import {
+  buildUpdatedUserAfterEvaluation,
+  normalizeThemeVariant,
+} from './lib/prepAnalytics';
 import { useGlobalShortcuts, useKeyPress } from './hooks/useKeyPress';
 import { DashboardView } from './components/DashboardView';
 import { SetupView } from './components/SetupView';
@@ -913,75 +916,12 @@ export default function App() {
                 onSaveScore={async (score) => {
                   if (user && user.email) {
                     const latestUser = (await getVaultUser(user.email)) || user;
-                    const newTotal = (latestUser.totalInterviews || 0) + 1;
-
-                    let scoreNum = score.overallScore ?? 50;
-                    if (scoreNum === 50) {
-                      if (
-                        score.crackProbability === 'Highly Likely' ||
-                        score.crackProbability === 'High'
-                      )
-                        scoreNum = 90;
-                      if (
-                        score.crackProbability === 'Possible' ||
-                        score.crackProbability === 'Moderate'
-                      )
-                        scoreNum = 70;
-                      if (score.crackProbability === 'Needs Work') scoreNum = 40;
-                    }
-
-                    const newAvg = Math.round(
-                      ((latestUser.averageScore || 0) *
-                        (latestUser.totalInterviews || 0) +
-                        scoreNum) /
-                        newTotal
+                    const updatedUser = buildUpdatedUserAfterEvaluation(
+                      latestUser,
+                      currentSession,
+                      score
                     );
-
-                    const updatedUser: User = {
-                      ...latestUser,
-                      totalInterviews: newTotal,
-                      averageScore: newAvg,
-                      scoreHistory: [
-                        ...(latestUser.scoreHistory || []),
-                        scoreNum,
-                      ],
-                      loginStreak: (latestUser.loginStreak || 0) + 1,
-                    };
-
-                    if (currentSession) {
-                      const startTime = new Date(
-                        currentSession.startTime
-                      ).getTime();
-                      const diffSeconds = (Date.now() - startTime) / 1000;
-                      updatedUser.timeSpentSeconds =
-                        (updatedUser.timeSpentSeconds || 0) + diffSeconds;
-
-                      const companies = [
-                        ...(updatedUser.companiesInterviewed || []),
-                      ];
-                      if (!companies.includes(currentSession.company)) {
-                        companies.push(currentSession.company);
-                      }
-                      updatedUser.companiesInterviewed = companies;
-
-                      const sessions = [...(updatedUser.pastSessions || [])];
-                      sessions.unshift({
-                        id: currentSession.id,
-                        date: currentSession.startTime,
-                        company: currentSession.company,
-                        role: currentSession.role,
-                        score: scoreNum,
-                        crackProbability: score.crackProbability || 'Unknown',
-                        overallSummary: score.overallSummary,
-                        improvements: score.improvements,
-                        studyTopics: score.studyTopics,
-                        resumeUsed:
-                          currentSession.resumeProfile?.fileName || undefined,
-                        skillScores: score.skillScores,
-                      });
-                      updatedUser.pastSessions = sessions;
-                    }
-
+                    if (!updatedUser) return;
                     await updateVaultUser(updatedUser);
                     setUser(updatedUser);
                   }

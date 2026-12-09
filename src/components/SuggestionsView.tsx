@@ -27,7 +27,7 @@ export function SuggestionsView({
 }: SuggestionsViewProps) {
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<any>(null);
-  const [error, setError] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const isMountedRef = useRef(true);
 
@@ -42,7 +42,7 @@ export function SuggestionsView({
     }, 25000);
 
     setLoading(true);
-    setError(false);
+    setErrorMessage(null);
 
     try {
       const userDetails = `
@@ -75,17 +75,36 @@ export function SuggestionsView({
         signal: controller.signal,
       });
 
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+      const result = await res.json().catch(() => null);
+      if (
+        !res.ok ||
+        !result ||
+        result.error ||
+        (!Array.isArray(result.strengths) &&
+          typeof result.overallAdvice !== 'string')
+      ) {
+        const msg =
+          res.status === 429
+            ? 'Rate limit reached while generating career insights. Please wait briefly and retry.'
+            : typeof result?.message === 'string' && result.message.trim()
+              ? result.message
+              : typeof result?.error === 'string' && result.error.trim()
+                ? result.error
+                : 'Could not generate coaching insights right now.';
+        throw new Error(msg);
       }
-      const result = await res.json();
       if (isMountedRef.current) {
         setData(result);
       }
     } catch (err: any) {
       if (err?.name === 'AbortError' && !timedOut) return;
       if (isMountedRef.current) {
-        setError(true);
+        setData(null);
+        setErrorMessage(
+          timedOut
+            ? 'Insights request timed out. Please retry.'
+            : err?.message || 'Could not generate coaching insights right now.'
+        );
       }
     } finally {
       window.clearTimeout(timeoutId);
@@ -171,7 +190,7 @@ export function SuggestionsView({
             Analyzing interview patterns and resume alignment...
           </p>
         </div>
-      ) : error ? (
+      ) : errorMessage ? (
         <div
           role="alert"
           className="bg-rose-500/10 border border-rose-500/30 p-6 rounded-2xl flex items-center justify-between gap-4 text-rose-700 dark:text-rose-300"
@@ -180,9 +199,7 @@ export function SuggestionsView({
             <AlertCircle size={24} />
             <div>
               <h3 className="font-bold text-sm">Analysis Unavailable</h3>
-              <p className="text-xs opacity-80">
-                Could not generate coaching insights right now.
-              </p>
+              <p className="text-xs opacity-80">{errorMessage}</p>
             </div>
           </div>
           <button

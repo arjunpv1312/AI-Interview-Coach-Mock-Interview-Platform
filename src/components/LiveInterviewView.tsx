@@ -672,12 +672,15 @@ export function LiveInterviewView({
             });
             if (res.status === 429 || parsed?.quotaExceeded) {
               markQuotaCooldown();
-              return parsed;
+              return { ...parsed, error: true, quotaExceeded: true };
             }
-            if (!res.ok && !parsed?.text) {
+            if (!res.ok) {
               return {
+                ...parsed,
                 error: true,
-                text: 'Unable to reach the AI interviewer right now. Please retry.',
+                text:
+                  parsed?.text ||
+                  'Unable to reach the AI interviewer right now. Please retry.',
               };
             }
             return parsed;

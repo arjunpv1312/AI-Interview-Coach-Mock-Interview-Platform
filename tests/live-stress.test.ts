@@ -236,11 +236,25 @@ test('Live server security headers, session auth, payload guards, binary checks,
         body: JSON.stringify(ep.payload),
       });
       assert.ok(
-        res.status === 200 || res.status === 400 || res.status === 429,
+        res.status === 200 ||
+          res.status === 400 ||
+          res.status === 429 ||
+          res.status === 502 ||
+          res.status === 503,
         `Unexpected status ${res.status} on ${ep.path}`
       );
       const text = await res.text();
       assert.ok(!text.includes('TypeError:'), `Leaked TypeError on ${ep.path}: ${text}`);
+      if (ep.path === '/api/evaluate') {
+        const parsed = JSON.parse(text) as Record<string, any>;
+        if (res.status === 200) {
+          assert.equal(typeof parsed.overallScore, 'number');
+          assert.ok(!parsed.error);
+        } else if (res.status >= 500 || res.status === 429) {
+          assert.equal(parsed.error, true);
+          assert.equal(parsed.overallScore, undefined);
+        }
+      }
     }
   });
 
