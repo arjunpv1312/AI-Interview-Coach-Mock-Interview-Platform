@@ -47,57 +47,43 @@ html {
   }
 
   /* Theme Variant 1: Obsidian Violet (Default) */
-  [data-theme='obsidian-violet'],
-  [data-theme='amoled'],
-  [data-theme='default'] {
+  [data-theme='obsidian-violet'] {
     --accent-primary: #6d28d9;
     --accent-secondary: #7c3aed;
     --accent-glow: rgba(139, 92, 246, 0.34);
   }
-  :root:not(.dark)[data-theme='obsidian-violet'],
-  :root:not(.dark)[data-theme='amoled'],
-  :root:not(.dark)[data-theme='default'] {
+  :root:not(.dark)[data-theme='obsidian-violet'] {
     --accent-primary: #5b21b6;
     --accent-secondary: #6d28d9;
     --accent-glow: rgba(109, 40, 217, 0.22);
   }
 
   /* Theme Variant 2: Deep Amethyst */
-  [data-theme='amethyst'],
-  [data-theme='cobalt'],
-  [data-theme='midnight'] {
+  [data-theme='amethyst'] {
     --accent-primary: #6b21a8;
     --accent-secondary: #7e22ce;
     --accent-glow: rgba(168, 85, 247, 0.36);
   }
-  :root:not(.dark)[data-theme='amethyst'],
-  :root:not(.dark)[data-theme='cobalt'],
-  :root:not(.dark)[data-theme='midnight'] {
+  :root:not(.dark)[data-theme='amethyst'] {
     --accent-primary: #581c87;
     --accent-secondary: #7e22ce;
     --accent-glow: rgba(126, 34, 206, 0.24);
   }
 
   /* Theme Variant 3: Velvet Orchid */
-  [data-theme='orchid'],
-  [data-theme='cyan'],
-  [data-theme='forest'] {
+  [data-theme='orchid'] {
     --accent-primary: #86198f;
     --accent-secondary: #a21caf;
     --accent-glow: rgba(192, 38, 211, 0.32);
   }
-  :root:not(.dark)[data-theme='orchid'],
-  :root:not(.dark)[data-theme='cyan'],
-  :root:not(.dark)[data-theme='forest'] {
+  :root:not(.dark)[data-theme='orchid'] {
     --accent-primary: #701a75;
     --accent-secondary: #86198f;
     --accent-glow: rgba(134, 25, 143, 0.22);
   }
 
   /* Theme Variant 4: Carbon Plum */
-  [data-theme='carbon-plum'],
-  [data-theme='obsidian'],
-  [data-theme='sunset'] {
+  [data-theme='carbon-plum'] {
     --accent-primary: #5b21b6;
     --accent-secondary: #6d28d9;
     --accent-glow: rgba(109, 40, 217, 0.34);

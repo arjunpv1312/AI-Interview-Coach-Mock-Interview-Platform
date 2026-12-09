@@ -266,13 +266,3 @@ export function clearPrewarmedOpeningTurn(config: InterviewConfig): void {
     prewarmCache.delete(signature);
   }
 }
-
-export function consumePrewarmedOpeningTurn(
-  config: InterviewConfig
-): Promise<PrewarmedTurnResult | null> | null {
-  if (isQuotaCooldownActive()) {
-    return null;
-  }
-  const signature = getConfigPrewarmSignature(config);
-  return prewarmCache.get(signature)?.promise || null;
-}

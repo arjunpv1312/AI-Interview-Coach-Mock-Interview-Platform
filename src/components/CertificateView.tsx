@@ -133,7 +133,7 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
 
   const linkedInHref = selectedCert
     ? `https://www.linkedin.com/feed/?shareActive=true&text=${encodeURIComponent(
-        `I just unlocked the "${selectedCert.title}" certificate on Interview Copilot! ${getPublicCertUrl(selectedCert)}`
+        `I just unlocked the "${selectedCert.title}" certificate on InterviewCoach! ${getPublicCertUrl(selectedCert)}`
       )}`
     : '#';
 
@@ -373,7 +373,7 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
                       Issued By
                     </p>
                     <div className="text-lg text-violet-700 dark:text-violet-300 font-bold border-b border-[#e4ddf5] dark:border-[#26193f] pb-1">
-                      Interview Copilot Pro
+                      InterviewCoach
                     </div>
                   </div>
                 </div>

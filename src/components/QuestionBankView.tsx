@@ -11,6 +11,8 @@ import {
   ChevronDown,
   ChevronUp,
   Lightbulb,
+  Shuffle,
+  RotateCcw,
 } from 'lucide-react';
 
 interface QuestionBankViewProps {
@@ -29,10 +31,12 @@ export function QuestionBankView({
   const [searchTerm, setSearchTerm] = useState('');
   const [filterCompany, setFilterCompany] = useState('');
   const [filterRole, setFilterRole] = useState('');
+  const [filterCategory, setFilterCategory] = useState('');
   const [filterDiff, setFilterDiff] = useState('');
   const [filterLevel, setFilterLevel] = useState<'' | ExperienceTier>('');
   const [activeTab, setActiveTab] = useState<'all' | 'saved'>('all');
   const [expandedTipsId, setExpandedTipsId] = useState<string | null>(null);
+  const [outlineNotes, setOutlineNotes] = useState<Record<string, string>>({});
 
   const bookmarkedIds = user?.bookmarkedQuestionIds || [];
 
@@ -64,20 +68,66 @@ export function QuestionBankView({
 
   const filtered = mockQuestions.filter((q) => {
     if (activeTab === 'saved' && !bookmarkedIds.includes(q.id)) return false;
-    if (
-      searchTerm &&
-      !q.text.toLowerCase().includes(searchTerm.toLowerCase()) &&
-      !q.company.toLowerCase().includes(searchTerm.toLowerCase()) &&
-      !q.role.toLowerCase().includes(searchTerm.toLowerCase())
-    ) {
-      return false;
+    if (searchTerm.trim()) {
+      const needle = searchTerm.trim().toLowerCase();
+      const inText = q.text.toLowerCase().includes(needle);
+      const inCompany = q.company.toLowerCase().includes(needle);
+      const inRole = q.role.toLowerCase().includes(needle);
+      const inCulture = (q.cultureFocus || '').toLowerCase().includes(needle);
+      const inTips = (q.tips || []).some((t) => t.toLowerCase().includes(needle));
+      if (!inText && !inCompany && !inRole && !inCulture && !inTips) {
+        return false;
+      }
     }
     if (filterCompany && q.company !== filterCompany) return false;
     if (filterRole && q.role !== filterRole) return false;
+    if (filterCategory && q.category !== filterCategory) return false;
     if (filterDiff && q.difficulty !== filterDiff) return false;
     if (filterLevel && q.level !== filterLevel) return false;
     return true;
   });
+
+  const hasActiveFilters = Boolean(
+    searchTerm ||
+      filterCompany ||
+      filterRole ||
+      filterCategory ||
+      filterDiff ||
+      filterLevel
+  );
+
+  const clearFilters = () => {
+    setSearchTerm('');
+    setFilterCompany('');
+    setFilterRole('');
+    setFilterCategory('');
+    setFilterDiff('');
+    setFilterLevel('');
+  };
+
+  const launchQuestion = (q: (typeof mockQuestions)[number]) => {
+    const draft = (outlineNotes[q.id] || '').trim();
+    if (onPracticeQuestion) {
+      onPracticeQuestion({
+        company: q.company,
+        role: q.role,
+        type: q.category,
+        difficulty: q.difficulty,
+        experience: levelToExperience(q.level),
+        focusTopics: draft ? `${q.text} — Outline: ${draft}` : q.text,
+      });
+    } else {
+      onNavigate('setup');
+    }
+  };
+
+  const handleRandomDrill = () => {
+    const pool = filtered.length > 0 ? filtered : mockQuestions;
+    const chosen = pool[Math.floor(Math.random() * pool.length)];
+    if (chosen) {
+      launchQuestion(chosen);
+    }
+  };
 
   const selectedPlaybook = filterCompany
     ? getCompanyPlaybook(filterCompany)
@@ -107,6 +157,14 @@ export function QuestionBankView({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={handleRandomDrill}
+            className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#140f1f] dark:text-violet-200 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Shuffle size={14} />
+            <span>Random Drill</span>
+          </button>
           <button
             type="button"
             onClick={() => onNavigate('simulation')}
@@ -154,8 +212,20 @@ export function QuestionBankView({
               Saved Bookmarks ({bookmarkedIds.length})
             </button>
           </div>
-          <div className="text-xs text-[#5a5170] dark:text-[#a69cbe] font-mono tabular-nums">
-            Showing {filtered.length} of {mockQuestions.length} scenarios
+          <div className="flex items-center gap-3">
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="text-xs font-semibold text-violet-700 dark:text-violet-300 hover:underline flex items-center gap-1 cursor-pointer"
+              >
+                <RotateCcw size={12} />
+                <span>Clear filters</span>
+              </button>
+            )}
+            <div className="text-xs text-[#5a5170] dark:text-[#a69cbe] font-mono tabular-nums">
+              Showing {filtered.length} of {mockQuestions.length} scenarios
+            </div>
           </div>
         </div>
 
@@ -166,15 +236,26 @@ export function QuestionBankView({
           />
           <input
             type="text"
-            aria-label="Search questions by topic, company, or role"
-            placeholder="Search by topic, company, or role (e.g. 'Rate limiter', 'React', 'Google')..."
+            aria-label="Search questions by topic, company, role, or hint"
+            placeholder="Search by topic, company, role, or hint (e.g. 'Rate limiter', 'KV cache', 'Google')..."
             className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl py-3 pl-11 pr-4 text-sm text-[#140f1f] dark:text-white placeholder:text-[#5a5170] dark:placeholder:text-[#a69cbe] focus:ring-2 focus:ring-violet-500 outline-none"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
           />
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <select
+            aria-label="Filter by category"
+            className="bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-violet-100 text-xs rounded-xl p-3 outline-none focus:border-violet-500 cursor-pointer"
+            value={filterCategory}
+            onChange={(e) => setFilterCategory(e.target.value)}
+          >
+            <option value="">All Categories</option>
+            <option value="Technical">Technical</option>
+            <option value="System Design">System Design</option>
+            <option value="Behavioural">Behavioural</option>
+          </select>
           <select
             aria-label="Filter by company"
             className="bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-violet-100 text-xs rounded-xl p-3 outline-none focus:border-violet-500 cursor-pointer"
@@ -291,17 +372,42 @@ export function QuestionBankView({
                   {q.text}
                 </h3>
 
-                {isExpanded && q.tips && q.tips.length > 0 && (
-                  <div className="p-3.5 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] space-y-1.5">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-violet-700 dark:text-purple-400">
-                      <Lightbulb size={13} />
-                      <span>Interviewer Hints</span>
+                {isExpanded && (
+                  <div className="p-3.5 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] space-y-3">
+                    {q.tips && q.tips.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-violet-700 dark:text-purple-400">
+                          <Lightbulb size={13} />
+                          <span>Interviewer Hints &amp; Key Signals</span>
+                        </div>
+                        <ul className="space-y-1 text-xs text-[#362f47] dark:text-[#d8d0ea]">
+                          {q.tips.map((tip, idx) => (
+                            <li key={idx}>• {tip}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    <div className="space-y-1.5 pt-2 border-t border-[#e4ddf5] dark:border-[#26193f]">
+                      <label
+                        htmlFor={`outline-${q.id}`}
+                        className="block text-[11px] font-semibold text-[#5a5170] dark:text-[#a69cbe]"
+                      >
+                        Draft Your Approach Outline (carried into Practice)
+                      </label>
+                      <textarea
+                        id={`outline-${q.id}`}
+                        rows={2}
+                        value={outlineNotes[q.id] || ''}
+                        onChange={(e) =>
+                          setOutlineNotes((prev) => ({
+                            ...prev,
+                            [q.id]: e.target.value,
+                          }))
+                        }
+                        placeholder="Key invariants, complexity goal, or STAR outcome..."
+                        className="w-full rounded-lg bg-[#faf8ff] dark:bg-[#08050f] border border-[#e4ddf5] dark:border-[#26193f] px-3 py-2 text-xs text-[#140f1f] dark:text-white focus:ring-1 focus:ring-violet-500 outline-none resize-none"
+                      />
                     </div>
-                    <ul className="space-y-1 text-xs text-[#362f47] dark:text-[#d8d0ea]">
-                      {q.tips.map((tip, idx) => (
-                        <li key={idx}>• {tip}</li>
-                      ))}
-                    </ul>
                   </div>
                 )}
               </div>
@@ -311,23 +417,21 @@ export function QuestionBankView({
                   {q.timesAsked || 0} candidate runs
                 </span>
                 <div className="flex items-center gap-2">
-                  {q.tips && q.tips.length > 0 && (
-                    <button
-                      type="button"
-                      aria-expanded={isExpanded}
-                      onClick={() =>
-                        setExpandedTipsId(isExpanded ? null : q.id)
-                      }
-                      className="px-3 py-1.5 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-xs font-medium text-[#362f47] dark:text-[#d8d0ea] hover:text-[#140f1f] dark:hover:text-white flex items-center gap-1 cursor-pointer"
-                    >
-                      <span>{isExpanded ? 'Hide Hints' : 'Hints'}</span>
-                      {isExpanded ? (
-                        <ChevronUp size={13} />
-                      ) : (
-                        <ChevronDown size={13} />
-                      )}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    aria-expanded={isExpanded}
+                    onClick={() =>
+                      setExpandedTipsId(isExpanded ? null : q.id)
+                    }
+                    className="px-3 py-1.5 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-xs font-medium text-[#362f47] dark:text-[#d8d0ea] hover:text-[#140f1f] dark:hover:text-white flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>{isExpanded ? 'Close Prep' : 'Prep & Outline'}</span>
+                    {isExpanded ? (
+                      <ChevronUp size={13} />
+                    ) : (
+                      <ChevronDown size={13} />
+                    )}
+                  </button>
                   <button
                     type="button"
                     aria-pressed={isSaved}
@@ -348,20 +452,7 @@ export function QuestionBankView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      if (onPracticeQuestion) {
-                        onPracticeQuestion({
-                          company: q.company,
-                          role: q.role,
-                          type: q.category,
-                          difficulty: q.difficulty,
-                          experience: levelToExperience(q.level),
-                          focusTopics: q.text,
-                        });
-                      } else {
-                        onNavigate('setup');
-                      }
-                    }}
+                    onClick={() => launchQuestion(q)}
                     className="px-3 py-1.5 rounded-lg amoled-btn-primary text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
                   >
                     <PlayCircle size={14} />
@@ -380,15 +471,26 @@ export function QuestionBankView({
                 ? 'No bookmarked questions yet.'
                 : 'No questions match your current filters.'}
             </p>
-            {activeTab === 'saved' && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('all')}
-                className="px-4 py-2 rounded-xl bg-white dark:bg-black border border-violet-500/40 text-xs font-semibold text-violet-700 dark:text-violet-300 cursor-pointer"
-              >
-                Browse All Questions
-              </button>
-            )}
+            <div className="flex items-center justify-center gap-2">
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  className="px-4 py-2 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#140f1f] dark:text-white cursor-pointer"
+                >
+                  Reset Filters
+                </button>
+              )}
+              {activeTab === 'saved' && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('all')}
+                  className="px-4 py-2 rounded-xl bg-white dark:bg-black border border-violet-500/40 text-xs font-semibold text-violet-700 dark:text-violet-300 cursor-pointer"
+                >
+                  Browse All Questions
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>

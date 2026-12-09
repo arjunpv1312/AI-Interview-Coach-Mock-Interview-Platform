@@ -1,11 +1,11 @@
-export type RateLimitStrategy =
+type RateLimitStrategy =
   | 'fixed-window'
   | 'sliding-window'
   | 'token-bucket'
   | 'leaky-bucket'
   | 'ip-based';
 
-export interface RateLimitDecision {
+interface RateLimitDecision {
   allowed: boolean;
   strategy: RateLimitStrategy;
   limit: number;

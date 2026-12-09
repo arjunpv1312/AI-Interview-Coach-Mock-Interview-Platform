@@ -1,10 +1,10 @@
-export interface ResumeProject {
+interface ResumeProject {
   name: string;
   techStack: string[];
   highlights: string;
 }
 
-export interface ResumeExperience {
+interface ResumeExperience {
   role: string;
   company: string;
   duration: string;
@@ -70,15 +70,7 @@ export type ThemeVariant =
   | 'orchid'
   | 'carbon-plum'
   | 'horizon-photonic'
-  | 'horizon-chronos'
-  | 'amoled'
-  | 'cobalt'
-  | 'cyan'
-  | 'obsidian'
-  | 'default'
-  | 'midnight'
-  | 'forest'
-  | 'sunset';
+  | 'horizon-chronos';
 
 export type ColorMode = 'dark' | 'light';
 
@@ -119,7 +111,6 @@ export interface Question {
   category: 'Technical' | 'Behavioural' | 'System Design';
   level?: ExperienceTier;
   cultureFocus?: string;
-  sampleAnswer?: string;
   tips?: string[];
   timesAsked?: number;
 }

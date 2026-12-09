@@ -1390,7 +1390,7 @@ export function LiveInterviewView({
           }
         : {
             label: 'Waiting for connection',
-            icon: <Wifi size={13} className="animate-pulse" />,
+            icon: <Wifi size={13} />,
             toneClass:
               'text-amber-700 dark:text-amber-300 bg-amber-500/10 border-amber-500/35',
           };
@@ -1671,7 +1671,7 @@ export function LiveInterviewView({
                         : 'Waiting for connection... Attaching to interviewer session.'}
                     </span>
                   </div>
-                  <div className="space-y-2 animate-pulse">
+                  <div className="space-y-2">
                     <div className="h-4 bg-[#efeafd] dark:bg-[#170f28] rounded w-3/4" />
                     <div className="h-4 bg-[#efeafd] dark:bg-[#170f28] rounded w-1/2" />
                   </div>

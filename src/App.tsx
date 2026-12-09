@@ -24,6 +24,7 @@ import {
   updateVaultUser,
 } from './lib/CryptoVault';
 import { prewarmOpeningTurn } from './lib/interviewPrewarm';
+import { normalizeThemeVariant } from './lib/prepAnalytics';
 import { useGlobalShortcuts, useKeyPress } from './hooks/useKeyPress';
 import { DashboardView } from './components/DashboardView';
 import { SetupView } from './components/SetupView';
@@ -57,14 +58,14 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 
-export const pageTransition = {
+const pageTransition = {
   duration: 0.3,
   ease: [0.16, 1, 0.3, 1] as const,
 };
 
 const COLOR_MODE_STORAGE_KEY = 'ic_color_mode';
 
-function applyHtmlTheme(mode: ColorMode, variant?: ThemeVariant) {
+function applyHtmlTheme(mode: ColorMode, variant?: ThemeVariant | string) {
   const root = document.documentElement;
   if (mode === 'dark') {
     root.classList.add('dark');
@@ -73,11 +74,7 @@ function applyHtmlTheme(mode: ColorMode, variant?: ThemeVariant) {
     root.classList.remove('dark');
     root.classList.add('light');
   }
-  if (variant) {
-    root.dataset.theme = variant;
-  } else if (!root.dataset.theme) {
-    root.dataset.theme = 'obsidian-violet';
-  }
+  root.dataset.theme = normalizeThemeVariant(variant);
 }
 
 export default function App() {
@@ -1016,7 +1013,11 @@ export default function App() {
               exit={{ opacity: 0, y: -10 }}
               transition={pageTransition}
             >
-              <HistoryView user={user} onNavigate={setView} />
+              <HistoryView
+                user={user}
+                onNavigate={setView}
+                onPracticeSession={launchSetupWithPrefill}
+              />
             </motion.div>
           )}
           {view === 'simulation' && user && (

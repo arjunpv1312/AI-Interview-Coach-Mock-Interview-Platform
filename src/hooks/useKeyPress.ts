@@ -1,13 +1,13 @@
 import { useEffect, useRef } from 'react';
 
-export interface UseKeyPressOptions {
+interface UseKeyPressOptions {
   enabled?: boolean;
   ignoreInputs?: boolean;
   ignoreModifiers?: boolean;
   preventDefault?: boolean;
 }
 
-export interface ShortcutBinding {
+interface ShortcutBinding {
   key: string;
   label: string;
   description: string;

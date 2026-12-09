@@ -859,3 +859,85 @@ export const ROLES = [
   'Scrum Master',
   'IT Support/Helpdesk',
 ];
+
+export interface QuickPracticePreset {
+  id: string;
+  label: string;
+  detail: string;
+  company: string;
+  role: string;
+  type: 'Technical' | 'Behavioural' | 'System Design';
+  experience: number;
+  difficulty: 'Easy' | 'Medium' | 'Hard';
+  focusTopics: string;
+}
+
+export const QUICK_PRACTICE_PRESETS: QuickPracticePreset[] = [
+  {
+    id: 'faang-swe',
+    label: 'Big Tech SWE · Mid',
+    detail: 'DSA, edge cases & complexity',
+    company: 'Google',
+    role: 'Software Engineer',
+    type: 'Technical',
+    experience: 3,
+    difficulty: 'Medium',
+    focusTopics: 'Hash maps, intervals, clean Big-O proofs, and bug-free edge cases',
+  },
+  {
+    id: 'sys-design-senior',
+    label: 'System Design · Senior',
+    detail: 'Sharding, p99 latency & failover',
+    company: 'Stripe',
+    role: 'FinTech Backend Engineer',
+    type: 'System Design',
+    experience: 7,
+    difficulty: 'Hard',
+    focusTopics: 'Rate limiting, idempotency keys, multi-region failover, and ledger accuracy',
+  },
+  {
+    id: 'frontend-craft',
+    label: 'Frontend Craft',
+    detail: 'React state, DOM perf & security',
+    company: 'Meta',
+    role: 'Frontend Developer',
+    type: 'Technical',
+    experience: 4,
+    difficulty: 'Medium',
+    focusTopics: 'React reconciliation, state isolation, async UI race conditions, and web security',
+  },
+  {
+    id: 'ai-infra',
+    label: 'AI / LLM Infra · Staff',
+    detail: 'Inference batching & evals',
+    company: 'OpenAI',
+    role: 'GenAI / LLM Engineer',
+    type: 'System Design',
+    experience: 10,
+    difficulty: 'Hard',
+    focusTopics: 'KV-cache routing, streaming token backpressure, GPU autoscaling, and eval harnesses',
+  },
+  {
+    id: 'lp-leadership',
+    label: 'Leadership STAR Loop',
+    detail: 'Ownership & trade-off stories',
+    company: 'Amazon',
+    role: 'Engineering Manager',
+    type: 'Behavioural',
+    experience: 8,
+    difficulty: 'Medium',
+    focusTopics: 'Disagree and Commit, singular "I" ownership, and measurable customer impact',
+  },
+  {
+    id: 'new-grad-core',
+    label: 'New Grad CS Core',
+    detail: 'Foundational logic & OOP',
+    company: 'Zoho',
+    role: 'Software Engineer',
+    type: 'Technical',
+    experience: 0,
+    difficulty: 'Easy',
+    focusTopics: 'Strings, arrays, clean OOP modeling, and SQL fundamentals',
+  },
+];
+

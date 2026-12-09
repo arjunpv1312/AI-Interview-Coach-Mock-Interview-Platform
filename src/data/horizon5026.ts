@@ -1,4 +1,4 @@
-export interface HorizonPillar {
+interface HorizonPillar {
   id: string;
   eraCode: string;
   title: string;
@@ -8,7 +8,7 @@ export interface HorizonPillar {
   applicationImpact: string;
 }
 
-export interface AlgorithmEvolutionCase {
+interface AlgorithmEvolutionCase {
   id: string;
   domain: string;
   problem: string;
@@ -29,7 +29,7 @@ export interface AlgorithmEvolutionCase {
   };
 }
 
-export interface FrontierTrack {
+interface FrontierTrack {
   id: string;
   title: string;
   company: string;

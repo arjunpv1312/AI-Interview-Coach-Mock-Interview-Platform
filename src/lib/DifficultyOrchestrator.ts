@@ -6,18 +6,18 @@ import {
 } from './interviewPlaybooks';
 import { InterviewPhase } from '../types';
 
-export type DifficultyTierNumber = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
+type DifficultyTierNumber = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
 
 export type TierShiftDirection = 'up' | 'down' | 'steady';
 
-export interface OrchestratorHistoryMessage {
+interface OrchestratorHistoryMessage {
   role: string;
   text: string;
   scratchpad?: string;
   scratchpadMode?: 'code' | 'notes';
 }
 
-export interface OrchestratorInput {
+interface OrchestratorInput {
   company: string;
   role: string;
   experienceYears: number;
@@ -33,7 +33,7 @@ export interface OrchestratorInput {
   overrideTier?: number;
 }
 
-export interface TierDescriptor {
+interface TierDescriptor {
   tier: DifficultyTierNumber;
   label: string;
   architecturalDepth: string;
@@ -43,7 +43,7 @@ export interface TierDescriptor {
   gradingExpectation: string;
 }
 
-export interface OrchestratedDifficultyPlan {
+interface OrchestratedDifficultyPlan {
   tier: DifficultyTierNumber;
   baseTier: DifficultyTierNumber;
   adaptiveDelta: number;

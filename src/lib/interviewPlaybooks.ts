@@ -722,7 +722,7 @@ export function getCompanyPlaybook(company: string): CompanyPlaybook {
   };
 }
 
-export function getExperienceTier(experienceYears: number): {
+function getExperienceTier(experienceYears: number): {
   tier: ExperienceTier;
   titleLabel: string;
   yearsDisplay: string;

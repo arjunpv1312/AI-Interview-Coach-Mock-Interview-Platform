@@ -10,9 +10,9 @@ import {
   Sparkles,
 } from 'lucide-react';
 
-export type QualitySeverity = 'warning' | 'advisory' | 'passed';
+type QualitySeverity = 'warning' | 'advisory' | 'passed';
 
-export interface ResumeQualityAlert {
+interface ResumeQualityAlert {
   id: string;
   title: string;
   severity: QualitySeverity;

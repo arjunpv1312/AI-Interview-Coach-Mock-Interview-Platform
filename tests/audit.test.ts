@@ -21,7 +21,14 @@ import {
   markQuotaCooldown,
   prewarmOpeningTurn,
 } from '../src/lib/interviewPrewarm';
-import { InterviewConfig } from '../src/types';
+import {
+  buildMarkdownSessionReport,
+  buildRecommendedDrill,
+  computeCompetencyAverages,
+  normalizeThemeVariant,
+} from '../src/lib/prepAnalytics';
+import { QUICK_PRACTICE_PRESETS, mockQuestions } from '../src/data';
+import { InterviewConfig, PastSession, User } from '../src/types';
 
 test('DifficultyOrchestrator handles extreme, invalid, and adversarial inputs safely', () => {
   const fuzzInputs: any[] = [
@@ -256,4 +263,106 @@ test('interviewPrewarm tracks config signatures, incomplete configs, and quota c
   assert.equal(duringCooldown, null);
   await new Promise((r) => setTimeout(r, 70));
   assert.equal(isQuotaCooldownActive(), false);
+});
+
+test('prepAnalytics aggregates competencies cleanly, normalizes legacy themes, and exports safe Markdown', () => {
+  assert.equal(normalizeThemeVariant('amethyst'), 'amethyst');
+  assert.equal(normalizeThemeVariant('amoled'), 'obsidian-violet');
+  assert.equal(normalizeThemeVariant(undefined), 'obsidian-violet');
+
+  const emptyBreakdown = computeCompetencyAverages([]);
+  assert.equal(emptyBreakdown.sampleCount, 0);
+  assert.equal(emptyBreakdown.averages, null);
+
+  const sessions: PastSession[] = [
+    {
+      id: 's1',
+      date: '2026-12-01T10:00:00.000Z',
+      company: 'Stripe',
+      role: 'Backend Developer',
+      score: 74,
+      crackProbability: 'Possible',
+      overallSummary: 'Solid idempotency logic.\u0007',
+      improvements: ['Quantify tail latency'],
+      studyTopics: ['Redis sharding', 'Idempotency'],
+      skillScores: {
+        technicalDepth: 80,
+        resumeAlignment: 85,
+        systemArchitecture: 52,
+        communication: 78,
+        problemSolving: 75,
+      },
+    },
+    {
+      id: 's2',
+      date: '2026-12-02T10:00:00.000Z',
+      company: 'Google',
+      role: 'Software Engineer',
+      score: 82,
+      crackProbability: 'Highly Likely',
+      studyTopics: ['Redis sharding', 'Bloom filters'],
+      skillScores: {
+        technicalDepth: 84,
+        resumeAlignment: 81,
+        systemArchitecture: 60,
+        communication: 82,
+        problemSolving: 85,
+      },
+    },
+  ];
+
+  const breakdown = computeCompetencyAverages(sessions);
+  assert.equal(breakdown.sampleCount, 2);
+  assert.equal(breakdown.averages?.systemArchitecture, 56);
+  assert.equal(breakdown.weakest?.key, 'systemArchitecture');
+  assert.equal(breakdown.recurringTopics[0], 'Redis sharding');
+
+  const userWithHistory: User = {
+    id: 'u1',
+    email: 'dev@example.com',
+    fullName: 'Alex Dev',
+    joinDate: '2026-01-01',
+    totalInterviews: 2,
+    averageScore: 78,
+    pastSessions: sessions,
+  };
+  const drill = buildRecommendedDrill(userWithHistory);
+  assert.equal(drill.prefill.type, 'System Design');
+  assert.equal(drill.prefill.company, 'Stripe');
+
+  const starterUser: User = {
+    id: 'u2',
+    email: 'new@example.com',
+    fullName: 'New Dev',
+    joinDate: '2026-01-01',
+    totalInterviews: 0,
+    averageScore: 0,
+  };
+  const starterDrill = buildRecommendedDrill(starterUser);
+  assert.equal(starterDrill.prefill.company, 'Google');
+
+  const md = buildMarkdownSessionReport(sessions[0]);
+  assert.ok(md.includes('# InterviewCoach Session Brief — Stripe'));
+  assert.ok(md.includes('**System Architecture**: 52%'));
+  assert.ok(!md.includes('\u0007'));
+});
+
+test('mockQuestions and QUICK_PRACTICE_PRESETS maintain clean structural integrity', () => {
+  assert.ok(mockQuestions.length >= 40);
+  const ids = new Set<string>();
+  for (const q of mockQuestions) {
+    assert.ok(q.id && !ids.has(q.id), `Duplicate or empty id: ${q.id}`);
+    ids.add(q.id);
+    assert.ok(q.text.trim().length > 10);
+    assert.ok(['Easy', 'Medium', 'Hard'].includes(q.difficulty));
+    assert.ok(['Technical', 'Behavioural', 'System Design'].includes(q.category));
+  }
+
+  assert.ok(QUICK_PRACTICE_PRESETS.length >= 4);
+  const presetIds = new Set<string>();
+  for (const p of QUICK_PRACTICE_PRESETS) {
+    assert.ok(p.id && !presetIds.has(p.id));
+    presetIds.add(p.id);
+    assert.ok(p.company && p.role && p.focusTopics);
+  }
 });

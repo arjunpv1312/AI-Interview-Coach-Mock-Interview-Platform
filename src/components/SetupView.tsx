@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import { COMPANIES, ROLES } from '../data';
+import { COMPANIES, QUICK_PRACTICE_PRESETS, ROLES } from '../data';
 import { InterviewConfig, ResumeProfile } from '../types';
 import {
   getCompanyPlaybook,
@@ -619,6 +619,55 @@ export function SetupView({
 
         {/* Right Column: Role, Company, Difficulty & Pro Toggles (7 cols) */}
         <div className="lg:col-span-7 amoled-surface rounded-2xl p-6 md:p-8 space-y-7">
+          {/* 1-Click Track Presets */}
+          <div className="space-y-2.5 pb-4 border-b border-[#e4ddf5] dark:border-[#26193f]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#362f47] dark:text-[#d8d0ea]">
+                1-Click Interview Presets
+              </span>
+              <span className="text-[11px] text-[#5a5170] dark:text-[#a69cbe]">
+                Apply a ready track, or customize freely below
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {QUICK_PRACTICE_PRESETS.map((preset) => {
+                const isSelected =
+                  config.company === preset.company &&
+                  config.role === preset.role &&
+                  config.type === preset.type &&
+                  config.difficulty === preset.difficulty;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() =>
+                      setConfig((prev) => ({
+                        ...prev,
+                        company: preset.company,
+                        role: preset.role,
+                        type: preset.type,
+                        experience: preset.experience,
+                        difficulty: preset.difficulty,
+                        focusTopics: preset.focusTopics,
+                      }))
+                    }
+                    className={`text-left px-3 py-2 rounded-xl border text-xs transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-violet-600/15 border-violet-500 text-violet-900 dark:text-violet-200'
+                        : 'bg-white dark:bg-black border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-400 text-[#140f1f] dark:text-white'
+                    }`}
+                  >
+                    <div className="font-semibold truncate">{preset.label}</div>
+                    <div className="text-[11px] text-[#5a5170] dark:text-[#a69cbe] truncate mt-0.5">
+                      {preset.detail}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Target Company & Role */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             <div className="space-y-2">
@@ -848,6 +897,23 @@ export function SetupView({
                 placeholder="e.g. Microservices, React concurrency, SQL"
                 className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl px-3.5 py-2.5 text-xs text-[#140f1f] dark:text-white focus:ring-2 focus:ring-violet-500 outline-none"
               />
+              {resume && resume.tailoredAngles && resume.tailoredAngles.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {resume.tailoredAngles.slice(0, 3).map((angle, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() =>
+                        setConfig((prev) => ({ ...prev, focusTopics: angle }))
+                      }
+                      className="text-left text-[11px] px-2.5 py-1 rounded-lg border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black hover:border-violet-500 text-violet-700 dark:text-violet-300 transition-colors cursor-pointer line-clamp-1 max-w-full"
+                      title={angle}
+                    >
+                      + {angle}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             <label className="flex items-center justify-between rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] px-4 py-3 cursor-pointer">

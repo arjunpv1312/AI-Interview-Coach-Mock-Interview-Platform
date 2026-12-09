@@ -1,5 +1,10 @@
-import React, { useState, useEffect } from 'react';
-import { User, PastSession } from '../types';
+import React, { useMemo, useState, useEffect } from 'react';
+import { InterviewConfig, PastSession, User } from '../types';
+import {
+  buildMarkdownSessionReport,
+  computeCompetencyAverages,
+} from '../lib/prepAnalytics';
+import { sanitizeDownloadFilename } from '../lib/shareCodec';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Building2,
@@ -11,15 +16,21 @@ import {
   FileText,
   Search,
   Activity,
+  PlayCircle,
 } from 'lucide-react';
 import { format, parseISO } from 'date-fns';
 
 interface HistoryViewProps {
   user: User;
   onNavigate: (v: any) => void;
+  onPracticeSession?: (prefill: Partial<InterviewConfig>) => void;
 }
 
-export function HistoryView({ user, onNavigate }: HistoryViewProps) {
+export function HistoryView({
+  user,
+  onNavigate,
+  onPracticeSession,
+}: HistoryViewProps) {
   const [selectedSession, setSelectedSession] = useState<PastSession | null>(
     null
   );
@@ -46,6 +57,16 @@ export function HistoryView({ user, onNavigate }: HistoryViewProps) {
       (s.resumeUsed && s.resumeUsed.toLowerCase().includes(q))
     );
   });
+
+  const analytics = useMemo(
+    () => computeCompetencyAverages(pastSessions),
+    [pastSessions]
+  );
+
+  const bestScore = useMemo(() => {
+    if (pastSessions.length === 0) return 0;
+    return pastSessions.reduce((max, s) => Math.max(max, s.score || 0), 0);
+  }, [pastSessions]);
 
   const getScoreColor = (score: number) => {
     if (score >= 80) return 'text-emerald-700 dark:text-emerald-400';
@@ -102,6 +123,37 @@ export function HistoryView({ user, onNavigate }: HistoryViewProps) {
     URL.revokeObjectURL(url);
   };
 
+  const handleExportMarkdown = (session: PastSession) => {
+    const markdown = buildMarkdownSessionReport(session);
+    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${sanitizeDownloadFilename(session.company, 'session')}-${sanitizeDownloadFilename(session.role, 'brief')}.md`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handlePracticeWeakestFromSession = (session: PastSession) => {
+    const focus =
+      session.studyTopics?.slice(0, 3).join(', ') ||
+      session.improvements?.slice(0, 2).join('; ') ||
+      'Deep trade-offs and edge-case verification';
+    setSelectedSession(null);
+    if (onPracticeSession) {
+      onPracticeSession({
+        company: session.company,
+        role: session.role,
+        difficulty: session.score >= 80 ? 'Hard' : 'Medium',
+        focusTopics: focus,
+      });
+    } else {
+      onNavigate('setup');
+    }
+  };
+
   return (
     <div className="max-w-6xl mx-auto space-y-6 pb-12">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#e4ddf5] dark:border-[#26193f] pb-6">
@@ -130,19 +182,50 @@ export function HistoryView({ user, onNavigate }: HistoryViewProps) {
       </div>
 
       {pastSessions.length > 0 && (
-        <div className="relative">
-          <Search
-            size={16}
-            className="absolute left-4 top-1/2 -translate-y-1/2 text-[#5a5170] dark:text-[#a69cbe]"
-          />
-          <input
-            type="text"
-            aria-label="Filter interview history"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter history by company, role, or resume filename..."
-            className="w-full bg-white dark:bg-[#08050f] border border-[#e4ddf5] dark:border-[#26193f] rounded-xl py-3 pl-11 pr-4 text-sm text-[#140f1f] dark:text-white placeholder:text-[#5a5170] dark:placeholder:text-[#a69cbe] focus:ring-2 focus:ring-violet-500 outline-none"
-          />
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="amoled-surface rounded-2xl p-4">
+              <div className="text-xs text-[#5a5170] dark:text-[#a69cbe]">
+                Archived Rounds
+              </div>
+              <div className="text-2xl font-bold font-mono tabular-nums text-[#140f1f] dark:text-white mt-0.5">
+                {pastSessions.length}
+              </div>
+            </div>
+            <div className="amoled-surface rounded-2xl p-4">
+              <div className="text-xs text-[#5a5170] dark:text-[#a69cbe]">
+                Peak Readiness Score
+              </div>
+              <div className="text-2xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 mt-0.5">
+                {bestScore}%
+              </div>
+            </div>
+            <div className="amoled-surface rounded-2xl p-4">
+              <div className="text-xs text-[#5a5170] dark:text-[#a69cbe]">
+                Top Focus Area
+              </div>
+              <div className="text-sm font-bold text-violet-700 dark:text-violet-300 mt-1 truncate">
+                {analytics.weakest
+                  ? `${analytics.weakest.label} (${analytics.weakest.score}%)`
+                  : analytics.recurringTopics[0] || 'Keep practicing to detect patterns'}
+              </div>
+            </div>
+          </div>
+
+          <div className="relative">
+            <Search
+              size={16}
+              className="absolute left-4 top-1/2 -translate-y-1/2 text-[#5a5170] dark:text-[#a69cbe]"
+            />
+            <input
+              type="text"
+              aria-label="Filter interview history"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter history by company, role, or resume filename..."
+              className="w-full bg-white dark:bg-[#08050f] border border-[#e4ddf5] dark:border-[#26193f] rounded-xl py-3 pl-11 pr-4 text-sm text-[#140f1f] dark:text-white placeholder:text-[#5a5170] dark:placeholder:text-[#a69cbe] focus:ring-2 focus:ring-violet-500 outline-none"
+            />
+          </div>
         </div>
       )}
 
@@ -442,6 +525,27 @@ export function HistoryView({ user, onNavigate }: HistoryViewProps) {
                       </ul>
                     </div>
                   )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-3 pt-6 mt-6 border-t border-[#e4ddf5] dark:border-[#26193f]">
+                <button
+                  type="button"
+                  onClick={() => handleExportMarkdown(selectedSession)}
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] text-xs font-semibold text-[#140f1f] dark:text-[#d8d0ea] cursor-pointer"
+                >
+                  <Download size={14} />
+                  <span>Export Markdown Brief</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handlePracticeWeakestFromSession(selectedSession)
+                  }
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl amoled-btn-primary text-white text-xs font-bold cursor-pointer"
+                >
+                  <PlayCircle size={14} />
+                  <span>Practice Weakest Area</span>
+                </button>
               </div>
             </motion.div>
           </motion.div>

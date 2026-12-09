@@ -1,8 +1,7 @@
-import React from 'react';
-import { ColorMode, User } from '../types';
+import React, { useMemo } from 'react';
+import { ColorMode, InterviewConfig, User } from '../types';
 import {
   PlayCircle,
-  History,
   BookOpen,
   Video,
   Target,
@@ -16,6 +15,9 @@ import {
   CheckCircle2,
   Upload,
   HelpCircle,
+  Award,
+  ArrowRight,
+  BookmarkCheck,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import {
@@ -31,6 +33,10 @@ import { Badges } from './Badges';
 import { Logo } from './Logo';
 import { CalendarWidget } from './CalendarWidget';
 import { DailyGoalTracker } from './DailyGoalTracker';
+import {
+  buildRecommendedDrill,
+  computeCompetencyAverages,
+} from '../lib/prepAnalytics';
 
 interface DashboardViewProps {
   user: User;
@@ -116,6 +122,21 @@ export function DashboardView({
 
   const rankInfo = getRankInfo(user.totalInterviews);
   const resume = user.resumeProfile;
+  const savedCount = user.bookmarkedQuestionIds?.length || 0;
+
+  const competencyBreakdown = useMemo(
+    () => computeCompetencyAverages(user.pastSessions),
+    [user.pastSessions]
+  );
+  const recommendedDrill = useMemo(() => buildRecommendedDrill(user), [user]);
+
+  const handleLaunch = (prefill: Partial<InterviewConfig>) => {
+    if (onLaunchPrefill) {
+      onLaunchPrefill(prefill);
+    } else {
+      onNavigate('setup');
+    }
+  };
 
   return (
     <div className="max-w-6xl mx-auto space-y-8 pb-8">
@@ -243,6 +264,112 @@ export function DashboardView({
           user={user}
           onUpdateGoal={(goal) => onUpdateUser?.({ dailyGoal: goal })}
         />
+      </div>
+
+      {/* Recommended Next Drill + Competency Snapshot */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-5 amoled-surface rounded-2xl p-6 flex flex-col justify-between gap-5">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-violet-700 dark:text-violet-400 flex items-center gap-1.5">
+                <Sparkles size={14} />
+                <span>Recommended Next Drill</span>
+              </span>
+              <span className="text-[11px] font-mono text-[#5a5170] dark:text-[#a69cbe] tabular-nums">
+                {recommendedDrill.prefill.difficulty || 'Medium'} ·{' '}
+                {recommendedDrill.prefill.type || 'Technical'}
+              </span>
+            </div>
+            <h2 className="text-lg font-bold text-[#140f1f] dark:text-white leading-snug">
+              {recommendedDrill.title}
+            </h2>
+            <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] leading-relaxed">
+              {recommendedDrill.reason}
+            </p>
+            <div className="text-xs text-[#362f47] dark:text-[#d8d0ea] font-medium">
+              {recommendedDrill.prefill.company} · {recommendedDrill.prefill.role}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => handleLaunch(recommendedDrill.prefill)}
+            className="w-full py-2.5 px-4 rounded-xl amoled-btn-primary text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-all"
+          >
+            <span>Configure &amp; Launch Drill</span>
+            <ArrowRight size={14} />
+          </button>
+        </div>
+
+        <div className="lg:col-span-7 amoled-surface rounded-2xl p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-[#140f1f] dark:text-white">
+                Competency Breakdown
+              </h2>
+              <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] mt-0.5 tabular-nums">
+                {competencyBreakdown.sampleCount > 0
+                  ? `Averaged across ${competencyBreakdown.sampleCount} scored session${competencyBreakdown.sampleCount === 1 ? '' : 's'}`
+                  : 'Complete a scored mock interview to populate live rubric averages'}
+              </p>
+            </div>
+            {competencyBreakdown.weakest && (
+              <span className="text-xs font-mono tabular-nums text-amber-700 dark:text-amber-300 font-semibold">
+                Focus: {competencyBreakdown.weakest.label} ({competencyBreakdown.weakest.score}%)
+              </span>
+            )}
+          </div>
+
+          {competencyBreakdown.averages ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 pt-1">
+              {[
+                {
+                  label: 'Technical Depth',
+                  val: competencyBreakdown.averages.technicalDepth,
+                },
+                {
+                  label: 'Resume Alignment',
+                  val: competencyBreakdown.averages.resumeAlignment,
+                },
+                {
+                  label: 'System Architecture',
+                  val: competencyBreakdown.averages.systemArchitecture,
+                },
+                {
+                  label: 'Communication',
+                  val: competencyBreakdown.averages.communication,
+                },
+                {
+                  label: 'Problem Solving',
+                  val: competencyBreakdown.averages.problemSolving,
+                },
+              ].map((item) => (
+                <div key={item.label} className="space-y-1">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-[#362f47] dark:text-[#d8d0ea]">
+                      {item.label}
+                    </span>
+                    <span className="font-mono tabular-nums font-semibold text-violet-700 dark:text-violet-300">
+                      {item.val}%
+                    </span>
+                  </div>
+                  <div className="h-1.5 bg-[#f3effb] dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-gradient-to-r from-violet-600 to-purple-500 rounded-full"
+                      style={{ width: `${Math.min(100, item.val)}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="rounded-xl bg-white dark:bg-black/60 border border-dashed border-[#e4ddf5] dark:border-[#26193f] p-4 text-xs text-[#5a5170] dark:text-[#a69cbe] leading-relaxed">
+              Once you finish your first interview, your scores across Technical
+              Depth, Resume Alignment, System Architecture, Communication, and
+              Problem Solving will track here automatically.
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Stats Cards */}
@@ -399,45 +526,23 @@ export function DashboardView({
           </div>
         </div>
 
-        {/* Quick Actions & Pro Tips */}
+        {/* Studio Tools & Shortcuts */}
         <div className="flex flex-col gap-6">
           <div className="amoled-surface rounded-2xl p-6 flex flex-col gap-3">
             <h2 className="text-base font-bold text-[#140f1f] dark:text-white mb-1">
-              Quick Actions
+              Focused Prep Tools
             </h2>
 
             <QuickActionBtn
-              onClick={() => onNavigate('setup')}
-              icon={
-                <PlayCircle
-                  size={18}
-                  className="text-violet-700 dark:text-violet-400"
-                />
-              }
-              title="Start Resume Interview"
-              subtitle="Upload resume & customize round"
-            />
-            <QuickActionBtn
-              onClick={() => onNavigate('suggestions')}
+              onClick={() => onNavigate('simulation')}
               icon={
                 <Sparkles
                   size={18}
                   className="text-purple-700 dark:text-purple-400"
                 />
               }
-              title="AI Career Coach"
-              subtitle="Personalized performance insights"
-            />
-            <QuickActionBtn
-              onClick={() => onNavigate('horizon')}
-              icon={
-                <Sparkles
-                  size={18}
-                  className="text-fuchsia-700 dark:text-fuchsia-400"
-                />
-              }
-              title="Year 5026 Horizon Lab"
-              subtitle="3,000-yr app research & algorithm lab"
+              title="AI Question Generator"
+              subtitle="Generate role-calibrated mock sets"
             />
             <QuickActionBtn
               onClick={() => onNavigate('learner')}
@@ -448,29 +553,40 @@ export function DashboardView({
                 />
               }
               title="Auto-Learner Hub"
-              subtitle="Generate study modules & trends"
-            />
-            <QuickActionBtn
-              onClick={() => onNavigate('history')}
-              icon={
-                <History
-                  size={18}
-                  className="text-[#362f47] dark:text-[#d8d0ea]"
-                />
-              }
-              title="Interview History"
-              subtitle="Review past sessions & scores"
+              subtitle="Build custom study guides & notes"
             />
             <QuickActionBtn
               onClick={() => onNavigate('bank')}
               icon={
-                <BookOpen
+                savedCount > 0 ? (
+                  <BookmarkCheck
+                    size={18}
+                    className="text-emerald-700 dark:text-emerald-400"
+                  />
+                ) : (
+                  <BookOpen
+                    size={18}
+                    className="text-emerald-700 dark:text-emerald-400"
+                  />
+                )
+              }
+              title={
+                savedCount > 0
+                  ? `Saved Questions (${savedCount})`
+                  : 'Study Question Bank'
+              }
+              subtitle="Practice curated scenarios & hints"
+            />
+            <QuickActionBtn
+              onClick={() => onNavigate('certificate')}
+              icon={
+                <Award
                   size={18}
-                  className="text-emerald-700 dark:text-emerald-400"
+                  className="text-violet-700 dark:text-violet-400"
                 />
               }
-              title="Study Scenarios"
-              subtitle="Browse curated technical bank"
+              title="Achievement Certificates"
+              subtitle="Verify & export milestone PNGs"
             />
           </div>
 
