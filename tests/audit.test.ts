@@ -39,6 +39,17 @@ import {
   verifySameOriginRequest,
   verifySessionToken,
 } from '../src/lib/requestSecurity';
+import {
+  extractAndValidateBase64,
+  normalizeEvaluateOutput,
+  normalizeHorizonDossierOutput,
+  normalizeInsightsOutput,
+  normalizeLearnerOutput,
+  normalizeResumeProfileOutput,
+  normalizeSimulateQuestionsOutput,
+  safeJsonParseWithSanitizer,
+  sanitizeUploadFileName,
+} from '../src/lib/aiSchemas';
 import { InterviewConfig, PastSession, User } from '../src/types';
 
 test('DifficultyOrchestrator handles extreme, invalid, and adversarial inputs safely', () => {
@@ -573,5 +584,95 @@ test('prepAnalytics prevents corrupt 0% saves, preserves exact 50% scores, and c
   assert.equal(afterDay0Second.totalInterviews, 3);
   assert.equal(afterDay0Second.loginStreak, 2);
 });
+
+test('aiSchemas enforces strict Base64 checks, safe filenames, prototype-safe parsing, and AI output bounds', () => {
+  assert.equal(extractAndValidateBase64('not-valid-base64!!!').ok, false);
+  assert.equal(extractAndValidateBase64('abc').ok, false);
+  assert.equal(extractAndValidateBase64('').ok, false);
+
+  const validB64 = Buffer.from('%PDF-1.7 sample').toString('base64');
+  const dataUriCheck = extractAndValidateBase64(
+    `data:application/pdf;base64,${validB64.slice(0, 4)}\n${validB64.slice(4)}`
+  );
+  assert.equal(dataUriCheck.ok, true);
+  if (dataUriCheck.ok) {
+    assert.equal(dataUriCheck.cleaned, validB64);
+  }
+
+  assert.equal(
+    sanitizeUploadFileName('../../etc/passwd<script>.pdf'),
+    'passwd_script_.pdf'
+  );
+  assert.equal(sanitizeUploadFileName('...'), 'resume');
+
+  const parsedUnsafe = safeJsonParseWithSanitizer<any>(
+    '```json\n{"overallScore": 82, "__proto__": {"polluted": true}}\n```',
+    null
+  );
+  assert.equal(parsedUnsafe?.overallScore, 82);
+  assert.equal(Object.prototype.hasOwnProperty.call(parsedUnsafe, '__proto__'), false);
+  assert.equal(({} as any).polluted, undefined);
+
+  assert.equal(normalizeEvaluateOutput({ overallScore: '80' }), null);
+  assert.equal(normalizeEvaluateOutput(null), null);
+
+  const evalNormalized = normalizeEvaluateOutput({
+    overallScore: 145,
+    crackProbability: 'INVALID',
+    skillScores: { technicalDepth: -10, communication: 999 },
+    questionReviews: [
+      { question: 'Explain sharding', candidateAnswer: 'Consistent hashing', rating: 120, verdict: 'BAD' },
+    ],
+    improvements: ['Item A', 'item a', 'Item B'],
+  });
+  assert.ok(evalNormalized);
+  assert.equal(evalNormalized.overallScore, 100);
+  assert.equal(evalNormalized.crackProbability, 'Highly Likely');
+  assert.equal(evalNormalized.skillScores.technicalDepth, 0);
+  assert.equal(evalNormalized.skillScores.communication, 100);
+  assert.equal(evalNormalized.questionReviews[0].verdict, 'Strong');
+  assert.deepEqual(evalNormalized.improvements, ['Item A', 'Item B']);
+
+  const resumeNormalized = normalizeResumeProfileOutput({
+    yearsExperience: 999,
+    skills: Array.from({ length: 30 }, (_, i) => `Skill-${i}`),
+    rawSummary: 'Built distributed systems.',
+  });
+  assert.ok(resumeNormalized);
+  assert.equal(resumeNormalized.yearsExperience, 50);
+  assert.equal(resumeNormalized.skills.length, 24);
+  assert.equal(normalizeResumeProfileOutput({ skills: [], rawSummary: '' }), null);
+
+  assert.equal(normalizeSimulateQuestionsOutput(['short', 'ok']), null);
+  assert.equal(
+    normalizeSimulateQuestionsOutput([
+      'Design a multi-region distributed rate limiter.',
+      'Explain MVCC snapshot isolation trade-offs.',
+    ])?.length,
+    2
+  );
+
+  assert.equal(normalizeInsightsOutput({}), null);
+  assert.ok(normalizeInsightsOutput({ strengths: ['Clear structure'], studyPlan: [{ topic: 'Caching' }] }));
+
+  const learner = normalizeLearnerOutput(
+    {
+      title: 'Distributed Caching',
+      resources: [
+        { name: 'Localhost', url: 'http://127.0.0.1/admin' },
+        { name: 'Docs', url: 'https://redis.io/docs' },
+      ],
+    },
+    'Caching',
+    (u) => (typeof u === 'string' && u.startsWith('https://') ? u : '')
+  );
+  assert.ok(learner);
+  assert.equal(learner.resources[0].url, '');
+  assert.equal(learner.resources[1].url, 'https://redis.io/docs');
+
+  assert.equal(normalizeHorizonDossierOutput({}, 'Topic'), null);
+  assert.ok(normalizeHorizonDossierOutput({ eraTitle: '5026 Lattice' }, 'Topic'));
+});
+
 
 

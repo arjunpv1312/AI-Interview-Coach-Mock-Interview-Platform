@@ -180,6 +180,17 @@ test('Live server security headers, session auth, payload guards, binary checks,
 
     const binRes = await upload('payload.exe', Buffer.from('hello'), 'application/octet-stream');
     assert.equal(binRes.status, 400);
+
+    const malformedB64Res = await fetch(`${BASE_URL}/api/parse-resume`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        fileName: 'resume.pdf',
+        mimeType: 'application/pdf',
+        base64Data: 'not-valid-base64!!!@@@',
+      }),
+    });
+    assert.equal(malformedB64Res.status, 400);
   });
 
   await t.test('Returns clean JSON 404 for unknown /api/* endpoints without stack traces', async () => {
