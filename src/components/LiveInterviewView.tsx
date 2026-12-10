@@ -56,6 +56,43 @@ type ConnectionPhase =
   | 'active'
   | 'error';
 
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  0: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionErrorEventLike {
+  error: string;
+}
+
+interface SpeechRecognitionInstance {
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onend: (() => void) | null;
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
+  start(): void;
+  stop(): void;
+  abort(): void;
+}
+
+type SpeechRecognitionConstructor = new () => SpeechRecognitionInstance;
+
+type ExtendedWindow = Window & {
+  SpeechRecognition?: SpeechRecognitionConstructor;
+  webkitSpeechRecognition?: SpeechRecognitionConstructor;
+  webkitAudioContext?: typeof AudioContext;
+};
+
 interface LiveInterviewViewProps {
   config: InterviewConfig;
   onComplete: (
@@ -186,7 +223,8 @@ export function LiveInterviewView({
   const liveTranscriptEndRef = useRef<HTMLDivElement>(null);
   const visualizerCanvasRef = useRef<HTMLCanvasElement>(null);
 
-  const recognitionRef = useRef<any>(null);
+  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const webcamStreamRef = useRef<MediaStream | null>(null);
   const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const speakingSessionRef = useRef(0);
   const openingPromiseRef = useRef<Promise<PrewarmedTurnResult | null> | null>(
@@ -243,28 +281,60 @@ export function LiveInterviewView({
     attachScratchpadRef.current = attachScratchpad;
   }, [attachScratchpad]);
 
-  useEffect(() => {
-    const getDevices = async () => {
-      try {
-        if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices)
-          return;
-        const mediaDevices = await navigator.mediaDevices.enumerateDevices();
-        const videoDevices = mediaDevices.filter(
-          (device) => device.kind === 'videoinput' && Boolean(device.deviceId)
-        );
-        setDevices(videoDevices);
-        if (videoDevices.length > 0 && videoDevices[0].deviceId) {
-          setSelectedDeviceId(videoDevices[0].deviceId);
+  const stopWebcamStream = useCallback(() => {
+    const activeStream = webcamStreamRef.current;
+    if (activeStream) {
+      activeStream.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {
+          // ignore track stop failure
         }
-      } catch (err) {
-        console.warn('[LiveInterview] Error enumerating camera devices:', err);
-      }
-    };
-    getDevices();
+      });
+      webcamStreamRef.current = null;
+    }
   }, []);
 
-  const handleWebcamError = (err: any) => {
+  const refreshVideoDevices = useCallback(async () => {
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+        return;
+      }
+      const mediaDevices = await navigator.mediaDevices.enumerateDevices();
+      if (isUnmountedRef.current) return;
+      const videoDevices = mediaDevices.filter(
+        (device) => device.kind === 'videoinput' && Boolean(device.deviceId)
+      );
+      setDevices(videoDevices);
+      if (videoDevices.length > 0) {
+        setSelectedDeviceId((prev) => {
+          if (prev && videoDevices.some((d) => d.deviceId === prev)) {
+            return prev;
+          }
+          return videoDevices[0].deviceId;
+        });
+      }
+    } catch (err) {
+      console.warn('[LiveInterview] Error enumerating camera devices:', err);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshVideoDevices();
+    return () => {
+      stopWebcamStream();
+    };
+  }, [refreshVideoDevices, stopWebcamStream]);
+
+  useEffect(() => {
+    if (!cameraEnabled) {
+      stopWebcamStream();
+    }
+  }, [cameraEnabled, stopWebcamStream]);
+
+  const handleWebcamError = (err: string | DOMException) => {
     console.warn('[LiveInterview] Webcam error:', err);
+    stopWebcamStream();
     setWebcamError(true);
     const msg =
       typeof err === 'string'
@@ -273,12 +343,18 @@ export function LiveInterviewView({
     setWebcamErrorMessage(msg);
   };
 
-  const handleWebcamSuccess = () => {
+  const handleWebcamSuccess = (stream: MediaStream) => {
+    if (webcamStreamRef.current && webcamStreamRef.current !== stream) {
+      stopWebcamStream();
+    }
+    webcamStreamRef.current = stream;
     setWebcamError(false);
     setWebcamErrorMessage('');
+    void refreshVideoDevices();
   };
 
   const retryWebcam = () => {
+    stopWebcamStream();
     setWebcamError(false);
     setWebcamErrorMessage('');
     setSelectedDeviceId('');
@@ -445,7 +521,7 @@ export function LiveInterviewView({
             speakNext();
           };
 
-          utterance.onerror = (e: any) => {
+          utterance.onerror = (e: SpeechSynthesisErrorEvent) => {
             clearTimeout(fallbackTimeout);
             clearTimeout(startWatchdog);
             if (speakingSessionRef.current !== currentSession) return;
@@ -517,27 +593,31 @@ export function LiveInterviewView({
     };
   }, []);
 
-  // Audio Visualizer (Violet stroke)
+  // Audio Visualizer (Violet stroke) — holds single mic stream while isMicOn is true
   useEffect(() => {
     let stream: MediaStream | null = null;
     let audioContext: AudioContext | null = null;
     let analyser: AnalyserNode | null = null;
     let source: MediaStreamAudioSourceNode | null = null;
-    let animationFrameId: number;
+    let animationFrameId: number | null = null;
     let isActive = true;
 
+    const clearCanvas = () => {
+      const canvas = visualizerCanvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }
+    };
+
     const initAudio = async () => {
-      if (!isMicOn || isThinking || isSpeaking) {
-        if (visualizerCanvasRef.current) {
-          const ctx = visualizerCanvasRef.current.getContext('2d');
-          if (ctx)
-            ctx.clearRect(
-              0,
-              0,
-              visualizerCanvasRef.current.width,
-              visualizerCanvasRef.current.height
-            );
-        }
+      if (!isMicOn) {
+        clearCanvas();
+        return;
+      }
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         return;
       }
 
@@ -545,11 +625,19 @@ export function LiveInterviewView({
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         if (!isActive) {
           stream.getTracks().forEach((track) => track.stop());
+          stream = null;
           return;
         }
 
-        audioContext = new (window.AudioContext ||
-          (window as any).webkitAudioContext)();
+        const AudioContextCtor =
+          window.AudioContext || (window as ExtendedWindow).webkitAudioContext;
+        if (!AudioContextCtor) {
+          stream.getTracks().forEach((track) => track.stop());
+          stream = null;
+          return;
+        }
+
+        audioContext = new AudioContextCtor();
         analyser = audioContext.createAnalyser();
         analyser.fftSize = 64;
 
@@ -562,6 +650,11 @@ export function LiveInterviewView({
         const draw = () => {
           if (!isActive) return;
           animationFrameId = requestAnimationFrame(draw);
+
+          if (isThinkingRef.current || isSpeakingRef.current) {
+            clearCanvas();
+            return;
+          }
 
           const canvas = visualizerCanvasRef.current;
           if (!canvas || !analyser) return;
@@ -606,20 +699,28 @@ export function LiveInterviewView({
 
         draw();
       } catch {
-        // mic unavailable
+        if (stream) {
+          stream.getTracks().forEach((track) => track.stop());
+          stream = null;
+        }
       }
     };
 
-    initAudio();
+    void initAudio();
 
     return () => {
       isActive = false;
-      if (animationFrameId) cancelAnimationFrame(animationFrameId);
+      if (animationFrameId !== null) cancelAnimationFrame(animationFrameId);
       if (source) source.disconnect();
-      if (audioContext && audioContext.state !== 'closed') audioContext.close();
-      if (stream) stream.getTracks().forEach((track) => track.stop());
+      if (audioContext && audioContext.state !== 'closed') {
+        void audioContext.close().catch(() => {});
+      }
+      if (stream) {
+        stream.getTracks().forEach((track) => track.stop());
+      }
+      clearCanvas();
     };
-  }, [isMicOn, isThinking, isSpeaking]);
+  }, [isMicOn]);
 
   const buildInteractPayload = useCallback(
     (currentHistory: ChatMessage[]) => ({
@@ -1198,16 +1299,16 @@ export function LiveInterviewView({
   ]);
 
   useEffect(() => {
-    const SpeechRecognition =
-      (window as any).SpeechRecognition ||
-      (window as any).webkitSpeechRecognition;
-    if (SpeechRecognition) {
-      const recognition = new SpeechRecognition();
+    const extWindow = window as ExtendedWindow;
+    const SpeechRecognitionCtor =
+      extWindow.SpeechRecognition || extWindow.webkitSpeechRecognition;
+    if (SpeechRecognitionCtor) {
+      const recognition = new SpeechRecognitionCtor();
       recognitionRef.current = recognition;
       recognition.continuous = true;
       recognition.interimResults = true;
 
-      recognition.onresult = (event: any) => {
+      recognition.onresult = (event: SpeechRecognitionEventLike) => {
         if (isSpeakingRef.current) return;
 
         let finalStr = '';
@@ -1244,7 +1345,7 @@ export function LiveInterviewView({
         }
       };
 
-      recognition.onerror = (event: any) => {
+      recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
         isRecognizingRef.current = false;
         if (
           event.error === 'not-allowed' ||
@@ -1298,6 +1399,7 @@ export function LiveInterviewView({
     if (timeLeft === 0 && !isThinking && !hasAutoCompletedRef.current) {
       hasAutoCompletedRef.current = true;
       stopSpeech();
+      stopWebcamStream();
       onComplete(history, { baseTier, finalTier: activeTier, peakTier });
     }
   }, [
@@ -1517,6 +1619,7 @@ export function LiveInterviewView({
               type="button"
               onClick={() => {
                 stopSpeech();
+                stopWebcamStream();
                 onCancel();
               }}
               className="px-3.5 py-2 rounded-xl text-xs font-semibold text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black transition-colors cursor-pointer whitespace-nowrap shrink-0"
@@ -1527,6 +1630,7 @@ export function LiveInterviewView({
               type="button"
               onClick={() => {
                 stopSpeech();
+                stopWebcamStream();
                 onComplete(history, {
                   baseTier,
                   finalTier: activeTier,
@@ -1832,10 +1936,14 @@ export function LiveInterviewView({
                 </div>
               ) : !webcamError ? (
                 <>
-                  {/* @ts-ignore */}
                   <Webcam
                     key={selectedDeviceId || facingMode}
                     audio={false}
+                    disablePictureInPicture
+                    forceScreenshotSourceSize={false}
+                    imageSmoothing
+                    screenshotFormat="image/webp"
+                    screenshotQuality={0.92}
                     videoConstraints={
                       selectedDeviceId
                         ? { deviceId: selectedDeviceId }
