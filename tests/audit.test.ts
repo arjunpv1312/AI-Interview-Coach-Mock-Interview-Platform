@@ -27,8 +27,10 @@ import {
   buildUpdatedUserAfterEvaluation,
   calculatePracticeStreak,
   computeCompetencyAverages,
+  countSessionsOnLocalDate,
   isValidEvaluationScore,
   normalizeThemeVariant,
+  toLocalDateKey,
 } from '../src/lib/prepAnalytics';
 import { QUICK_PRACTICE_PRESETS, mockQuestions } from '../src/data';
 import {
@@ -846,6 +848,27 @@ test('CryptoVault enforces per-account AES-GCM AAD isolation, zero plaintext fal
     }
   }
 });
+
+test('prepAnalytics countSessionsOnLocalDate matches local calendar dates across timestamps', () => {
+  const ref = new Date(2026, 11, 9, 23, 30, 0); // Dec 9, 2026 23:30 local
+  const earlierSameLocalDay = new Date(2026, 11, 9, 8, 15, 0).toISOString();
+  const nextLocalDay = new Date(2026, 11, 10, 8, 0, 0).toISOString();
+
+  assert.equal(toLocalDateKey(ref), '2026-12-09');
+  assert.equal(
+    countSessionsOnLocalDate(
+      [
+        { date: earlierSameLocalDay },
+        { date: ref.toISOString() },
+        { date: nextLocalDay },
+      ],
+      ref
+    ),
+    2
+  );
+  assert.equal(countSessionsOnLocalDate(undefined, ref), 0);
+});
+
 
 
 

@@ -15,6 +15,7 @@ import {
 import { User, ScheduledSession } from '../types';
 import { COMPANIES, ROLES } from '../data';
 import { generateSecureId } from '../lib/CryptoVault';
+import { toLocalDateKey } from '../lib/prepAnalytics';
 
 interface CalendarWidgetProps {
   user: User;
@@ -46,13 +47,6 @@ export function CalendarWidget({
   const firstDayOfMonth = (year: number, month: number) =>
     new Date(year, month, 1).getDay();
 
-  const toLocalDateKey = (d: Date) => {
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
-  };
-
   const prevMonth = () => {
     setCurrentDate(
       new Date(currentDate.getFullYear(), currentDate.getMonth() - 1, 1)
@@ -66,7 +60,7 @@ export function CalendarWidget({
   };
 
   const scheduledSessions = user.scheduledSessions || [];
-  const selectedDateStr = toLocalDateKey(selectedDate);
+  const selectedDateStr = toLocalDateKey(selectedDate) || '';
 
   const handleAddSchedule = (e: React.FormEvent) => {
     e.preventDefault();
@@ -103,13 +97,13 @@ export function CalendarWidget({
     const daysArray = Array.from({ length: days }, (_, i) => {
       const day = i + 1;
       const dateObj = new Date(year, month, day);
-      const dateStr = toLocalDateKey(dateObj);
+      const dateStr = toLocalDateKey(dateObj) || '';
 
-      const hasPast = user.pastSessions?.some((s) =>
-        s.date.startsWith(dateStr)
+      const hasPast = user.pastSessions?.some(
+        (s) => toLocalDateKey(s.date) === dateStr
       );
-      const hasUpcoming = scheduledSessions.some((s) =>
-        s.date.startsWith(dateStr)
+      const hasUpcoming = scheduledSessions.some(
+        (s) => toLocalDateKey(s.date) === dateStr
       );
 
       const isSelected = selectedDateStr === dateStr;
@@ -160,9 +154,10 @@ export function CalendarWidget({
   };
 
   const selectedPast =
-    user.pastSessions?.filter((s) => s.date.startsWith(selectedDateStr)) || [];
-  const selectedUpcoming = scheduledSessions.filter((s) =>
-    s.date.startsWith(selectedDateStr)
+    user.pastSessions?.filter((s) => toLocalDateKey(s.date) === selectedDateStr) ||
+    [];
+  const selectedUpcoming = scheduledSessions.filter(
+    (s) => toLocalDateKey(s.date) === selectedDateStr
   );
   const hasEvents = selectedPast.length > 0 || selectedUpcoming.length > 0;
 

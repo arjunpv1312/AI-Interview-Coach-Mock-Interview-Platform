@@ -316,6 +316,65 @@ export default function App() {
     };
   }, [themeDropdown]);
 
+  const hydrateEncryptedVault = useCallback(
+    async (isActiveCheck: () => boolean = () => true) => {
+      try {
+        await initializeVault();
+        const session = await getVaultSession();
+        if (session) {
+          const oneWeek = 7 * 24 * 60 * 60 * 1000;
+          if (Date.now() - session.timestamp < oneWeek) {
+            const dbUser = await getVaultUser(session.email);
+            if (dbUser && isActiveCheck()) {
+              setUser(dbUser);
+              lastActivityRef.current = Date.now();
+              const resolvedMode = dbUser.colorMode || colorMode;
+              setColorMode(resolvedMode);
+              applyHtmlTheme(
+                resolvedMode,
+                dbUser.themePreference || 'obsidian-violet'
+              );
+              setView('dashboard');
+              return;
+            }
+          } else {
+            clearVaultSession();
+          }
+        } else if (consumeInactivityLockFlag() && isActiveCheck()) {
+          setLockNotice(
+            'Your previous session was locked after 15 minutes of inactivity. Sign in again to unlock your encrypted vault.'
+          );
+        }
+        if (isActiveCheck()) {
+          setView('auth');
+        }
+      } catch (e) {
+        console.warn('Vault hydration error:', e);
+        clearVaultSession();
+        if (isActiveCheck()) {
+          setView('auth');
+        }
+      } finally {
+        if (isActiveCheck()) setVaultReady(true);
+      }
+    },
+    [colorMode]
+  );
+
+  const handleExitPublicCert = useCallback(() => {
+    try {
+      window.history.replaceState({}, '', window.location.pathname);
+    } catch {
+      // ignore history API failure
+    }
+    if (user) {
+      setView('dashboard');
+      return;
+    }
+    setVaultReady(false);
+    void hydrateEncryptedVault();
+  }, [hydrateEncryptedVault, user]);
+
   useEffect(() => {
     applyHtmlTheme(colorMode, 'obsidian-violet');
 
@@ -327,42 +386,7 @@ export default function App() {
     }
 
     let active = true;
-    const hydrateEncryptedVault = async () => {
-      try {
-        await initializeVault();
-        const session = await getVaultSession();
-        if (session) {
-          const oneWeek = 7 * 24 * 60 * 60 * 1000;
-          if (Date.now() - session.timestamp < oneWeek) {
-            const dbUser = await getVaultUser(session.email);
-            if (dbUser && active) {
-              setUser(dbUser);
-              lastActivityRef.current = Date.now();
-              const resolvedMode = dbUser.colorMode || colorMode;
-              setColorMode(resolvedMode);
-              applyHtmlTheme(
-                resolvedMode,
-                dbUser.themePreference || 'obsidian-violet'
-              );
-              setView('dashboard');
-            }
-          } else {
-            clearVaultSession();
-          }
-        } else if (consumeInactivityLockFlag() && active) {
-          setLockNotice(
-            'Your previous session was locked after 15 minutes of inactivity. Sign in again to unlock your encrypted vault.'
-          );
-        }
-      } catch (e) {
-        console.warn('Vault hydration error:', e);
-        clearVaultSession();
-      } finally {
-        if (active) setVaultReady(true);
-      }
-    };
-
-    hydrateEncryptedVault();
+    void hydrateEncryptedVault(() => active);
     return () => {
       active = false;
     };
@@ -836,7 +860,7 @@ export default function App() {
               transition={pageTransition}
               className="flex-1 flex flex-col"
             >
-              <PublicCertificateView />
+              <PublicCertificateView onExit={handleExitPublicCert} />
             </motion.div>
           )}
           {view === 'dashboard' && user && (
@@ -1060,7 +1084,7 @@ export default function App() {
         </AnimatePresence>
       </main>
 
-      {view !== 'live' && view !== 'auth' && (
+      {view !== 'live' && view !== 'auth' && view !== 'public-cert' && (
         <footer className="w-full mt-auto py-8 border-t border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black text-center text-[#5a5170] dark:text-[#a69cbe] relative z-10">
           <div className="flex flex-col items-center justify-center space-y-4">
             <div className="flex items-center gap-4">

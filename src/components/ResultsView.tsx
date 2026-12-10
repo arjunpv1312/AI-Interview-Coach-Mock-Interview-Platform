@@ -152,6 +152,19 @@ interface ResultsViewProps {
 
 type SummaryTab = 'scorecard' | 'qa' | 'roadmap';
 
+export function shouldIncludeInExport(node: unknown): boolean {
+  if (!node || typeof node !== 'object') return true;
+  const el = node as {
+    dataset?: Record<string, string | undefined>;
+    getAttribute?: (name: string) => string | null;
+  };
+  if (el.dataset?.exportIgnore === 'true') return false;
+  if (typeof el.getAttribute === 'function' && el.getAttribute('data-export-ignore') === 'true') {
+    return false;
+  }
+  return true;
+}
+
 export function ResultsView({
   session,
   onRetake,
@@ -177,6 +190,7 @@ export function ResultsView({
       const dataUrl = await toPng(reportRef.current, {
         pixelRatio: 2,
         backgroundColor: isDark ? '#000000' : '#ffffff',
+        filter: shouldIncludeInExport,
       });
       const pdf = new jsPDF('p', 'mm', 'a4');
       const pdfWidth = pdf.internal.pageSize.getWidth();
@@ -189,7 +203,7 @@ export function ResultsView({
       pdf.addImage(dataUrl, 'PNG', 0, position, pdfWidth, pdfHeight);
       heightLeft -= pdf.internal.pageSize.getHeight();
 
-      while (heightLeft >= 0) {
+      while (heightLeft > 0.5) {
         position = heightLeft - pdfHeight;
         pdf.addPage();
         pdf.addImage(dataUrl, 'PNG', 0, position, pdfWidth, pdfHeight);
@@ -508,7 +522,7 @@ export function ResultsView({
         {/* Action Strip */}
         <div
           className="flex flex-wrap items-center justify-between gap-3 pt-6 mt-6 border-t border-[#e4ddf5] dark:border-[#26193f]"
-          data-html2canvas-ignore="true"
+          data-export-ignore="true"
         >
           {/* Tab Switcher */}
           <div

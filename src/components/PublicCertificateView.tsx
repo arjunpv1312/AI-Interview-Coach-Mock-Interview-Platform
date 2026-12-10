@@ -8,7 +8,7 @@ import {
   sanitizeDownloadFilename,
 } from '../lib/shareCodec';
 
-export function PublicCertificateView() {
+export function PublicCertificateView({ onExit }: { onExit?: () => void }) {
   const [certData, setCertData] = useState<PublicCertPayload | null>(null);
   const [invalidLink, setInvalidLink] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -23,7 +23,20 @@ export function PublicCertificateView() {
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDark);
+    try {
+      localStorage.setItem('ic_color_mode', isDark ? 'dark' : 'light');
+    } catch {
+      // ignore storage failure
+    }
   }, [isDark]);
+
+  const handleReturnToApp = () => {
+    if (onExit) {
+      onExit();
+    } else {
+      window.location.assign('/');
+    }
+  };
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -73,7 +86,7 @@ export function PublicCertificateView() {
           </div>
           <button
             type="button"
-            onClick={() => (window.location.href = '/')}
+            onClick={handleReturnToApp}
             className="w-full py-3 rounded-xl amoled-btn-primary text-white text-xs font-bold cursor-pointer"
           >
             Go to InterviewCoach
@@ -195,7 +208,7 @@ export function PublicCertificateView() {
         <div className="flex justify-center gap-4">
           <button
             type="button"
-            onClick={() => (window.location.href = '/')}
+            onClick={handleReturnToApp}
             className="px-5 py-3 rounded-xl bg-[#faf8ff] dark:bg-[#08050f] hover:bg-[#f2ecfc] dark:hover:bg-[#120b24] text-[#140f1f] dark:text-[#d8d0ea] text-xs font-semibold transition-colors border border-[#e4ddf5] dark:border-[#26193f] cursor-pointer"
           >
             Open InterviewCoach

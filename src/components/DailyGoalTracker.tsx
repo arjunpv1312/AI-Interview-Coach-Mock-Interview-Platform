@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Target, CheckCircle2 } from 'lucide-react';
 import { User } from '../types';
+import { countSessionsOnLocalDate } from '../lib/prepAnalytics';
 
 interface DailyGoalTrackerProps {
   user: User;
@@ -22,9 +23,7 @@ export function DailyGoalTracker({
     setIsEditing(false);
   };
 
-  const todayStr = new Date().toISOString().split('T')[0];
-  const completedToday =
-    user.pastSessions?.filter((s) => s.date.startsWith(todayStr)).length || 0;
+  const completedToday = countSessionsOnLocalDate(user.pastSessions, new Date());
   const goal = user.dailyGoal || 1;
   const progress = Math.min((completedToday / goal) * 100, 100);
   const isGoalReached = completedToday >= goal;

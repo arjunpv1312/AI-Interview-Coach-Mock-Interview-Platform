@@ -286,6 +286,21 @@ export function toLocalDateKey(dateInput: Date | string | number): string | null
   return `${year}-${month}-${day}`;
 }
 
+export function countSessionsOnLocalDate(
+  sessions?: Array<{ date?: string }>,
+  referenceDate: Date | string | number = new Date()
+): number {
+  const targetKey = toLocalDateKey(referenceDate);
+  if (!targetKey || !Array.isArray(sessions)) return 0;
+  let count = 0;
+  for (const s of sessions) {
+    if (s && typeof s.date === 'string' && toLocalDateKey(s.date) === targetKey) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 export function calculatePracticeStreak(
   sessions?: Array<{ date?: string }>,
   referenceDate: Date = new Date()
