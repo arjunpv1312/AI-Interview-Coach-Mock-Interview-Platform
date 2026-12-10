@@ -24,6 +24,8 @@ interface ServerSecurityStatus {
   tlsEncrypted: boolean;
   hstsEnabled: boolean;
   cspEnabled: boolean;
+  cspMode?: string;
+  cspStrictScripts?: boolean;
   noStoreApiCache: boolean;
   zeroRetentionResumeProcessing: boolean;
   inputSanitizationActive: boolean;
@@ -174,13 +176,17 @@ export function SecurityView({
     }
   };
 
+  const transportSecureOrLocal = Boolean(
+    serverAudit &&
+      serverAudit.cspEnabled &&
+      (!serverAudit.tlsEncrypted || serverAudit.hstsEnabled)
+  );
   const allChecksHealthy =
     clientAudit &&
     clientAudit.webCryptoAvailable &&
     clientAudit.plaintextLeaksDetected === 0 &&
     serverAudit &&
-    serverAudit.cspEnabled &&
-    serverAudit.hstsEnabled &&
+    transportSecureOrLocal &&
     serverAudit.zeroRetentionResumeProcessing;
 
   return (
@@ -246,7 +252,9 @@ export function SecurityView({
               {auditing
                 ? 'Running Cryptographic & Header Inspection...'
                 : allChecksHealthy
-                  ? 'Zero-Knowledge Vault & Hardened Transport Active'
+                  ? serverAudit?.tlsEncrypted
+                    ? 'Zero-Knowledge Vault & Hardened Transport Active'
+                    : 'Zero-Knowledge Vault & CSP Active (Local HTTP)'
                   : 'Partial Protection — Review Warnings Below'}
             </div>
             <div className="text-xs text-[#5a5170] dark:text-[#a69cbe] mt-0.5 font-mono tabular-nums">
@@ -385,7 +393,7 @@ export function SecurityView({
             <StatusLabel
               ok={Boolean(serverAudit?.cspEnabled && serverAudit?.hstsEnabled)}
               okText="Enforced"
-              warnText="Pending"
+              warnText={serverAudit?.cspEnabled ? 'Local HTTP' : 'Pending'}
             />
           </div>
           <div className="space-y-2.5 text-xs">
@@ -398,10 +406,22 @@ export function SecurityView({
               }
             />
             <AuditRow
-              label="HSTS &amp; CSP Policy"
+              label="HSTS Policy"
               value={
                 serverAudit
-                  ? 'Strict-Transport-Security + CSP Active'
+                  ? serverAudit.hstsEnabled
+                    ? 'Active (max-age=31536000; includeSubDomains)'
+                    : 'Inactive on HTTP (RFC 6797 HTTPS-only)'
+                  : 'Checking...'
+              }
+            />
+            <AuditRow
+              label="CSP Script Policy"
+              value={
+                serverAudit
+                  ? serverAudit.cspStrictScripts
+                    ? "Strict ('self' · no unsafe-inline/eval)"
+                    : 'Active (Dev HMR script allowances)'
                   : 'Checking...'
               }
             />

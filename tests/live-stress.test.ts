@@ -45,15 +45,41 @@ test('Live server security headers, session auth, payload guards, binary checks,
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(res.headers.get('cache-control'), 'no-store, no-cache, must-revalidate, private');
-    assert.ok(res.headers.get('content-security-policy')?.includes("default-src 'self'"));
+    const csp = res.headers.get('content-security-policy') || '';
+    assert.ok(csp.includes("default-src 'self'"));
+    assert.ok(csp.includes('https://fonts.googleapis.com'));
+    assert.ok(!csp.includes('https:;'));
+    assert.ok(csp.includes("form-action 'self'"));
     assert.ok(res.headers.get('x-ratelimit-limit'));
 
     const body = (await res.json()) as Record<string, any>;
     assert.equal(body.cspEnabled, true);
-    assert.equal(body.hstsEnabled, true);
     assert.equal(body.inputSanitizationActive, true);
     assert.equal(body.zeroRetentionResumeProcessing, true);
     assert.equal(body.sessionAuthActive, true);
+
+    if (BASE_URL.startsWith('http://')) {
+      assert.equal(body.tlsEncrypted, false);
+      assert.equal(body.hstsEnabled, false);
+      assert.equal(res.headers.get('strict-transport-security'), null);
+      assert.ok(!body.headersActive.includes('Strict-Transport-Security'));
+    }
+
+    const httpsRes = await fetch(`${BASE_URL}/api/security-status`, {
+      headers: { 'X-Forwarded-Proto': 'https' },
+    });
+    assert.equal(httpsRes.status, 200);
+    assert.equal(
+      httpsRes.headers.get('strict-transport-security'),
+      'max-age=31536000; includeSubDomains; preload'
+    );
+    assert.ok(
+      httpsRes.headers.get('content-security-policy')?.includes('upgrade-insecure-requests')
+    );
+    const httpsBody = (await httpsRes.json()) as Record<string, any>;
+    assert.equal(httpsBody.tlsEncrypted, true);
+    assert.equal(httpsBody.hstsEnabled, true);
+    assert.ok(httpsBody.headersActive.includes('Strict-Transport-Security'));
   });
 
   await t.test('Enforces ephemeral session tokens and rejects cross-origin / mismatched requests', async () => {

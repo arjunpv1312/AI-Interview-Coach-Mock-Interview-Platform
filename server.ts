@@ -15,10 +15,13 @@ import {
 } from './src/lib/RateLimiter';
 import {
   buildSafeHttpsRedirectUrl,
+  buildSecurityHeaders,
   createSessionToken,
   getServerSessionSecret,
+  isHttpsRequest,
   parseCookies,
   resolveExpectedHost,
+  resolveForwardedProto,
   verifySameOriginRequest,
   verifySessionToken,
 } from './src/lib/requestSecurity';
@@ -474,7 +477,7 @@ async function startServer() {
   app.use((req, res, next) => {
     if (
       process.env.NODE_ENV === 'production' &&
-      req.headers['x-forwarded-proto'] === 'http'
+      resolveForwardedProto(req.headers) === 'http'
     ) {
       const targetUrl = buildSafeHttpsRedirectUrl(
         req.headers['x-forwarded-host'] || req.headers.host,
@@ -489,34 +492,14 @@ async function startServer() {
     next();
   });
 
-  // Strict HTTP & TLS Security Headers
-  app.use((_req, res, next) => {
-    res.setHeader(
-      'Strict-Transport-Security',
-      'max-age=31536000; includeSubDomains; preload'
-    );
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader(
-      'Permissions-Policy',
-      'camera=(self), microphone=(self), geolocation=(), payment=()'
-    );
-    res.setHeader('X-XSS-Protection', '0');
-    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
-    res.setHeader(
-      'Content-Security-Policy',
-      [
-        "default-src 'self'",
-        "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-        "font-src 'self' https://fonts.gstatic.com data:",
-        "img-src 'self' data: blob:",
-        "media-src 'self' blob:",
-        "connect-src 'self' ws: wss: https:",
-        "object-src 'none'",
-        "base-uri 'self'",
-      ].join('; ')
-    );
+  // Strict HTTP & TLS Security Headers (mode-aware CSP + RFC 6797 HTTPS-only HSTS)
+  app.use((req, res, next) => {
+    const isProduction = process.env.NODE_ENV === 'production';
+    const isHttps = isHttpsRequest(req.secure, req.headers);
+    const securityHeaders = buildSecurityHeaders({ isProduction, isHttps });
+    for (const [headerName, headerValue] of Object.entries(securityHeaders)) {
+      res.setHeader(headerName, headerValue);
+    }
     next();
   });
 
@@ -687,8 +670,7 @@ async function startServer() {
       expectedHost,
       getServerSessionSecret()
     );
-    const isHttps =
-      Boolean(req.secure) || req.headers['x-forwarded-proto'] === 'https';
+    const isHttps = isHttpsRequest(req.secure, req.headers);
     const cookieAttrs = [
       `ic_session_sid=${encodeURIComponent(payload.sid)}`,
       'Path=/api',
@@ -713,12 +695,15 @@ async function startServer() {
     const ai15m = aiQuarterHourLimiter.peek(ip);
     const aiTokens = aiTokenBucketLimiter.peek(ip);
     const uploadQueue = resumeLeakyLimiter.peek(ip);
+    const isProduction = process.env.NODE_ENV === 'production';
+    const isHttps = isHttpsRequest(req.secure, req.headers);
 
     res.json({
-      tlsEncrypted:
-        Boolean(req.secure) || req.headers['x-forwarded-proto'] === 'https',
-      hstsEnabled: true,
+      tlsEncrypted: isHttps,
+      hstsEnabled: isHttps,
       cspEnabled: true,
+      cspMode: isProduction ? 'strict' : 'development',
+      cspStrictScripts: isProduction,
       noStoreApiCache: true,
       zeroRetentionResumeProcessing: true,
       inputSanitizationActive: true,
@@ -750,7 +735,7 @@ async function startServer() {
         },
       },
       headersActive: [
-        'Strict-Transport-Security',
+        ...(isHttps ? ['Strict-Transport-Security'] : []),
         'Content-Security-Policy',
         'X-Content-Type-Options: nosniff',
         'Referrer-Policy: no-referrer',

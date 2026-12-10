@@ -32,10 +32,14 @@ import {
 } from '../src/lib/prepAnalytics';
 import { QUICK_PRACTICE_PRESETS, mockQuestions } from '../src/data';
 import {
+  buildContentSecurityPolicy,
   buildSafeHttpsRedirectUrl,
+  buildSecurityHeaders,
   createSessionToken,
+  isHttpsRequest,
   isValidHostHeader,
   parseCookies,
+  resolveForwardedProto,
   verifySameOriginRequest,
   verifySessionToken,
 } from '../src/lib/requestSecurity';
@@ -673,6 +677,43 @@ test('aiSchemas enforces strict Base64 checks, safe filenames, prototype-safe pa
   assert.equal(normalizeHorizonDossierOutput({}, 'Topic'), null);
   assert.ok(normalizeHorizonDossierOutput({ eraTitle: '5026 Lattice' }, 'Topic'));
 });
+
+test('requestSecurity builds strict prod CSP and RFC 6797 HTTPS-only HSTS headers', () => {
+  assert.equal(resolveForwardedProto({ 'x-forwarded-proto': 'HTTPS, http' }), 'https');
+  assert.equal(resolveForwardedProto({ 'x-forwarded-proto': 'http' }), 'http');
+  assert.equal(resolveForwardedProto({ 'x-forwarded-proto': 'ftp' }), null);
+
+  assert.equal(isHttpsRequest(false, { 'x-forwarded-proto': 'https' }), true);
+  assert.equal(isHttpsRequest(false, { 'x-forwarded-proto': 'http' }), false);
+  assert.equal(isHttpsRequest(true, {}), true);
+
+  const prodHttpsHeaders = buildSecurityHeaders({ isProduction: true, isHttps: true });
+  assert.equal(
+    prodHttpsHeaders['Strict-Transport-Security'],
+    'max-age=31536000; includeSubDomains; preload'
+  );
+  const prodHttpsCsp = prodHttpsHeaders['Content-Security-Policy'];
+  assert.ok(prodHttpsCsp.includes("script-src 'self';"));
+  assert.ok(prodHttpsCsp.includes("script-src-attr 'none'"));
+  assert.ok(!prodHttpsCsp.includes("'unsafe-eval'"));
+  assert.ok(!prodHttpsCsp.includes('script-src \'self\' \'unsafe-inline\''));
+  assert.ok(!prodHttpsCsp.includes('ws:'));
+  assert.ok(!prodHttpsCsp.includes('wss:'));
+  assert.ok(!prodHttpsCsp.includes('https:;'));
+  assert.ok(prodHttpsCsp.includes("connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com"));
+  assert.ok(prodHttpsCsp.includes("form-action 'self'"));
+  assert.ok(prodHttpsCsp.includes('upgrade-insecure-requests'));
+
+  const prodHttpHeaders = buildSecurityHeaders({ isProduction: true, isHttps: false });
+  assert.equal(prodHttpHeaders['Strict-Transport-Security'], undefined);
+  assert.ok(!prodHttpHeaders['Content-Security-Policy'].includes('upgrade-insecure-requests'));
+
+  const devHttpCsp = buildContentSecurityPolicy({ isProduction: false, isHttps: false });
+  assert.ok(devHttpCsp.includes("script-src 'self' 'unsafe-inline' 'unsafe-eval'"));
+  assert.ok(devHttpCsp.includes("connect-src 'self' ws: wss: https://fonts.googleapis.com https://fonts.gstatic.com"));
+  assert.ok(!devHttpCsp.includes('upgrade-insecure-requests'));
+});
+
 
 
 

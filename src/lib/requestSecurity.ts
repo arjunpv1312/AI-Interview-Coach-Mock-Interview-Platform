@@ -276,3 +276,75 @@ export function verifySessionToken(
 
   return { ok: true, payload };
 }
+
+export function resolveForwardedProto(
+  headers: IncomingHttpHeaders
+): 'http' | 'https' | null {
+  const raw = headers['x-forwarded-proto'];
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof first !== 'string') return null;
+  const candidate = first.split(',')[0].trim().toLowerCase();
+  if (candidate === 'https' || candidate === 'http') {
+    return candidate;
+  }
+  return null;
+}
+
+export function isHttpsRequest(
+  reqSecure: boolean | undefined,
+  headers: IncomingHttpHeaders
+): boolean {
+  return Boolean(reqSecure) || resolveForwardedProto(headers) === 'https';
+}
+
+export interface SecurityHeaderOptions {
+  isProduction: boolean;
+  isHttps: boolean;
+}
+
+export function buildContentSecurityPolicy(
+  options: SecurityHeaderOptions
+): string {
+  const directives = [
+    "default-src 'self'",
+    options.isProduction
+      ? "script-src 'self'"
+      : "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+    ...(options.isProduction ? ["script-src-attr 'none'"] : []),
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' data: blob:",
+    "media-src 'self' blob:",
+    options.isProduction
+      ? "connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com"
+      : "connect-src 'self' ws: wss: https://fonts.googleapis.com https://fonts.gstatic.com",
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    ...(options.isHttps ? ['upgrade-insecure-requests'] : []),
+  ];
+  return directives.join('; ');
+}
+
+export function buildSecurityHeaders(
+  options: SecurityHeaderOptions
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Permissions-Policy':
+      'camera=(self), microphone=(self), geolocation=(), payment=()',
+    'X-XSS-Protection': '0',
+    'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
+    'Content-Security-Policy': buildContentSecurityPolicy(options),
+  };
+
+  if (options.isHttps) {
+    headers['Strict-Transport-Security'] =
+      'max-age=31536000; includeSubDomains; preload';
+  }
+
+  return headers;
+}
+
