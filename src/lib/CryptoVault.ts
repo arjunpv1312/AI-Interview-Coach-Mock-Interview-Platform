@@ -1,10 +1,11 @@
 import { User } from '../types';
 
 export interface VaultEnvelope {
-  v: 1;
+  v: 1 | 2;
   alg: 'AES-256-GCM';
   iv: string;
   ct: string;
+  aad?: string;
   updatedAt: string;
 }
 
@@ -17,10 +18,20 @@ export interface PasswordHashRecord {
 
 export interface VaultUserRecord {
   passwordHash?: PasswordHashRecord;
-  password?: string; // Legacy migration support only; stripped immediately on upgrade
   user: User;
 }
 
+interface VaultIndexEntry {
+  passwordHash?: PasswordHashRecord;
+  authProvider?: User['authProvider'];
+  email: string;
+  /** Legacy v1 inline payload, automatically migrated to isolated per-account storage. */
+  user?: User;
+  /** Legacy v1 plaintext field, immediately converted to PBKDF2 hash and stripped. */
+  password?: string;
+}
+
+type VaultIndexMap = Record<string, VaultIndexEntry>;
 export type VaultUsersMap = Record<string, VaultUserRecord>;
 
 export interface VaultSession {
@@ -33,6 +44,10 @@ export interface SecurityAuditSnapshot {
   webCryptoAvailable: boolean;
   cipherAlgorithm: string;
   keyIsolatedInIndexedDB: boolean;
+  accountIsolationActive: boolean;
+  isolatedAccountCount: number;
+  ephemeralKeyFallbackActive: boolean;
+  ephemeralKeyWarning: string | null;
   isSecureContext: boolean;
   protocol: string;
   plaintextLeaksDetected: number;
@@ -47,8 +62,12 @@ export const INACTIVITY_LOCK_TIMEOUT_MS = 15 * 60 * 1000;
 
 const VAULT_USERS_KEY = 'ic_vault_users';
 const VAULT_SESSION_KEY = 'ic_vault_session';
+const VAULT_ACCOUNT_PREFIX = 'ic_vault_acct_';
 const LEGACY_USERS_KEY = 'usersDB';
 const LEGACY_AUTH_KEY = 'authData';
+
+const INDEX_AAD = 'ic-vault:index:v2';
+const SESSION_AAD = 'ic-vault:session:v2';
 
 const IDB_NAME = 'InterviewCopilotVaultDB';
 const IDB_STORE = 'crypto_keys';
@@ -56,10 +75,23 @@ const IDB_KEY_ID = 'master_aes_gcm_key';
 const PBKDF2_ITERATIONS = 120000;
 
 let inMemoryFallbackKey: CryptoKey | null = null;
+const inMemoryAccountKeys = new Map<string, CryptoKey>();
 let keyStoredInIdb = false;
+let ephemeralFallbackReason: string | null = null;
 let lastSessionExpiredByInactivity = false;
 
-let fallbackCounter = 0;
+function assertWebCrypto(): Crypto {
+  if (
+    typeof crypto === 'undefined' ||
+    typeof crypto.subtle === 'undefined' ||
+    typeof crypto.getRandomValues !== 'function'
+  ) {
+    throw new Error(
+      'WebCrypto AES-256-GCM requires a secure browser context (HTTPS or localhost).'
+    );
+  }
+  return crypto;
+}
 
 function safeSetItem(key: string, value: string): boolean {
   try {
@@ -72,16 +104,14 @@ function safeSetItem(key: string, value: string): boolean {
 }
 
 export function generateSecureId(prefix = ''): string {
+  const c = assertWebCrypto();
   let core: string;
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    core = crypto.randomUUID().replace(/-/g, '').slice(0, 12);
-  } else if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    const arr = new Uint8Array(6);
-    crypto.getRandomValues(arr);
-    core = Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
+  if (typeof c.randomUUID === 'function') {
+    core = c.randomUUID().replace(/-/g, '').slice(0, 12);
   } else {
-    fallbackCounter = (fallbackCounter + 1) % 1_000_000;
-    core = `${Date.now().toString(36)}-${fallbackCounter.toString(36)}`;
+    const arr = new Uint8Array(6);
+    c.getRandomValues(arr);
+    core = Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
   }
   return prefix ? `${prefix}-${core}` : core;
 }
@@ -105,10 +135,39 @@ function base64ToBytes(base64: string): Uint8Array {
   return bytes;
 }
 
+function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+async function computeAccountKeyId(email: string): Promise<string> {
+  const c = assertWebCrypto();
+  const digest = await c.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(normalizeEmail(email))
+  );
+  const hex = Array.from(new Uint8Array(digest), (b) =>
+    b.toString(16).padStart(2, '0')
+  ).join('');
+  return hex.slice(0, 32);
+}
+
+async function getAccountStorageKey(email: string): Promise<{
+  storageKey: string;
+  idbKeyId: string;
+  aad: string;
+}> {
+  const hashId = await computeAccountKeyId(email);
+  return {
+    storageKey: `${VAULT_ACCOUNT_PREFIX}${hashId}`,
+    idbKeyId: `acct_key_${hashId}`,
+    aad: `ic-vault:acct:v2:${hashId}`,
+  };
+}
+
 function openKeyDB(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
-      reject(new Error('IndexedDB unavailable'));
+      reject(new Error('IndexedDB is unavailable in this browser context.'));
       return;
     }
     const req = indexedDB.open(IDB_NAME, 1);
@@ -123,13 +182,13 @@ function openKeyDB(): Promise<IDBDatabase> {
   });
 }
 
-async function readKeyFromIDB(): Promise<CryptoKey | null> {
+async function readKeyFromIDB(keyId = IDB_KEY_ID): Promise<CryptoKey | null> {
   try {
     const db = await openKeyDB();
     return await new Promise((resolve, reject) => {
       const tx = db.transaction(IDB_STORE, 'readonly');
       const store = tx.objectStore(IDB_STORE);
-      const getReq = store.get(IDB_KEY_ID);
+      const getReq = store.get(keyId);
       getReq.onsuccess = () => {
         db.close();
         resolve((getReq.result as CryptoKey) || null);
@@ -144,13 +203,16 @@ async function readKeyFromIDB(): Promise<CryptoKey | null> {
   }
 }
 
-async function writeKeyToIDB(key: CryptoKey): Promise<boolean> {
+async function writeKeyToIDB(
+  key: CryptoKey,
+  keyId = IDB_KEY_ID
+): Promise<boolean> {
   try {
     const db = await openKeyDB();
     return await new Promise((resolve) => {
       const tx = db.transaction(IDB_STORE, 'readwrite');
       const store = tx.objectStore(IDB_STORE);
-      const putReq = store.put(key, IDB_KEY_ID);
+      const putReq = store.put(key, keyId);
       putReq.onsuccess = () => {
         db.close();
         resolve(true);
@@ -166,69 +228,126 @@ async function writeKeyToIDB(key: CryptoKey): Promise<boolean> {
 }
 
 async function generateMasterKey(): Promise<CryptoKey> {
-  return crypto.subtle.generateKey(
+  const c = assertWebCrypto();
+  return c.subtle.generateKey(
     { name: 'AES-GCM', length: 256 },
     false, // Non-extractable: JavaScript cannot export raw key bytes
     ['encrypt', 'decrypt']
   );
 }
 
+function recordEphemeralFallback(reason: string): void {
+  keyStoredInIdb = false;
+  if (!ephemeralFallbackReason) {
+    ephemeralFallbackReason = reason;
+    console.warn(`[CryptoVault] ${reason}`);
+  }
+}
+
+export function getVaultStorageWarning(): string | null {
+  return ephemeralFallbackReason;
+}
+
 async function getOrCreateMasterKey(): Promise<CryptoKey> {
-  const existing = await readKeyFromIDB();
+  const existing = await readKeyFromIDB(IDB_KEY_ID);
   if (existing) {
     keyStoredInIdb = true;
+    ephemeralFallbackReason = null;
     return existing;
   }
   if (inMemoryFallbackKey) {
     return inMemoryFallbackKey;
   }
   const fresh = await generateMasterKey();
-  const saved = await writeKeyToIDB(fresh);
+  const saved = await writeKeyToIDB(fresh, IDB_KEY_ID);
   if (saved) {
     keyStoredInIdb = true;
+    ephemeralFallbackReason = null;
   } else {
     inMemoryFallbackKey = fresh;
+    recordEphemeralFallback(
+      'IndexedDB key storage is unavailable or blocked. Vault keys are held in memory for this tab only and will not persist after reload.'
+    );
   }
   return fresh;
 }
 
-export async function encryptPayload<T>(data: T): Promise<string> {
-  const key = await getOrCreateMasterKey();
-  const iv = crypto.getRandomValues(new Uint8Array(12));
+async function getOrCreateAccountKey(idbKeyId: string): Promise<CryptoKey> {
+  const existing = await readKeyFromIDB(idbKeyId);
+  if (existing) {
+    return existing;
+  }
+  const cached = inMemoryAccountKeys.get(idbKeyId);
+  if (cached) {
+    return cached;
+  }
+  const fresh = await generateMasterKey();
+  const saved = await writeKeyToIDB(fresh, idbKeyId);
+  if (!saved) {
+    inMemoryAccountKeys.set(idbKeyId, fresh);
+    recordEphemeralFallback(
+      'IndexedDB key storage is unavailable or blocked. Account encryption keys are held in memory for this tab only and will not persist after reload.'
+    );
+  }
+  return fresh;
+}
+
+async function encryptWithKey<T>(
+  data: T,
+  key: CryptoKey,
+  aad?: string
+): Promise<string> {
+  const c = assertWebCrypto();
+  const iv = c.getRandomValues(new Uint8Array(12));
   const encoded = new TextEncoder().encode(JSON.stringify(data));
-  const cipherBuffer = await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv },
-    key,
-    encoded
-  );
+  const params: AesGcmParams = { name: 'AES-GCM', iv };
+  if (aad) {
+    params.additionalData = new TextEncoder().encode(aad);
+  }
+  const cipherBuffer = await c.subtle.encrypt(params, key, encoded);
   const envelope: VaultEnvelope = {
-    v: 1,
+    v: aad ? 2 : 1,
     alg: 'AES-256-GCM',
     iv: bytesToBase64(iv),
     ct: bytesToBase64(new Uint8Array(cipherBuffer)),
+    ...(aad ? { aad } : {}),
     updatedAt: new Date().toISOString(),
   };
   return JSON.stringify(envelope);
 }
 
-export async function decryptPayload<T>(
+async function decryptWithKey<T>(
   rawEnvelope: string | null,
-  fallback: T
+  fallback: T,
+  key: CryptoKey,
+  expectedAad?: string
 ): Promise<T> {
   if (!rawEnvelope) return fallback;
   try {
+    const c = assertWebCrypto();
     const envelope = JSON.parse(rawEnvelope) as VaultEnvelope;
-    if (!envelope || envelope.alg !== 'AES-256-GCM' || !envelope.iv || !envelope.ct) {
+    if (
+      !envelope ||
+      envelope.alg !== 'AES-256-GCM' ||
+      !envelope.iv ||
+      !envelope.ct
+    ) {
       return fallback;
     }
-    const key = await getOrCreateMasterKey();
+
+    if (expectedAad && envelope.v === 2 && envelope.aad !== expectedAad) {
+      return fallback;
+    }
+
     const iv = base64ToBytes(envelope.iv);
     const ct = base64ToBytes(envelope.ct);
-    const plainBuffer = await crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv },
-      key,
-      ct
-    );
+    const params: AesGcmParams = { name: 'AES-GCM', iv };
+    // Enforce AAD authentication for v2 envelopes; allow v1 migration envelopes without AAD
+    if (envelope.v === 2 && expectedAad) {
+      params.additionalData = new TextEncoder().encode(expectedAad);
+    }
+
+    const plainBuffer = await c.subtle.decrypt(params, key, ct);
     const jsonStr = new TextDecoder().decode(plainBuffer);
     return JSON.parse(jsonStr) as T;
   } catch {
@@ -236,18 +355,37 @@ export async function decryptPayload<T>(
   }
 }
 
+export async function encryptPayload<T>(
+  data: T,
+  aad?: string
+): Promise<string> {
+  const key = await getOrCreateMasterKey();
+  return encryptWithKey(data, key, aad);
+}
+
+export async function decryptPayload<T>(
+  rawEnvelope: string | null,
+  fallback: T,
+  expectedAad?: string
+): Promise<T> {
+  if (!rawEnvelope) return fallback;
+  const key = await getOrCreateMasterKey();
+  return decryptWithKey(rawEnvelope, fallback, key, expectedAad);
+}
+
 export async function hashPassword(
   password: string
 ): Promise<PasswordHashRecord> {
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const keyMaterial = await crypto.subtle.importKey(
+  const c = assertWebCrypto();
+  const salt = c.getRandomValues(new Uint8Array(16));
+  const keyMaterial = await c.subtle.importKey(
     'raw',
     new TextEncoder().encode(password),
     'PBKDF2',
     false,
     ['deriveBits']
   );
-  const derivedBits = await crypto.subtle.deriveBits(
+  const derivedBits = await c.subtle.deriveBits(
     {
       name: 'PBKDF2',
       salt,
@@ -276,34 +414,117 @@ function constantTimeEqual(a: string, b: string): boolean {
 
 export async function verifyPassword(
   password: string,
-  record: VaultUserRecord
+  record: { passwordHash?: PasswordHashRecord }
 ): Promise<boolean> {
-  if (record.passwordHash && record.passwordHash.alg === 'PBKDF2-SHA-256') {
-    const salt = base64ToBytes(record.passwordHash.salt);
-    const keyMaterial = await crypto.subtle.importKey(
-      'raw',
-      new TextEncoder().encode(password),
-      'PBKDF2',
-      false,
-      ['deriveBits']
-    );
-    const derivedBits = await crypto.subtle.deriveBits(
-      {
-        name: 'PBKDF2',
-        salt,
-        iterations: record.passwordHash.iterations || PBKDF2_ITERATIONS,
-        hash: 'SHA-256',
-      },
-      keyMaterial,
-      256
-    );
-    const candidateHash = bytesToBase64(new Uint8Array(derivedBits));
-    return constantTimeEqual(candidateHash, record.passwordHash.hash);
+  if (!record.passwordHash || record.passwordHash.alg !== 'PBKDF2-SHA-256') {
+    return false;
   }
-  if (typeof record.password === 'string') {
-    return constantTimeEqual(password, record.password);
+  const c = assertWebCrypto();
+  const salt = base64ToBytes(record.passwordHash.salt);
+  const keyMaterial = await c.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const derivedBits = await c.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt,
+      iterations: record.passwordHash.iterations || PBKDF2_ITERATIONS,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256
+  );
+  const candidateHash = bytesToBase64(new Uint8Array(derivedBits));
+  return constantTimeEqual(candidateHash, record.passwordHash.hash);
+}
+
+async function saveIsolatedAccountProfile(user: User): Promise<boolean> {
+  const { storageKey, idbKeyId, aad } = await getAccountStorageKey(user.email);
+  const key = await getOrCreateAccountKey(idbKeyId);
+  const encrypted = await encryptWithKey(user, key, aad);
+  if (safeSetItem(storageKey, encrypted)) {
+    return true;
   }
-  return false;
+  const compactedUser: User = {
+    ...user,
+    pastSessions: Array.isArray(user.pastSessions)
+      ? user.pastSessions.slice(-12).map((s) => ({
+          ...s,
+          overallSummary:
+            typeof s.overallSummary === 'string'
+              ? s.overallSummary.slice(0, 240)
+              : s.overallSummary,
+        }))
+      : user.pastSessions,
+  };
+  const compactedEncrypted = await encryptWithKey(compactedUser, key, aad);
+  return safeSetItem(storageKey, compactedEncrypted);
+}
+
+async function loadIsolatedAccountProfile(email: string): Promise<User | null> {
+  const { storageKey, idbKeyId, aad } = await getAccountStorageKey(email);
+  const raw = localStorage.getItem(storageKey);
+  if (!raw) return null;
+  const key = await getOrCreateAccountKey(idbKeyId);
+  return decryptWithKey<User | null>(raw, null, key, aad);
+}
+
+async function readAndNormalizeVaultIndex(): Promise<VaultIndexMap> {
+  const raw = localStorage.getItem(VAULT_USERS_KEY);
+  if (!raw) return {};
+  const parsed = await decryptPayload<VaultIndexMap>(raw, {}, INDEX_AAD);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {};
+  }
+
+  let dirty = false;
+  const cleanIndex: VaultIndexMap = {};
+
+  for (const [rawEmail, entry] of Object.entries(parsed)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const normalized = normalizeEmail(entry.email || rawEmail);
+    if (!normalized) continue;
+
+    let passwordHash = entry.passwordHash;
+    if (!passwordHash && typeof entry.password === 'string' && entry.password) {
+      passwordHash = await hashPassword(entry.password);
+      dirty = true;
+    }
+    if ('password' in entry) {
+      dirty = true;
+    }
+
+    if (entry.user && typeof entry.user === 'object') {
+      const migratedUser: User = { ...entry.user, email: normalized };
+      const existingIsolated = await loadIsolatedAccountProfile(normalized);
+      if (!existingIsolated) {
+        await saveIsolatedAccountProfile(migratedUser);
+      }
+      dirty = true;
+    }
+
+    cleanIndex[normalized] = {
+      email: normalized,
+      passwordHash,
+      authProvider: entry.authProvider || entry.user?.authProvider,
+    };
+  }
+
+  if (dirty) {
+    safeSetItem(
+      VAULT_USERS_KEY,
+      await encryptPayload(cleanIndex, INDEX_AAD)
+    );
+  }
+  return cleanIndex;
+}
+
+async function saveVaultIndex(index: VaultIndexMap): Promise<void> {
+  safeSetItem(VAULT_USERS_KEY, await encryptPayload(index, INDEX_AAD));
 }
 
 async function migrateLegacyStorageIfPresent(): Promise<void> {
@@ -316,22 +537,26 @@ async function migrateLegacyStorageIfPresent(): Promise<void> {
         typeof parsedLegacy === 'object' &&
         !Array.isArray(parsedLegacy)
       ) {
-        const legacyUsers = parsedLegacy as VaultUsersMap;
-        const migrated: VaultUsersMap = {};
-        for (const [email, rec] of Object.entries(legacyUsers)) {
+        const legacyUsers = parsedLegacy as Record<string, any>;
+        const index = await readAndNormalizeVaultIndex();
+        for (const [rawEmail, rec] of Object.entries(legacyUsers)) {
           if (!rec || typeof rec !== 'object' || !rec.user) continue;
-          const cleanRec: VaultUserRecord = { user: rec.user };
-          if (rec.passwordHash) {
-            cleanRec.passwordHash = rec.passwordHash;
-          } else if (typeof rec.password === 'string') {
-            cleanRec.passwordHash = await hashPassword(rec.password);
-          }
-          migrated[email] = cleanRec;
+          const normalized = normalizeEmail(rawEmail);
+          if (!normalized) continue;
+          const passwordHash =
+            rec.passwordHash ||
+            (typeof rec.password === 'string' && rec.password
+              ? await hashPassword(rec.password)
+              : undefined);
+          const cleanUser: User = { ...rec.user, email: normalized };
+          await saveIsolatedAccountProfile(cleanUser);
+          index[normalized] = {
+            email: normalized,
+            passwordHash,
+            authProvider: cleanUser.authProvider,
+          };
         }
-        const existingRaw = localStorage.getItem(VAULT_USERS_KEY);
-        const existing = await decryptPayload<VaultUsersMap>(existingRaw, {});
-        const merged = { ...migrated, ...existing };
-        safeSetItem(VAULT_USERS_KEY, await encryptPayload(merged));
+        await saveVaultIndex(index);
       }
       localStorage.removeItem(LEGACY_USERS_KEY);
     }
@@ -340,12 +565,14 @@ async function migrateLegacyStorageIfPresent(): Promise<void> {
     if (legacyAuthRaw) {
       const legacyAuth = JSON.parse(legacyAuthRaw) as VaultSession;
       if (legacyAuth && typeof legacyAuth === 'object' && legacyAuth.email) {
-        safeSetItem(VAULT_SESSION_KEY, await encryptPayload(legacyAuth));
+        safeSetItem(
+          VAULT_SESSION_KEY,
+          await encryptPayload(legacyAuth, SESSION_AAD)
+        );
       }
       localStorage.removeItem(LEGACY_AUTH_KEY);
     }
   } catch {
-    // Ensure legacy plaintext keys are still removed if corrupted
     localStorage.removeItem(LEGACY_USERS_KEY);
     localStorage.removeItem(LEGACY_AUTH_KEY);
   }
@@ -354,63 +581,76 @@ async function migrateLegacyStorageIfPresent(): Promise<void> {
 export async function initializeVault(): Promise<void> {
   await getOrCreateMasterKey();
   await migrateLegacyStorageIfPresent();
+  await readAndNormalizeVaultIndex();
 }
 
 export async function getVaultUsers(): Promise<VaultUsersMap> {
   await initializeVault();
-  const raw = localStorage.getItem(VAULT_USERS_KEY);
-  return decryptPayload<VaultUsersMap>(raw, {});
+  const index = await readAndNormalizeVaultIndex();
+  const out: VaultUsersMap = {};
+  for (const [email, entry] of Object.entries(index)) {
+    const profile = await loadIsolatedAccountProfile(email);
+    if (profile) {
+      out[email] = {
+        passwordHash: entry.passwordHash,
+        user: profile,
+      };
+    }
+  }
+  return out;
 }
 
 export async function saveVaultUsers(users: VaultUsersMap): Promise<void> {
-  const encrypted = await encryptPayload(users);
-  if (safeSetItem(VAULT_USERS_KEY, encrypted)) {
-    return;
-  }
-  // If browser storage quota is exceeded, trim oldest session summaries gracefully and retry
-  const compacted: VaultUsersMap = {};
-  for (const [email, rec] of Object.entries(users)) {
-    const past = Array.isArray(rec.user.pastSessions)
-      ? rec.user.pastSessions.slice(-12).map((s) => ({
-          ...s,
-          overallSummary:
-            typeof s.overallSummary === 'string'
-              ? s.overallSummary.slice(0, 240)
-              : s.overallSummary,
-        }))
-      : rec.user.pastSessions;
-    compacted[email] = {
-      ...rec,
-      user: {
-        ...rec.user,
-        pastSessions: past,
-      },
+  const index: VaultIndexMap = {};
+  for (const [rawEmail, rec] of Object.entries(users)) {
+    if (!rec || !rec.user) continue;
+    const email = normalizeEmail(rec.user.email || rawEmail);
+    const cleanUser: User = { ...rec.user, email };
+    await saveIsolatedAccountProfile(cleanUser);
+    index[email] = {
+      email,
+      passwordHash: rec.passwordHash,
+      authProvider: cleanUser.authProvider,
     };
   }
-  const compactedEncrypted = await encryptPayload(compacted);
-  safeSetItem(VAULT_USERS_KEY, compactedEncrypted);
+  await saveVaultIndex(index);
 }
 
 export async function getVaultUser(email: string): Promise<User | null> {
-  const users = await getVaultUsers();
-  return users[email]?.user || null;
+  await initializeVault();
+  const normalized = normalizeEmail(email);
+  if (!normalized) return null;
+  const isolated = await loadIsolatedAccountProfile(normalized);
+  if (isolated) return isolated;
+
+  const index = await readAndNormalizeVaultIndex();
+  if (index[normalized]) {
+    return loadIsolatedAccountProfile(normalized);
+  }
+  return null;
 }
 
 export async function updateVaultUser(user: User): Promise<void> {
-  const users = await getVaultUsers();
-  const existing = users[user.email];
-  users[user.email] = {
+  await initializeVault();
+  const normalized = normalizeEmail(user.email);
+  const cleanUser: User = { ...user, email: normalized };
+  await saveIsolatedAccountProfile(cleanUser);
+
+  const index = await readAndNormalizeVaultIndex();
+  const existing = index[normalized];
+  index[normalized] = {
+    email: normalized,
     passwordHash: existing?.passwordHash,
-    user,
+    authProvider: cleanUser.authProvider || existing?.authProvider,
   };
-  await saveVaultUsers(users);
+  await saveVaultIndex(index);
 }
 
 export async function registerVaultUser(
   user: User,
   password: string
 ): Promise<{ ok: boolean; error?: string }> {
-  const normalizedEmail = user.email.trim().toLowerCase();
+  const normalizedEmail = normalizeEmail(user.email);
   if (!normalizedEmail) {
     return { ok: false, error: 'Please provide a valid email address.' };
   }
@@ -420,18 +660,26 @@ export async function registerVaultUser(
       error: 'Password must be at least 6 characters long.',
     };
   }
-  const users = await getVaultUsers();
-  if (users[normalizedEmail]) {
+
+  await initializeVault();
+  const index = await readAndNormalizeVaultIndex();
+  if (index[normalizedEmail]) {
     return { ok: false, error: 'Account already exists. Sign in instead.' };
   }
+
   const cleanUser: User = {
     ...user,
     email: normalizedEmail,
     authProvider: 'email',
   };
   const passwordHash = await hashPassword(password);
-  users[normalizedEmail] = { passwordHash, user: cleanUser };
-  await saveVaultUsers(users);
+  await saveIsolatedAccountProfile(cleanUser);
+  index[normalizedEmail] = {
+    email: normalizedEmail,
+    passwordHash,
+    authProvider: 'email',
+  };
+  await saveVaultIndex(index);
   return { ok: true };
 }
 
@@ -439,50 +687,53 @@ export async function authenticateVaultUser(
   email: string,
   password: string
 ): Promise<{ ok: boolean; user?: User; error?: string }> {
-  const normalizedEmail = email.trim().toLowerCase();
-  const users = await getVaultUsers();
-  const record = users[normalizedEmail];
-  if (!record) {
+  const normalizedEmail = normalizeEmail(email);
+  await initializeVault();
+  const index = await readAndNormalizeVaultIndex();
+  const entry = index[normalizedEmail];
+  if (!entry) {
     return {
       ok: false,
-      error: 'Account not found. Switch to Create Account or use Instant Demo.',
+      error: 'Account not found. Switch to Create Account or use Instant Local Demo.',
     };
   }
-  if (record.user.authProvider && record.user.authProvider !== 'email') {
+  if (entry.authProvider && entry.authProvider !== 'email') {
     return {
       ok: false,
-      error: `This profile uses ${record.user.authProvider} quick-connect. Use that sign-in option instead.`,
+      error: `This local profile uses "${entry.authProvider}" quick-start access. Use that option instead.`,
     };
   }
-  const valid = await verifyPassword(password, record);
+  const valid = await verifyPassword(password, entry);
   if (!valid) {
     return {
       ok: false,
       error: 'Incorrect password. Try again or create a separate demo profile.',
     };
   }
-  // Automatically upgrade any legacy record to PBKDF2
-  if (record.password && !record.passwordHash) {
-    record.passwordHash = await hashPassword(password);
-    delete record.password;
-    users[normalizedEmail] = record;
-    await saveVaultUsers(users);
+  const userProfile = await loadIsolatedAccountProfile(normalizedEmail);
+  if (!userProfile) {
+    return {
+      ok: false,
+      error:
+        'Encrypted account profile could not be decrypted with the current vault key.',
+    };
   }
-  return { ok: true, user: record.user };
+  return { ok: true, user: userProfile };
 }
 
 export async function ensureFederatedOrDemoUser(
   user: User,
   secretToken?: string
 ): Promise<{ ok: boolean; user?: User; error?: string }> {
-  const normalizedEmail = user.email.trim().toLowerCase();
-  const users = await getVaultUsers();
-  const existing = users[normalizedEmail];
-  if (existing?.user) {
-    // Prevent passwordless or federated sign-in from bypassing password-protected accounts
+  const normalizedEmail = normalizeEmail(user.email);
+  await initializeVault();
+  const index = await readAndNormalizeVaultIndex();
+  const existing = index[normalizedEmail];
+  if (existing) {
+    const existingProvider = existing.authProvider;
     if (
-      existing.user.authProvider === 'email' ||
-      existing.user.authProvider !== user.authProvider
+      existingProvider === 'email' ||
+      existingProvider !== user.authProvider
     ) {
       return {
         ok: false,
@@ -490,16 +741,25 @@ export async function ensureFederatedOrDemoUser(
           'This email belongs to a password-protected account. Please sign in with your password.',
       };
     }
-    return { ok: true, user: existing.user };
+    const profile = await loadIsolatedAccountProfile(normalizedEmail);
+    if (profile) {
+      return { ok: true, user: profile };
+    }
   }
+
   const cleanUser: User = { ...user, email: normalizedEmail };
   const runtimeSecret =
     secretToken && secretToken.trim()
       ? secretToken
       : `${generateSecureId('fed')}${generateSecureId()}`;
   const passwordHash = await hashPassword(runtimeSecret);
-  users[normalizedEmail] = { passwordHash, user: cleanUser };
-  await saveVaultUsers(users);
+  await saveIsolatedAccountProfile(cleanUser);
+  index[normalizedEmail] = {
+    email: normalizedEmail,
+    passwordHash,
+    authProvider: cleanUser.authProvider,
+  };
+  await saveVaultIndex(index);
   return { ok: true, user: cleanUser };
 }
 
@@ -521,17 +781,21 @@ export async function saveVaultSession(email: string): Promise<void> {
   const now = Date.now();
   lastSessionExpiredByInactivity = false;
   const session: VaultSession = {
-    email,
+    email: normalizeEmail(email),
     timestamp: now,
     lastActivityAt: now,
   };
-  safeSetItem(VAULT_SESSION_KEY, await encryptPayload(session));
+  safeSetItem(VAULT_SESSION_KEY, await encryptPayload(session, SESSION_AAD));
 }
 
 export async function touchVaultSessionActivity(): Promise<void> {
   const raw = localStorage.getItem(VAULT_SESSION_KEY);
   if (!raw) return;
-  const session = await decryptPayload<VaultSession | null>(raw, null);
+  const session = await decryptPayload<VaultSession | null>(
+    raw,
+    null,
+    SESSION_AAD
+  );
   if (!session) return;
   if (isVaultSessionInactive(session)) {
     clearVaultSession();
@@ -542,13 +806,17 @@ export async function touchVaultSessionActivity(): Promise<void> {
     ...session,
     lastActivityAt: Date.now(),
   };
-  safeSetItem(VAULT_SESSION_KEY, await encryptPayload(updated));
+  safeSetItem(VAULT_SESSION_KEY, await encryptPayload(updated, SESSION_AAD));
 }
 
 export async function getVaultSession(): Promise<VaultSession | null> {
   await initializeVault();
   const raw = localStorage.getItem(VAULT_SESSION_KEY);
-  const session = await decryptPayload<VaultSession | null>(raw, null);
+  const session = await decryptPayload<VaultSession | null>(
+    raw,
+    null,
+    SESSION_AAD
+  );
   if (!session) return null;
   if (isVaultSessionInactive(session)) {
     clearVaultSession();
@@ -566,32 +834,66 @@ export function clearVaultSession(): void {
 export async function rotateVaultKey(): Promise<void> {
   const users = await getVaultUsers();
   const session = await getVaultSession();
+  const index = await readAndNormalizeVaultIndex();
 
-  const freshKey = await generateMasterKey();
-  const saved = await writeKeyToIDB(freshKey);
-  if (saved) {
+  const freshMasterKey = await generateMasterKey();
+  const masterSaved = await writeKeyToIDB(freshMasterKey, IDB_KEY_ID);
+  if (masterSaved) {
     keyStoredInIdb = true;
+    ephemeralFallbackReason = null;
     inMemoryFallbackKey = null;
   } else {
-    inMemoryFallbackKey = freshKey;
+    inMemoryFallbackKey = freshMasterKey;
+    recordEphemeralFallback(
+      'IndexedDB key storage is unavailable or blocked. Rotated vault keys are held in memory for this tab only.'
+    );
   }
 
-  // Re-encrypt all data under the new master key with fresh random IVs
-  const encryptedUsers = await encryptPayload(users);
-  safeSetItem(VAULT_USERS_KEY, encryptedUsers);
+  for (const [email, rec] of Object.entries(users)) {
+    const { storageKey, idbKeyId, aad } = await getAccountStorageKey(email);
+    const freshAccountKey = await generateMasterKey();
+    const saved = await writeKeyToIDB(freshAccountKey, idbKeyId);
+    if (!saved) {
+      inMemoryAccountKeys.set(idbKeyId, freshAccountKey);
+    } else {
+      inMemoryAccountKeys.delete(idbKeyId);
+    }
+    const encryptedProfile = await encryptWithKey(rec.user, freshAccountKey, aad);
+    safeSetItem(storageKey, encryptedProfile);
+  }
+
+  await saveVaultIndex(index);
   if (session) {
-    const encryptedSession = await encryptPayload(session);
+    const encryptedSession = await encryptPayload(session, SESSION_AAD);
     safeSetItem(VAULT_SESSION_KEY, encryptedSession);
   }
 }
 
 export async function wipeAllVaultData(): Promise<void> {
-  localStorage.removeItem(VAULT_USERS_KEY);
-  localStorage.removeItem(VAULT_SESSION_KEY);
-  localStorage.removeItem(LEGACY_USERS_KEY);
-  localStorage.removeItem(LEGACY_AUTH_KEY);
+  const keysToRemove: string[] = [
+    VAULT_USERS_KEY,
+    VAULT_SESSION_KEY,
+    LEGACY_USERS_KEY,
+    LEGACY_AUTH_KEY,
+  ];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(VAULT_ACCOUNT_PREFIX)) {
+        keysToRemove.push(k);
+      }
+    }
+  } catch {
+    // ignore enumeration error
+  }
+  for (const k of keysToRemove) {
+    localStorage.removeItem(k);
+  }
+
   inMemoryFallbackKey = null;
+  inMemoryAccountKeys.clear();
   keyStoredInIdb = false;
+  ephemeralFallbackReason = null;
 
   try {
     if (typeof indexedDB !== 'undefined') {
@@ -617,29 +919,54 @@ export async function getSecurityAuditSnapshot(): Promise<SecurityAuditSnapshot>
   const rawUsers = localStorage.getItem(VAULT_USERS_KEY);
   let ciphertextPreview = 'No encrypted records stored yet (vault ready)';
   let encryptedCount = 0;
+  let isolatedCount = 0;
 
   if (rawUsers) {
     try {
       const parsed = JSON.parse(rawUsers) as VaultEnvelope;
       if (parsed.alg === 'AES-256-GCM' && parsed.ct) {
-        ciphertextPreview = `alg=${parsed.alg} iv=${parsed.iv} ct=${parsed.ct.slice(0, 64)}...`;
+        ciphertextPreview = `alg=${parsed.alg} v=${parsed.v || 1} iv=${parsed.iv} ct=${parsed.ct.slice(0, 64)}...`;
       } else {
         plaintextLeaks++;
       }
     } catch {
       plaintextLeaks++;
     }
-    const decrypted = await decryptPayload<VaultUsersMap>(rawUsers, {});
-    encryptedCount = Object.keys(decrypted).length;
+    const index = await readAndNormalizeVaultIndex();
+    encryptedCount = Object.keys(index).length;
+
+    for (const email of Object.keys(index)) {
+      const { storageKey } = await getAccountStorageKey(email);
+      const rawAcct = localStorage.getItem(storageKey);
+      if (!rawAcct) continue;
+      try {
+        const parsedAcct = JSON.parse(rawAcct) as VaultEnvelope;
+        if (parsedAcct.alg === 'AES-256-GCM' && parsedAcct.ct) {
+          isolatedCount++;
+        } else {
+          plaintextLeaks++;
+        }
+      } catch {
+        plaintextLeaks++;
+      }
+    }
   }
+
+  const hasWindow = typeof window !== 'undefined';
 
   return {
     webCryptoAvailable:
       typeof crypto !== 'undefined' && typeof crypto.subtle !== 'undefined',
-    cipherAlgorithm: 'AES-256-GCM (96-bit random IV)',
+    cipherAlgorithm: 'AES-256-GCM (96-bit random IV + AAD)',
     keyIsolatedInIndexedDB: keyStoredInIdb,
-    isSecureContext: Boolean(window.isSecureContext),
-    protocol: window.location.protocol.replace(':', '').toUpperCase(),
+    accountIsolationActive: true,
+    isolatedAccountCount: isolatedCount,
+    ephemeralKeyFallbackActive: Boolean(ephemeralFallbackReason),
+    ephemeralKeyWarning: ephemeralFallbackReason,
+    isSecureContext: hasWindow ? Boolean(window.isSecureContext) : false,
+    protocol: hasWindow
+      ? window.location.protocol.replace(':', '').toUpperCase()
+      : 'NODE',
     plaintextLeaksDetected: plaintextLeaks,
     encryptedRecordsCount: encryptedCount,
     passwordKdf: `PBKDF2-HMAC-SHA-256 (${PBKDF2_ITERATIONS.toLocaleString()} iterations)`,

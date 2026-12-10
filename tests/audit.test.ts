@@ -54,6 +54,17 @@ import {
   safeJsonParseWithSanitizer,
   sanitizeUploadFileName,
 } from '../src/lib/aiSchemas';
+import {
+  authenticateVaultUser,
+  ensureFederatedOrDemoUser,
+  getSecurityAuditSnapshot,
+  getVaultStorageWarning,
+  getVaultUser,
+  registerVaultUser,
+  rotateVaultKey,
+  verifyPassword,
+  wipeAllVaultData,
+} from '../src/lib/CryptoVault';
 import { InterviewConfig, PastSession, User } from '../src/types';
 
 test('DifficultyOrchestrator handles extreme, invalid, and adversarial inputs safely', () => {
@@ -713,6 +724,129 @@ test('requestSecurity builds strict prod CSP and RFC 6797 HTTPS-only HSTS header
   assert.ok(devHttpCsp.includes("connect-src 'self' ws: wss: https://fonts.googleapis.com https://fonts.gstatic.com"));
   assert.ok(!devHttpCsp.includes('upgrade-insecure-requests'));
 });
+
+test('CryptoVault enforces per-account AES-GCM AAD isolation, zero plaintext fallback, and explicit ephemeral warnings', async () => {
+  const store = new Map<string, string>();
+  const mockLocalStorage: Storage = {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.has(key) ? store.get(key)! : null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    },
+  };
+
+  const prevStorage = (globalThis as any).localStorage;
+  (globalThis as any).localStorage = mockLocalStorage;
+
+  try {
+    await wipeAllVaultData();
+
+    // Legacy plaintext password objects must NEVER authenticate via verifyPassword
+    const legacyRecord: any = { password: 'plaintext-password' };
+    assert.equal(await verifyPassword('plaintext-password', legacyRecord), false);
+
+    // Legacy usersDB migration strips plaintext passwords and isolates accounts
+    const legacyUser: User = {
+      id: 'legacy-1',
+      email: 'legacy@example.com',
+      fullName: 'Legacy User',
+      joinDate: '2026-12-01T00:00:00.000Z',
+      totalInterviews: 0,
+      averageScore: 0,
+      authProvider: 'email',
+    };
+    mockLocalStorage.setItem(
+      'usersDB',
+      JSON.stringify({
+        'legacy@example.com': { password: 'OldPassword123', user: legacyUser },
+      })
+    );
+
+    const legacyAuth = await authenticateVaultUser(
+      'legacy@example.com',
+      'OldPassword123'
+    );
+    assert.equal(legacyAuth.ok, true);
+    assert.equal(legacyAuth.user?.fullName, 'Legacy User');
+    assert.equal(mockLocalStorage.getItem('usersDB'), null);
+
+    // Second independent account
+    const bobUser: User = {
+      id: 'usr-bob',
+      email: 'bob@example.com',
+      fullName: 'Bob SecretProfile',
+      joinDate: '2026-12-02T00:00:00.000Z',
+      totalInterviews: 0,
+      averageScore: 0,
+      authProvider: 'email',
+    };
+    const regBob = await registerVaultUser(bobUser, 'BobStrongPass!99');
+    assert.equal(regBob.ok, true);
+
+    // Passwordless/demo provider cannot hijack email-protected account
+    const hijack = await ensureFederatedOrDemoUser({
+      ...bobUser,
+      authProvider: 'demo',
+    });
+    assert.equal(hijack.ok, false);
+
+    // Ephemeral fallback warning is surfaced explicitly when IndexedDB is unavailable
+    const snapBefore = await getSecurityAuditSnapshot();
+    assert.equal(snapBefore.ephemeralKeyFallbackActive, true);
+    assert.ok(snapBefore.ephemeralKeyWarning && snapBefore.ephemeralKeyWarning.length > 10);
+    assert.ok(getVaultStorageWarning());
+    assert.equal(snapBefore.isolatedAccountCount, 2);
+    assert.equal(snapBefore.plaintextLeaksDetected, 0);
+
+    // Cross-account envelope swap attack fails AES-GCM AAD & per-account key check
+    const acctKeys = Array.from(store.keys()).filter((k) =>
+      k.startsWith('ic_vault_acct_')
+    );
+    assert.equal(acctKeys.length, 2);
+    const savedAcct0 = store.get(acctKeys[0])!;
+    const savedAcct1 = store.get(acctKeys[1])!;
+    store.set(acctKeys[0], savedAcct1);
+    store.set(acctKeys[1], savedAcct0);
+
+    const swappedBob = await getVaultUser('bob@example.com');
+    assert.equal(swappedBob, null);
+
+    // Restore valid envelopes and verify key rotation preserves data with fresh IVs
+    store.set(acctKeys[0], savedAcct0);
+    store.set(acctKeys[1], savedAcct1);
+    await rotateVaultKey();
+    const bobAfterRotate = await authenticateVaultUser(
+      'bob@example.com',
+      'BobStrongPass!99'
+    );
+    assert.equal(bobAfterRotate.ok, true);
+    assert.equal(bobAfterRotate.user?.fullName, 'Bob SecretProfile');
+    assert.notEqual(store.get(acctKeys[0]), savedAcct0);
+
+    await wipeAllVaultData();
+    assert.equal(store.size, 0);
+  } finally {
+    if (prevStorage === undefined) {
+      delete (globalThis as any).localStorage;
+    } else {
+      (globalThis as any).localStorage = prevStorage;
+    }
+  }
+});
+
 
 
 

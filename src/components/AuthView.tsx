@@ -5,6 +5,8 @@ import {
   authenticateVaultUser,
   ensureFederatedOrDemoUser,
   generateSecureId,
+  getVaultStorageWarning,
+  initializeVault,
   registerVaultUser,
 } from '../lib/CryptoVault';
 import {
@@ -74,6 +76,7 @@ export function AuthView({
     null | 'submit' | 'guest' | 'google' | 'github'
   >(null);
   const [unlockStep, setUnlockStep] = useState<string | null>(null);
+  const [storageWarning, setStorageWarning] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const forgotTimerRef = useRef<number | null>(null);
@@ -81,6 +84,19 @@ export function AuthView({
 
   useEffect(() => {
     isMountedRef.current = true;
+    void initializeVault()
+      .then(() => {
+        if (isMountedRef.current) {
+          setStorageWarning(getVaultStorageWarning());
+        }
+      })
+      .catch(() => {
+        if (isMountedRef.current) {
+          setStorageWarning(
+            'WebCrypto secure storage is unavailable in this context. Profiles cannot be encrypted persistently.'
+          );
+        }
+      });
     return () => {
       isMountedRef.current = false;
       if (forgotTimerRef.current !== null) {
@@ -129,7 +145,7 @@ export function AuthView({
       if (isForgotPassword) {
         // Constant response protects local vault accounts against email enumeration
         setSuccess(
-          'If an encrypted vault profile exists for that email, sign in with your password or create a new local vault profile.'
+          'Local encrypted vaults do not support remote password resets. Sign in with your original password or create a new local account.'
         );
         if (forgotTimerRef.current !== null) {
           window.clearTimeout(forgotTimerRef.current);
@@ -245,8 +261,8 @@ export function AuthView({
     try {
       const providerEmail =
         provider === 'google'
-          ? 'candidate.google@interviewcoach.local'
-          : 'dev.github@interviewcoach.local';
+          ? 'jordan.demo@interviewcoach.local'
+          : 'samir.demo@interviewcoach.local';
       const socialUser: User = {
         id: generateSecureId(provider),
         email: providerEmail,
@@ -493,19 +509,29 @@ export function AuthView({
           <div className="space-y-2">
             <h2 className="text-2xl font-bold tracking-tight text-[#140f1f] dark:text-white">
               {isForgotPassword
-                ? 'Reset your password'
+                ? 'Local Vault Recovery'
                 : isLogin
                   ? 'Sign in to your encrypted studio'
                   : 'Create your encrypted account'}
             </h2>
             <p className="text-sm text-[#5a5170] dark:text-[#a69cbe]">
               {isForgotPassword
-                ? 'Verify access options for your local AES-256-GCM vault.'
+                ? 'Vault data is stored locally in your browser with no remote password server.'
                 : isLogin
-                  ? 'PBKDF2 hashed credentials and AES-256-GCM encrypted resume vault.'
-                  : 'Your profile and resume are encrypted locally before saving.'}
+                  ? 'PBKDF2 hashed credentials and per-account AES-256-GCM local vault.'
+                  : 'Your profile and resume are encrypted locally per account before saving.'}
             </p>
           </div>
+
+          {storageWarning && (
+            <div
+              role="alert"
+              className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-800 dark:text-amber-300 text-xs flex items-start gap-2.5"
+            >
+              <AlertCircle size={15} className="shrink-0 mt-0.5" />
+              <span className="leading-relaxed">{storageWarning}</span>
+            </div>
+          )}
 
           {lockNotice && (
             <div
@@ -547,7 +573,7 @@ export function AuthView({
                 ) : (
                   <>
                     <Zap size={17} />
-                    <span>Instant Guest / Demo Login</span>
+                    <span>Instant Local Demo Profile</span>
                     <ArrowRight size={15} />
                   </>
                 )}
@@ -558,6 +584,7 @@ export function AuthView({
                   type="button"
                   onClick={() => handleFederatedQuickConnect('google')}
                   disabled={loadingAction !== null}
+                  title="Local browser persona (no external OAuth)"
                   className="py-2.5 px-3 rounded-xl bg-white dark:bg-[#120b1f] hover:bg-[#f3effb] dark:hover:bg-[#1b112e] border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500/50 text-[#140f1f] dark:text-[#e9e4f5] text-xs font-semibold flex items-center justify-center gap-2 transition-all disabled:opacity-60 cursor-pointer"
                 >
                   {loadingAction === 'google' ? (
@@ -567,16 +594,17 @@ export function AuthView({
                     />
                   ) : (
                     <span className="w-4 h-4 rounded-full bg-violet-700 text-white text-[10px] font-bold flex items-center justify-center">
-                      G
+                      J
                     </span>
                   )}
-                  <span>Google</span>
+                  <span>Sample: Jordan Lee</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => handleFederatedQuickConnect('github')}
                   disabled={loadingAction !== null}
+                  title="Local browser persona (no external OAuth)"
                   className="py-2.5 px-3 rounded-xl bg-white dark:bg-[#120b1f] hover:bg-[#f3effb] dark:hover:bg-[#1b112e] border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500/50 text-[#140f1f] dark:text-[#e9e4f5] text-xs font-semibold flex items-center justify-center gap-2 transition-all disabled:opacity-60 cursor-pointer"
                 >
                   {loadingAction === 'github' ? (
@@ -585,17 +613,16 @@ export function AuthView({
                       className="animate-spin text-violet-600 dark:text-violet-400"
                     />
                   ) : (
-                    <svg
-                      className="w-4 h-4 fill-current text-[#140f1f] dark:text-white"
-                      viewBox="0 0 24 24"
-                      aria-hidden="true"
-                    >
-                      <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
-                    </svg>
+                    <span className="w-4 h-4 rounded-full bg-purple-700 text-white text-[10px] font-bold flex items-center justify-center">
+                      S
+                    </span>
                   )}
-                  <span>GitHub</span>
+                  <span>Sample: Samir Patel</span>
                 </button>
               </div>
+              <p className="text-[11px] text-center text-[#5a5170] dark:text-[#a69cbe]">
+                Quick-start profiles stay 100% local in your browser vault (no external OAuth).
+              </p>
 
               <div className="relative flex py-2 items-center">
                 <div className="flex-grow border-t border-[#e4ddf5] dark:border-[#26193f]" />
@@ -795,8 +822,8 @@ export function AuthView({
                     }`}
                   >
                     {passwordlessDemo
-                      ? 'Password-less Mode: On'
-                      : 'Quick Email Mode'}
+                      ? 'Local Demo Mode: On'
+                      : 'Local Demo Mode'}
                   </button>
                 )}
               </div>
@@ -824,10 +851,10 @@ export function AuthView({
                     (isLogin ? <LogIn size={18} /> : <UserPlus size={18} />)}
                   <span>
                     {isForgotPassword
-                      ? 'Verify Account'
+                      ? 'Show Local Recovery Info'
                       : isLogin
                         ? passwordlessDemo
-                          ? 'Continue without Password'
+                          ? 'Continue with Local Demo'
                           : 'Sign In Securely'
                         : 'Create Encrypted Account'}
                   </span>

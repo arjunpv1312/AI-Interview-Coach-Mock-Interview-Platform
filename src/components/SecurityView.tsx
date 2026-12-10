@@ -184,6 +184,8 @@ export function SecurityView({
   const allChecksHealthy =
     clientAudit &&
     clientAudit.webCryptoAvailable &&
+    clientAudit.keyIsolatedInIndexedDB &&
+    !clientAudit.ephemeralKeyFallbackActive &&
     clientAudit.plaintextLeaksDetected === 0 &&
     serverAudit &&
     transportSecureOrLocal &&
@@ -273,6 +275,16 @@ export function SecurityView({
         )}
       </div>
 
+      {clientAudit?.ephemeralKeyWarning && (
+        <div
+          role="alert"
+          className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-800 dark:text-amber-300 text-xs flex items-center gap-2"
+        >
+          <AlertTriangle size={16} className="shrink-0" />
+          <span>{clientAudit.ephemeralKeyWarning}</span>
+        </div>
+      )}
+
       {serverError && (
         <div
           role="alert"
@@ -310,10 +322,15 @@ export function SecurityView({
             <StatusLabel
               ok={Boolean(
                 clientAudit?.webCryptoAvailable &&
+                  clientAudit?.keyIsolatedInIndexedDB &&
                   clientAudit?.plaintextLeaksDetected === 0
               )}
               okText="Verified"
-              warnText="Check"
+              warnText={
+                clientAudit?.ephemeralKeyFallbackActive
+                  ? 'Ephemeral Key'
+                  : 'Check'
+              }
             />
           </div>
           <div className="space-y-2.5 text-xs">
@@ -326,7 +343,15 @@ export function SecurityView({
               value={
                 clientAudit?.keyIsolatedInIndexedDB
                   ? 'IndexedDB Non-Extractable CryptoKey'
-                  : 'Ephemeral In-Memory Key'
+                  : 'Ephemeral In-Memory Key (Non-Persistent)'
+              }
+            />
+            <AuditRow
+              label="Account Key Isolation"
+              value={
+                clientAudit
+                  ? `${clientAudit.isolatedAccountCount} account-scoped AAD key(s)`
+                  : '...'
               }
             />
             <AuditRow
