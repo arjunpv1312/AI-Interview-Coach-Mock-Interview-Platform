@@ -19,6 +19,7 @@ import {
   SecurityAuditSnapshot,
   wipeAllVaultData,
 } from '../lib/CryptoVault';
+import { apiFetch } from '../lib/sessionToken';
 
 interface ServerSecurityStatus {
   tlsEncrypted: boolean;
@@ -95,7 +96,7 @@ export function SecurityView({
     try {
       const [clientResult, serverRes] = await Promise.all([
         getSecurityAuditSnapshot(),
-        fetch('/api/security-status', {
+        apiFetch('/api/security-status', {
           cache: 'no-store',
           signal: controller.signal,
         }),
