@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { mockQuestions, COMPANIES, ROLES } from '../data';
-import { User, InterviewConfig, ExperienceTier } from '../types';
+import { User, InterviewConfig, ExperienceTier, ViewState } from '../types';
 import { getCompanyPlaybook } from '../lib/interviewPlaybooks';
 import {
   Search,
@@ -17,7 +17,7 @@ import {
 
 interface QuestionBankViewProps {
   user?: User | null;
-  onNavigate: (v: any) => void;
+  onNavigate: (v: ViewState) => void;
   onUpdateUser?: (props: Partial<User>) => void;
   onPracticeQuestion?: (prefill: Partial<InterviewConfig>) => void;
 }

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { User, InterviewConfig } from '../types';
+import { User, InterviewConfig, ViewState } from '../types';
 import {
   Brain,
   ArrowLeft,
@@ -20,7 +20,7 @@ import { apiFetch } from '../lib/sessionToken';
 
 interface SimulationViewProps {
   user?: User | null;
-  onNavigate: (view: any) => void;
+  onNavigate: (view: ViewState) => void;
   onLaunchSession?: (prefill: Partial<InterviewConfig>) => void;
 }
 
@@ -98,8 +98,8 @@ export function SimulationView({
             : data?.error || 'Failed to generate questions.'
         );
       }
-    } catch (err: any) {
-      if (err?.name === 'AbortError' && !timedOut) return;
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError' && !timedOut) return;
       if (isMountedRef.current) {
         setError(
           timedOut

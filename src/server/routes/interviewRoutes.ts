@@ -19,7 +19,7 @@ export function registerInterviewRoutes(app: express.Express): void {
   // Adaptive Resume-Grounded Live Interview Turn
   app.post('/api/interact', async (req, res) => {
     try {
-      const body = req.body as Record<string, any>;
+      const body = req.body as Record<string, unknown>;
       const company = asCleanField(body.company, 'Google', 80);
       const role = asCleanField(body.role, 'Software Engineer', 100);
       const type = asCleanField(body.type, 'Technical', 40);
@@ -46,14 +46,19 @@ export function registerInterviewRoutes(app: express.Express): void {
       const resumeBlock = formatResumeContext(resumeProfile);
       const boundedHistory = (Array.isArray(history) ? history : [])
         .slice(-30)
-        .map((m: any) => ({
-          role: m?.role === 'interviewer' ? 'interviewer' : 'candidate',
-          text: sanitizeForPrompt(m?.text, 2500),
-          scratchpad: sanitizeForPrompt(m?.scratchpad, 4000),
-          scratchpadMode: (m?.scratchpadMode === 'code' ? 'code' : 'notes') as
-            | 'code'
-            | 'notes',
-        }))
+        .map((rawMsg: unknown) => {
+          const m = (rawMsg && typeof rawMsg === 'object'
+            ? rawMsg
+            : {}) as Record<string, unknown>;
+          return {
+            role: m.role === 'interviewer' ? 'interviewer' : 'candidate',
+            text: sanitizeForPrompt(m.text, 2500),
+            scratchpad: sanitizeForPrompt(m.scratchpad, 4000),
+            scratchpadMode: (m.scratchpadMode === 'code' ? 'code' : 'notes') as
+              | 'code'
+              | 'notes',
+          };
+        })
         .filter((m) => m.text.length > 0 || m.scratchpad.length > 0);
       const turnNumber =
         boundedHistory.filter((m) => m.role === 'interviewer').length + 1;
@@ -127,8 +132,11 @@ export function registerInterviewRoutes(app: express.Express): void {
         tierLabel: plan.tierLabel,
         phase: plan.phase,
       });
-    } catch (error: any) {
-      console.warn('Error getting interaction:', error?.message || 'Error');
+    } catch (error: unknown) {
+      console.warn(
+        'Error getting interaction:',
+        error instanceof Error ? error.message : 'Error'
+      );
       const classified = classifyAiError(error);
       if (classified.quotaExceeded) {
         apiManager.nextKey();
@@ -149,7 +157,7 @@ export function registerInterviewRoutes(app: express.Express): void {
 
   // Simulate specific questions calibrated to company playbook, role, experience (0-25+), and difficulty
   app.post('/api/simulate-questions', async (req, res) => {
-    const body = req.body as Record<string, any>;
+    const body = req.body as Record<string, unknown>;
     const company = asCleanField(body.company, 'Google', 80);
     const role = asCleanField(body.role, 'Software Engineer', 100);
     const experience = asBoundedYears(body.experience, 3);
@@ -224,8 +232,11 @@ Return ONLY a JSON array of 5 strings.`;
         difficultyTier: plan.tier,
         tierLabel: plan.tierLabel,
       });
-    } catch (error: any) {
-      console.warn('Gemini Generate Simulation Error:', error?.message);
+    } catch (error: unknown) {
+      console.warn(
+        'Gemini Generate Simulation Error:',
+        error instanceof Error ? error.message : error
+      );
       const classified = classifyAiError(error);
       if (classified.quotaExceeded) {
         apiManager.nextKey();
@@ -255,7 +266,7 @@ Return ONLY a JSON array of 5 strings.`;
   // Structured Executive Evaluation with Skill Bars & Per-Question Breakdown
   app.post('/api/evaluate', async (req, res) => {
     try {
-      const body = req.body as Record<string, any>;
+      const body = req.body as Record<string, unknown>;
       const company = asCleanField(body.company, 'Google', 80);
       const role = asCleanField(body.role, 'Software Engineer', 100);
       const type = asCleanField(body.type, 'Technical', 40);
@@ -279,14 +290,19 @@ Return ONLY a JSON array of 5 strings.`;
 
       const boundedHistory = (Array.isArray(history) ? history : [])
         .slice(-30)
-        .map((m: any) => ({
-          role: m?.role === 'interviewer' ? 'interviewer' : 'candidate',
-          text: sanitizeForPrompt(m?.text, 2500),
-          scratchpad: sanitizeForPrompt(m?.scratchpad, 4000),
-          scratchpadMode: (m?.scratchpadMode === 'code' ? 'code' : 'notes') as
-            | 'code'
-            | 'notes',
-        }))
+        .map((rawMsg: unknown) => {
+          const m = (rawMsg && typeof rawMsg === 'object'
+            ? rawMsg
+            : {}) as Record<string, unknown>;
+          return {
+            role: m.role === 'interviewer' ? 'interviewer' : 'candidate',
+            text: sanitizeForPrompt(m.text, 2500),
+            scratchpad: sanitizeForPrompt(m.scratchpad, 4000),
+            scratchpadMode: (m.scratchpadMode === 'code' ? 'code' : 'notes') as
+              | 'code'
+              | 'notes',
+          };
+        })
         .filter((m) => m.text.length > 0 || m.scratchpad.length > 0);
 
       const safePeakTier =
@@ -394,8 +410,11 @@ Evaluate objectively and produce:
         });
       }
       res.json(normalized);
-    } catch (error: any) {
-      console.warn('Error getting evaluation:', error?.message);
+    } catch (error: unknown) {
+      console.warn(
+        'Error getting evaluation:',
+        error instanceof Error ? error.message : error
+      );
       const classified = classifyAiError(error);
       if (classified.quotaExceeded) {
         apiManager.nextKey();

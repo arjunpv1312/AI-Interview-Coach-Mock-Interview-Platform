@@ -1,5 +1,10 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { User, InterviewConfig } from '../types';
+import {
+  InterviewConfig,
+  LearnerModuleData,
+  User,
+  ViewState,
+} from '../types';
 import { apiFetch } from '../lib/sessionToken';
 import {
   ArrowLeft,
@@ -16,9 +21,13 @@ import { motion, AnimatePresence } from 'motion/react';
 
 interface LearnerViewProps {
   user?: User | null;
-  onNavigate: (view: any) => void;
+  onNavigate: (view: ViewState) => void;
   onPracticeConcept?: (prefill: Partial<InterviewConfig>) => void;
 }
+
+type LearnerModuleState =
+  | (LearnerModuleData & { error?: undefined })
+  | { error: string };
 
 const DEFAULT_TOPICS = [
   'System Design',
@@ -35,7 +44,7 @@ export function LearnerView({
 }: LearnerViewProps) {
   const [topic, setTopic] = useState('System Design');
   const [loading, setLoading] = useState(false);
-  const [data, setData] = useState<any>(null);
+  const [data, setData] = useState<LearnerModuleState | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const isMountedRef = useRef(true);
 
@@ -78,8 +87,8 @@ export function LearnerView({
       if (isMountedRef.current) {
         setData(json);
       }
-    } catch (err: any) {
-      if (err?.name === 'AbortError' && !timedOut) return;
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError' && !timedOut) return;
       if (isMountedRef.current) {
         setData({
           error: timedOut
@@ -273,7 +282,7 @@ export function LearnerView({
                   <span>Recommended Reading</span>
                 </h3>
                 <ul className="space-y-3">
-                  {data.resources?.map((r: any, i: number) => {
+                  {data.resources?.map((r, i: number) => {
                     const href = resolveSafeResourceUrl(r.url, r.name);
                     return (
                       <li key={i}>
@@ -302,7 +311,7 @@ export function LearnerView({
                 <span>Curated Interview Prompts</span>
               </h3>
               <div className="space-y-3">
-                {data.newQuestions?.map((q: any, i: number) => (
+                {data.newQuestions?.map((q, i: number) => (
                   <div
                     key={i}
                     className="bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"

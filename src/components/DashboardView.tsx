@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { ColorMode, InterviewConfig, User } from '../types';
+import { ColorMode, InterviewConfig, User, ViewState } from '../types';
 import {
   PlayCircle,
   BookOpen,
@@ -42,9 +42,9 @@ interface DashboardViewProps {
   user: User;
   colorMode?: ColorMode;
   onOpenGuide?: () => void;
-  onNavigate: (view: any) => void;
+  onNavigate: (view: ViewState) => void;
   onUpdateUser?: (props: Partial<User>) => void;
-  onLaunchPrefill?: (prefill: Partial<import('../types').InterviewConfig>) => void;
+  onLaunchPrefill?: (prefill: Partial<InterviewConfig>) => void;
 }
 
 export function DashboardView({

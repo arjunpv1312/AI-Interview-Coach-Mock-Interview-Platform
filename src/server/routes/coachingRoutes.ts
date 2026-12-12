@@ -72,8 +72,11 @@ Respond ONLY in JSON format with:
         });
       }
       res.json(normalizedInsights);
-    } catch (err: any) {
-      console.warn('Insights error', err?.message);
+    } catch (err: unknown) {
+      console.warn(
+        'Insights error',
+        err instanceof Error ? err.message : err
+      );
       const classified = classifyAiError(err);
       if (classified.quotaExceeded) {
         apiManager.nextKey();
@@ -136,8 +139,11 @@ Respond ONLY in JSON format:
         });
       }
       res.json(normalizedModule);
-    } catch (err: any) {
-      console.warn('Learner error:', err?.message || 'generation unavailable');
+    } catch (err: unknown) {
+      console.warn(
+        'Learner error:',
+        err instanceof Error ? err.message : 'generation unavailable'
+      );
       const classified = classifyAiError(err);
       if (classified.quotaExceeded) {
         apiManager.nextKey();
@@ -201,8 +207,11 @@ Return ONLY valid JSON matching this schema.`;
         });
       }
       res.json(normalizedDossier);
-    } catch (err: any) {
-      console.warn('Horizon research error:', err?.message);
+    } catch (err: unknown) {
+      console.warn(
+        'Horizon research error:',
+        err instanceof Error ? err.message : err
+      );
       const classified = classifyAiError(err);
       if (classified.quotaExceeded) {
         apiManager.nextKey();

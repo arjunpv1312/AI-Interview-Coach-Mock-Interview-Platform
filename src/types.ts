@@ -142,6 +142,51 @@ export interface InterviewConfig {
   focusTopics?: string;
 }
 
+export interface EvaluationResult {
+  crackProbability: string;
+  overallScore: number;
+  overallSummary: string;
+  speakingSkills: string;
+  technicalSkills: string;
+  deepDive: string;
+  skillScores?: SkillScores;
+  questionReviews?: QuestionReview[];
+  improvements: string[];
+  studyTopics?: string[];
+  warning?: string;
+}
+
+export interface LearnerResource {
+  name: string;
+  url?: string;
+}
+
+export interface LearnerQuestion {
+  question: string;
+  concept: string;
+}
+
+export interface LearnerModuleData {
+  title: string;
+  lastUpdated: string;
+  trends: string[];
+  resources: LearnerResource[];
+  newQuestions: LearnerQuestion[];
+}
+
+export interface StudyPlanItem {
+  topic: string;
+  reason: string;
+  actionableSteps: string;
+}
+
+export interface InsightsData {
+  strengths: string[];
+  weaknesses: string[];
+  studyPlan: StudyPlanItem[];
+  overallAdvice: string;
+}
+
 export interface InterviewSession {
   id: string;
   userId: string;
@@ -156,18 +201,7 @@ export interface InterviewSession {
   startTime: string;
   history: ChatMessage[];
   resumeProfile?: ResumeProfile | null;
-  finalEvaluation?: {
-    crackProbability: string;
-    overallScore: number;
-    overallSummary: string;
-    speakingSkills: string;
-    technicalSkills: string;
-    deepDive: string;
-    skillScores?: SkillScores;
-    questionReviews?: QuestionReview[];
-    improvements: string[];
-    studyTopics?: string[];
-  };
+  finalEvaluation?: EvaluationResult;
 }
 
 export type ViewState =

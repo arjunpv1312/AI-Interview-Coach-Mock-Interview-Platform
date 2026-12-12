@@ -1,5 +1,5 @@
 import React from 'react';
-import { User } from '../types';
+import { User, ViewState } from '../types';
 import {
   Award,
   Star,
@@ -11,7 +11,7 @@ import {
 
 interface BadgesProps {
   user: User;
-  onNavigate: (view: any) => void;
+  onNavigate: (view: ViewState) => void;
 }
 
 export function Badges({ user, onNavigate }: BadgesProps) {

@@ -211,14 +211,14 @@ export function prewarmOpeningTurn(
       });
       return parsed;
     })
-    .catch((err: any) => {
+    .catch((err: unknown) => {
       clearTimeout(timeoutId);
       entry.status = 'failed';
       entry.settledAtMs = nowMs();
       console.error('[Prewarm] Network or abort failure', {
         elapsedMs: Math.round(nowMs() - startedAtMs),
-        name: err?.name,
-        message: err?.message || String(err),
+        name: err instanceof Error ? err.name : undefined,
+        message: err instanceof Error ? err.message : String(err),
       });
       prewarmCache.delete(signature);
       return null;

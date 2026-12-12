@@ -1,5 +1,5 @@
 import React, { useMemo, useState, useEffect } from 'react';
-import { InterviewConfig, PastSession, User } from '../types';
+import { InterviewConfig, PastSession, User, ViewState } from '../types';
 import {
   buildMarkdownSessionReport,
   computeCompetencyAverages,
@@ -22,7 +22,7 @@ import { format, parseISO } from 'date-fns';
 
 interface HistoryViewProps {
   user: User;
-  onNavigate: (v: any) => void;
+  onNavigate: (v: ViewState) => void;
   onPracticeSession?: (prefill: Partial<InterviewConfig>) => void;
 }
 

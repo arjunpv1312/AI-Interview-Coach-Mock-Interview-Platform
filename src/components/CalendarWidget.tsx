@@ -12,14 +12,14 @@ import {
   PlayCircle,
   X,
 } from 'lucide-react';
-import { User, ScheduledSession } from '../types';
+import { User, ScheduledSession, ViewState } from '../types';
 import { COMPANIES, ROLES } from '../data';
 import { generateSecureId } from '../lib/CryptoVault';
 import { toLocalDateKey } from '../lib/prepAnalytics';
 
 interface CalendarWidgetProps {
   user: User;
-  onNavigate: (view: any) => void;
+  onNavigate: (view: ViewState) => void;
   onUpdateUser?: (props: Partial<User>) => void;
   onLaunchSession?: (prefill: {
     company: string;

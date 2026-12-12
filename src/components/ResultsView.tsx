@@ -1,5 +1,10 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
-import { InterviewSession, QuestionReview, SkillScores } from '../types';
+import {
+  EvaluationResult,
+  InterviewSession,
+  QuestionReview,
+  SkillScores,
+} from '../types';
 import { DifficultyOrchestrator } from '../lib/DifficultyOrchestrator';
 import { isValidEvaluationScore } from '../lib/prepAnalytics';
 import { apiFetch } from '../lib/sessionToken';
@@ -145,7 +150,7 @@ interface ResultsViewProps {
   session: InterviewSession;
   onRetake: () => void;
   onDashboard: () => void;
-  onSaveScore?: (score: any) => void;
+  onSaveScore?: (score: EvaluationResult) => void;
 }
 
 type SummaryTab = 'scorecard' | 'qa' | 'roadmap';
@@ -157,7 +162,7 @@ export function ResultsView({
   onSaveScore,
 }: ResultsViewProps) {
   const [loading, setLoading] = useState(true);
-  const [evaluation, setEvaluation] = useState<any>(null);
+  const [evaluation, setEvaluation] = useState<EvaluationResult | null>(null);
   const [evaluationError, setEvaluationError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<SummaryTab>('scorecard');
   const [expandedReviewIdx, setExpandedReviewIdx] = useState<number | null>(0);
@@ -218,7 +223,7 @@ export function ResultsView({
             }
           }
           break;
-        } catch (err: any) {
+        } catch (err: unknown) {
           window.clearTimeout(timer);
           if (!isMountedRef.current) return;
           if (attempt === 1) throw err;
@@ -235,9 +240,12 @@ export function ResultsView({
       }
 
       const textResponse = await res.text();
-      let data: any = null;
+      let data: (Partial<EvaluationResult> & { error?: unknown; message?: unknown }) | null = null;
       try {
-        data = JSON.parse(textResponse);
+        data = JSON.parse(textResponse) as Partial<EvaluationResult> & {
+          error?: unknown;
+          message?: unknown;
+        };
       } catch {
         data = null;
       }
@@ -263,9 +271,9 @@ export function ResultsView({
         savedScoreRef.current = true;
         onSaveScore(data);
       }
-    } catch (e: any) {
+    } catch (e: unknown) {
       if (!isMountedRef.current) return;
-      console.warn('Evaluation fetch failed:', e?.message || e);
+      console.warn('Evaluation fetch failed:', e instanceof Error ? e.message : e);
       setEvaluation(null);
       setEvaluationError(defaultFailureMessage);
     } finally {

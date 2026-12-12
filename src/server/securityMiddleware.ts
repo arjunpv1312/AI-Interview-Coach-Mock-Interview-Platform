@@ -349,12 +349,16 @@ export function registerDiagnosticsRoutes(app: express.Express): void {
 }
 
 export function apiErrorMiddleware(
-  err: any,
+  err: unknown,
   req: express.Request,
   res: express.Response,
   next: express.NextFunction
 ) {
-  if (err?.type === 'entity.too.large' || err?.status === 413) {
+  const errMeta = (err && typeof err === 'object' ? err : {}) as {
+    type?: unknown;
+    status?: unknown;
+  };
+  if (errMeta.type === 'entity.too.large' || errMeta.status === 413) {
     return res.status(413).json({
       error: 'Request payload exceeded the maximum allowed server size.',
     });

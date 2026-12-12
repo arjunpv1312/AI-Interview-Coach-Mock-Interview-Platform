@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { User, InterviewConfig } from '../types';
+import { InsightsData, InterviewConfig, User, ViewState } from '../types';
 import { apiFetch } from '../lib/sessionToken';
 import {
   ArrowLeft,
@@ -16,7 +16,7 @@ import { motion } from 'motion/react';
 
 interface SuggestionsViewProps {
   user: User;
-  onNavigate: (view: any) => void;
+  onNavigate: (view: ViewState) => void;
   onLaunchTopic?: (prefill: Partial<InterviewConfig>) => void;
 }
 
@@ -26,7 +26,7 @@ export function SuggestionsView({
   onLaunchTopic,
 }: SuggestionsViewProps) {
   const [loading, setLoading] = useState(true);
-  const [data, setData] = useState<any>(null);
+  const [data, setData] = useState<InsightsData | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const isMountedRef = useRef(true);
@@ -96,14 +96,16 @@ export function SuggestionsView({
       if (isMountedRef.current) {
         setData(result);
       }
-    } catch (err: any) {
-      if (err?.name === 'AbortError' && !timedOut) return;
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError' && !timedOut) return;
       if (isMountedRef.current) {
         setData(null);
         setErrorMessage(
           timedOut
             ? 'Insights request timed out. Please retry.'
-            : err?.message || 'Could not generate coaching insights right now.'
+            : err instanceof Error && err.message
+              ? err.message
+              : 'Could not generate coaching insights right now.'
         );
       }
     } finally {
@@ -266,7 +268,7 @@ export function SuggestionsView({
               <span>Targeted Study Plan</span>
             </h2>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {data.studyPlan?.map((plan: any, i: number) => (
+              {data.studyPlan?.map((plan, i: number) => (
                 <div
                   key={i}
                   className="bg-white dark:bg-black p-5 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] flex flex-col justify-between gap-4"

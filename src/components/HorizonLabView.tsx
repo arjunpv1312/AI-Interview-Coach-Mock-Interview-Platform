@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { InterviewConfig, User } from '../types';
+import { InterviewConfig, User, ViewState } from '../types';
 import {
   ALGORITHM_EVOLUTION_CASES,
   CURRENT_2026_TRACKS,
@@ -30,7 +30,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 
 interface HorizonLabViewProps {
   user?: User | null;
-  onNavigate: (view: any) => void;
+  onNavigate: (view: ViewState) => void;
   onLaunchTrack: (prefill: Partial<InterviewConfig>) => void;
 }
 
@@ -165,14 +165,15 @@ export function HorizonLabView({
       if (isMountedRef.current) {
         setDossier(data);
       }
-    } catch (err: any) {
-      if (err?.name === 'AbortError' && !timedOut) return;
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError' && !timedOut) return;
       if (isMountedRef.current) {
         setDossierError(
           timedOut
             ? 'Research synthesis timed out. Please retry or explore the curated research pillars below.'
-            : err?.message ||
-                'Unable to synthesize a custom Year 5026 dossier right now. Explore the curated research pillars and interview modules below.'
+            : err instanceof Error && err.message
+              ? err.message
+              : 'Unable to synthesize a custom Year 5026 dossier right now. Explore the curated research pillars and interview modules below.'
         );
       }
     } finally {

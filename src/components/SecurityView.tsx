@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { ViewState } from '../types';
 import {
   ArrowLeft,
   ShieldCheck,
@@ -55,7 +56,7 @@ interface ServerSecurityStatus {
 }
 
 interface SecurityViewProps {
-  onNavigate: (view: any) => void;
+  onNavigate: (view: ViewState) => void;
   onVaultWiped?: () => void;
   onLockNow?: () => void;
 }
@@ -110,13 +111,15 @@ export function SecurityView({
       if (isMountedRef.current) {
         setServerAudit(serverData);
       }
-    } catch (err: any) {
-      if (err?.name === 'AbortError' && !timedOut) return;
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError' && !timedOut) return;
       if (isMountedRef.current) {
         setServerError(
           timedOut
             ? 'Server security check timed out.'
-            : err?.message || 'Server security check failed.'
+            : err instanceof Error && err.message
+              ? err.message
+              : 'Server security check failed.'
         );
       }
     } finally {

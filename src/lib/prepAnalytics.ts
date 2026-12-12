@@ -1,4 +1,11 @@
-import { InterviewConfig, PastSession, SkillScores, ThemeVariant, User } from '../types';
+import {
+  EvaluationResult,
+  InterviewConfig,
+  PastSession,
+  SkillScores,
+  ThemeVariant,
+  User,
+} from '../types';
 
 const ACTIVE_THEME_VARIANTS = new Set<ThemeVariant>([
   'obsidian-violet',
@@ -345,14 +352,17 @@ export function calculatePracticeStreak(
   return streak;
 }
 
-export function isValidEvaluationScore(score: any): boolean {
+export function isValidEvaluationScore(
+  score: unknown
+): score is EvaluationResult {
   if (!score || typeof score !== 'object' || Array.isArray(score)) {
     return false;
   }
-  if (score.error) return false;
+  const candidate = score as { error?: unknown; overallScore?: unknown };
+  if (candidate.error) return false;
   return (
-    typeof score.overallScore === 'number' &&
-    Number.isFinite(score.overallScore)
+    typeof candidate.overallScore === 'number' &&
+    Number.isFinite(candidate.overallScore)
   );
 }
 
@@ -365,7 +375,7 @@ export function buildUpdatedUserAfterEvaluation(
     role: string;
     resumeProfile?: { fileName?: string } | null;
   } | null,
-  score: any,
+  score: EvaluationResult | unknown,
   nowMs = Date.now()
 ): User | null {
   if (!isValidEvaluationScore(score)) {

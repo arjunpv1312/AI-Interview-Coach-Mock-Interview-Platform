@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { User } from '../types';
+import { User, ViewState } from '../types';
 import {
   ArrowLeft,
   Download,
@@ -15,13 +15,24 @@ import {
 import { toPng } from 'html-to-image';
 import { encodeSharePayload, sanitizeDownloadFilename } from '../lib/shareCodec';
 
+interface CertificateMilestone {
+  id: string;
+  title: string;
+  subtitle: string;
+  description: string;
+  isUnlocked: boolean;
+  progress: string;
+  progressPercent: number;
+}
+
 interface CertificateViewProps {
   user: User;
-  onNavigate: (view: any) => void;
+  onNavigate: (view: ViewState) => void;
 }
 
 export function CertificateView({ user, onNavigate }: CertificateViewProps) {
-  const [selectedCert, setSelectedCert] = useState<any>(null);
+  const [selectedCert, setSelectedCert] =
+    useState<CertificateMilestone | null>(null);
   const certificateRef = useRef<HTMLDivElement>(null);
   const copyTimerRef = useRef<number | null>(null);
   const [downloading, setDownloading] = useState(false);
@@ -84,7 +95,7 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
     },
   ];
 
-  const getPublicCertUrl = (cert: any) => {
+  const getPublicCertUrl = (cert: CertificateMilestone) => {
     const certPayload = encodeSharePayload({
       name: user.fullName,
       title: cert.title,

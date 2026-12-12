@@ -1,5 +1,11 @@
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import type { GenerateContentParameters, GenerateContentResponse } from '@google/genai';
 import { apiManager } from '../lib/ApiManager';
+
+export type RetriedGenerateContentResponse = GenerateContentResponse & {
+  _attemptIndex?: number;
+  _modelUsed?: string;
+};
 
 const aiClientCache = new Map<string, GoogleGenAI>();
 
@@ -20,7 +26,10 @@ export function getCachedAiClient(apiKey: string): GoogleGenAI {
   return client;
 }
 
-export async function generateContentWithRetry(options: any, timeoutMs = 20000) {
+export async function generateContentWithRetry(
+  options: Omit<GenerateContentParameters, 'model'> & { model?: string },
+  timeoutMs = 20000
+): Promise<RetriedGenerateContentResponse> {
   let attempts = 0;
   const maxRetries = Math.max(3, Math.min(6, apiManager.getKeysLength() * 2 + 1));
   const deadlineAt = Date.now() + Math.max(timeoutMs + 3000, 22000);
@@ -72,16 +81,17 @@ export async function generateContentWithRetry(options: any, timeoutMs = 20000) 
       const res = (await Promise.race([
         ai.models.generateContent(currentOptions),
         timeoutPromise,
-      ])) as any;
+      ])) as RetriedGenerateContentResponse;
       if (timeoutId) clearTimeout(timeoutId);
       if (res && typeof res === 'object') {
         res._attemptIndex = attempts;
         res._modelUsed = currentModel;
       }
       return res;
-    } catch (error: any) {
+    } catch (error: unknown) {
       if (timeoutId) clearTimeout(timeoutId);
-      const errString = String(error?.message || error || '').slice(0, 800);
+      const errMsg = error instanceof Error ? error.message : String(error || '');
+      const errString = errMsg.slice(0, 800);
       attempts++;
 
       if (attempts >= maxRetries || apiManager.getKeysLength() === 0 || Date.now() >= deadlineAt) {
@@ -139,7 +149,13 @@ export function classifyAiError(error: unknown): {
   } catch {
     serialized = '';
   }
-  const errString = `${String((error as any)?.message || error || '')} ${serialized}`;
+  const errMessage =
+    error instanceof Error
+      ? error.message
+      : typeof (error as { message?: unknown })?.message === 'string'
+        ? (error as { message: string }).message
+        : String(error || '');
+  const errString = `${errMessage} ${serialized}`;
 
   if (
     errString.includes('429') ||

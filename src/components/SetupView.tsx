@@ -192,7 +192,12 @@ export function SetupView({
     const timeoutId = window.setTimeout(() => controller.abort(), 48_000);
 
     try {
-      const payload: any = {
+      const payload: {
+        fileName: string;
+        mimeType: string;
+        textContent?: string;
+        base64Data?: string;
+      } = {
         fileName: file.name,
         mimeType: file.type,
       };
@@ -233,9 +238,21 @@ export function SetupView({
       });
 
       const rawBody = await res.text();
-      let data: any = {};
+      let data: {
+        error?: string;
+        warning?: string;
+        extractionMode?: string;
+        profile?: ResumeProfile;
+      } = {};
       try {
-        data = rawBody ? JSON.parse(rawBody) : {};
+        data = rawBody
+          ? (JSON.parse(rawBody) as {
+              error?: string;
+              warning?: string;
+              extractionMode?: string;
+              profile?: ResumeProfile;
+            })
+          : {};
       } catch {
         throw new Error(
           res.status === 413
@@ -286,8 +303,8 @@ export function SetupView({
       if (saveToProfile && onSaveResume) {
         onSaveResume(parsedProfile);
       }
-    } catch (err: any) {
-      if (err?.name === 'AbortError') {
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') {
         const timeoutMsg =
           'Resume parsing timed out after 48s. Try a smaller PDF or upload as DOCX/TXT.';
         setParseError(timeoutMsg);
@@ -298,7 +315,10 @@ export function SetupView({
           `Client AbortController fired at ${Math.round(performance.now() - startedAt)} ms`
         );
       } else {
-        const msg = err?.message || 'Failed to parse resume.';
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Failed to parse resume.';
         setParseError(msg);
         if (!msg.includes('HTTP')) {
           appendLog(
