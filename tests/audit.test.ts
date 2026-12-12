@@ -32,6 +32,11 @@ import {
   normalizeThemeVariant,
   toLocalDateKey,
 } from '../src/lib/prepAnalytics';
+import {
+  buildEvaluationPdfFilename,
+  createEvaluationSummaryPdf,
+  toPdfSafeText,
+} from '../src/lib/pdfEvaluationExport';
 import { QUICK_PRACTICE_PRESETS, mockQuestions } from '../src/data';
 import {
   buildContentSecurityPolicy,
@@ -869,8 +874,86 @@ test('prepAnalytics countSessionsOnLocalDate matches local calendar dates across
   assert.equal(countSessionsOnLocalDate(undefined, ref), 0);
 });
 
+test('pdfEvaluationExport generates multi-page vector PDF summaries with normalized text and safe filenames', () => {
+  assert.equal(
+    toPdfSafeText('Tier 4→8 — “Clean” ≥ 90% 🚀\nNext line'),
+    'Tier 4->8 -- "Clean" >= 90%\nNext line'
+  );
+  assert.equal(
+    buildEvaluationPdfFilename('../../Stripe Inc.', 'Staff / Backend Engineer'),
+    'interview-summary-stripe_inc-staff_backend_engineer.pdf'
+  );
 
+  const { pdf, filename } = createEvaluationSummaryPdf({
+    session: {
+      id: 'sess-pdf-1',
+      userId: 'usr-1',
+      company: 'Stripe',
+      role: 'Staff Backend Engineer',
+      type: 'System Design',
+      difficulty: 'Hard',
+      experience: 9,
+      baseTier: 6,
+      finalTier: 8,
+      peakTier: 8,
+      startTime: '2026-12-10T18:00:00.000Z',
+      history: [],
+      resumeProfile: {
+        id: 'res-1',
+        fileName: 'arjun_resume.pdf',
+        uploadedAt: '2026-12-10T17:50:00.000Z',
+        candidateName: 'Arjun',
+        headline: 'Staff Engineer',
+        yearsExperience: 9,
+        skills: ['Distributed Systems', 'Go'],
+        projects: [],
+        experience: [],
+        tailoredAngles: [],
+        rawSummary: 'Distributed systems architect.',
+      },
+    },
+    evaluation: {
+      overallScore: 88,
+      crackProbability: 'Highly Likely',
+      overallSummary: 'Strong distributed architecture fundamentals with quantified throughput trade-offs.',
+      speakingSkills: 'Concise framing of latency budgets and failure modes.',
+      technicalSkills: 'Accurate reasoning around idempotency keys and quorum consensus.',
+      deepDive: Array.from(
+        { length: 6 },
+        (_, i) =>
+          `Paragraph ${i + 1}: Discussed multi-region active-active failover, backpressure queues, and bounded tail-latency budgets under burst load.`
+      ).join('\n\n'),
+      improvements: [
+        'Quantify cross-region replication lag bounds under partition recovery.',
+        'Detail schema migration rollback invariants for zero-downtime releases.',
+      ],
+      studyTopics: ['Raft Lease Read Optimizations', 'Adaptive Token-Bucket Load Shedding'],
+    },
+    skillRows: [
+      { label: 'Technical Depth', value: 90 },
+      { label: 'Resume Alignment', value: 86 },
+      { label: 'System Architecture', value: 92 },
+      { label: 'Communication Clarity', value: 85 },
+      { label: 'Problem Solving', value: 87 },
+    ],
+    questionReviews: Array.from({ length: 4 }, (_, idx) => ({
+      question: `Q${idx + 1} Design a resilient idempotent payment ledger with strict audit guarantees`,
+      candidateAnswer:
+        'Used deterministic idempotency keys stored alongside ledger entries in an atomic transaction.',
+      rating: 86 + idx,
+      verdict: 'Strong' as const,
+      feedback: 'Clear failure recovery path and lock contention analysis.',
+      idealAnswer:
+        'Combine transactional outbox, bounded retry jitter, and monotonic sequence numbers.',
+    })),
+    tierDisplay: 'Tier 6→8/10',
+  });
 
+  assert.equal(filename, 'interview-summary-stripe-staff_backend_engineer.pdf');
+  const pageCount = pdf.getNumberOfPages();
+  assert.ok(pageCount >= 2, `Expected multi-page PDF summary, got ${pageCount} page(s)`);
 
-
-
+  const buffer = Buffer.from(pdf.output('arraybuffer'));
+  assert.ok(buffer.byteLength > 2000, 'Expected substantial non-empty PDF payload');
+  assert.equal(buffer.subarray(0, 5).toString('ascii'), '%PDF-');
+});

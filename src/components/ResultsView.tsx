@@ -2,7 +2,7 @@ import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { InterviewSession, QuestionReview, SkillScores } from '../types';
 import { DifficultyOrchestrator } from '../lib/DifficultyOrchestrator';
 import { isValidEvaluationScore } from '../lib/prepAnalytics';
-import { sanitizeDownloadFilename } from '../lib/shareCodec';
+import { downloadEvaluationSummaryPdf } from '../lib/pdfEvaluationExport';
 import { apiFetch } from '../lib/sessionToken';
 import {
   RefreshCcw,
@@ -19,10 +19,9 @@ import {
   BarChart3,
   ListChecks,
   ArrowLeft,
+  Loader2,
 } from 'lucide-react';
 import { motion, useMotionValue, useTransform, animate } from 'motion/react';
-import { toPng } from 'html-to-image';
-import jsPDF from 'jspdf';
 
 function AnimatedScoreNumber({ score }: { score: number }) {
   const count = useMotionValue(0);
@@ -152,19 +151,6 @@ interface ResultsViewProps {
 
 type SummaryTab = 'scorecard' | 'qa' | 'roadmap';
 
-export function shouldIncludeInExport(node: unknown): boolean {
-  if (!node || typeof node !== 'object') return true;
-  const el = node as {
-    dataset?: Record<string, string | undefined>;
-    getAttribute?: (name: string) => string | null;
-  };
-  if (el.dataset?.exportIgnore === 'true') return false;
-  if (typeof el.getAttribute === 'function' && el.getAttribute('data-export-ignore') === 'true') {
-    return false;
-  }
-  return true;
-}
-
 export function ResultsView({
   session,
   onRetake,
@@ -177,48 +163,19 @@ export function ResultsView({
   const [activeTab, setActiveTab] = useState<SummaryTab>('scorecard');
   const [expandedReviewIdx, setExpandedReviewIdx] = useState<number | null>(0);
   const [downloading, setDownloading] = useState(false);
-  const reportRef = useRef<HTMLDivElement>(null);
+  const [exportStatus, setExportStatus] = useState<'idle' | 'success' | 'error'>('idle');
   const savedScoreRef = useRef(false);
   const activeAbortRef = useRef<AbortController | null>(null);
+  const exportResetTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
 
-  const handleDownloadPDF = async () => {
-    if (!reportRef.current) return;
-    try {
-      setDownloading(true);
-      const isDark = document.documentElement.classList.contains('dark');
-      const dataUrl = await toPng(reportRef.current, {
-        pixelRatio: 2,
-        backgroundColor: isDark ? '#000000' : '#ffffff',
-        filter: shouldIncludeInExport,
-      });
-      const pdf = new jsPDF('p', 'mm', 'a4');
-      const pdfWidth = pdf.internal.pageSize.getWidth();
-      const aspectInfo = reportRef.current.getBoundingClientRect();
-      const pdfHeight = (aspectInfo.height * pdfWidth) / aspectInfo.width;
-
-      let heightLeft = pdfHeight;
-      let position = 0;
-
-      pdf.addImage(dataUrl, 'PNG', 0, position, pdfWidth, pdfHeight);
-      heightLeft -= pdf.internal.pageSize.getHeight();
-
-      while (heightLeft > 0.5) {
-        position = heightLeft - pdfHeight;
-        pdf.addPage();
-        pdf.addImage(dataUrl, 'PNG', 0, position, pdfWidth, pdfHeight);
-        heightLeft -= pdf.internal.pageSize.getHeight();
+  useEffect(() => {
+    return () => {
+      if (exportResetTimerRef.current !== null) {
+        window.clearTimeout(exportResetTimerRef.current);
       }
-
-      pdf.save(
-        `interview-report-${sanitizeDownloadFilename(session.company.toLowerCase(), 'session')}.pdf`
-      );
-    } catch (error) {
-      console.error('Failed to download PDF', error);
-    } finally {
-      setDownloading(false);
-    }
-  };
+    };
+  }, []);
 
   const fetchEvaluation = useCallback(async () => {
     activeAbortRef.current?.abort();
@@ -446,8 +403,51 @@ export function ResultsView({
         ? 'text-violet-700 dark:text-violet-300 border-violet-500/40 bg-violet-500/10'
         : 'text-rose-700 dark:text-rose-400 border-rose-500/40 bg-rose-500/10';
 
+  const tierDisplay = (() => {
+    const base =
+      session.baseTier ??
+      DifficultyOrchestrator.orchestrate({
+        company: session.company,
+        role: session.role,
+        experienceYears: session.experience ?? 3,
+        roundType: session.type,
+        userDifficulty: session.difficulty,
+      }).baseTier;
+    const peak = session.peakTier ?? session.finalTier ?? base;
+    return peak !== base ? `Tier ${base}→${peak}/10` : `Tier ${peak}/10`;
+  })();
+
+  const handleDownloadPDF = () => {
+    if (downloading) return;
+    try {
+      setDownloading(true);
+      setExportStatus('idle');
+      downloadEvaluationSummaryPdf({
+        session,
+        evaluation,
+        skillRows,
+        questionReviews,
+        tierDisplay,
+      });
+      setExportStatus('success');
+      if (exportResetTimerRef.current !== null) {
+        window.clearTimeout(exportResetTimerRef.current);
+      }
+      exportResetTimerRef.current = window.setTimeout(() => {
+        if (isMountedRef.current) {
+          setExportStatus('idle');
+        }
+      }, 3000);
+    } catch (error) {
+      console.error('Failed to export PDF summary', error);
+      setExportStatus('error');
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   return (
-    <div className="max-w-5xl mx-auto space-y-6 pb-14" ref={reportRef}>
+    <div className="max-w-5xl mx-auto space-y-6 pb-14">
 
       {/* Executive Summary Banner */}
       <div className="amoled-surface rounded-2xl p-6 md:p-8">
@@ -471,21 +471,7 @@ export function ResultsView({
               )}
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums text-violet-700 dark:text-violet-300 font-medium">
-                {(() => {
-                  const base =
-                    session.baseTier ??
-                    DifficultyOrchestrator.orchestrate({
-                      company: session.company,
-                      role: session.role,
-                      experienceYears: session.experience ?? 3,
-                      roundType: session.type,
-                      userDifficulty: session.difficulty,
-                    }).baseTier;
-                  const peak = session.peakTier ?? session.finalTier ?? base;
-                  return peak !== base
-                    ? `Tier ${base}→${peak}/10`
-                    : `Tier ${peak}/10`;
-                })()}
+                {tierDisplay}
               </span>
               <span aria-hidden="true">·</span>
               <span>{session.difficulty}</span>
@@ -520,10 +506,7 @@ export function ResultsView({
         </div>
 
         {/* Action Strip */}
-        <div
-          className="flex flex-wrap items-center justify-between gap-3 pt-6 mt-6 border-t border-[#e4ddf5] dark:border-[#26193f]"
-          data-export-ignore="true"
-        >
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-6 mt-6 border-t border-[#e4ddf5] dark:border-[#26193f]">
           {/* Tab Switcher */}
           <div
             role="tablist"
@@ -581,10 +564,34 @@ export function ResultsView({
               type="button"
               onClick={handleDownloadPDF}
               disabled={downloading}
-              className="px-3.5 py-2 rounded-xl bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-violet-700 dark:text-violet-300 flex items-center gap-1.5 transition-colors cursor-pointer"
+              title="Export complete scorecard, competency metrics, Q&A breakdown, and action plan as a formatted PDF"
+              aria-label="Export comprehensive evaluation summary as PDF"
+              className={`px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
+                exportStatus === 'success'
+                  ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                  : exportStatus === 'error'
+                    ? 'bg-rose-500/10 border-rose-500/40 text-rose-700 dark:text-rose-300'
+                    : 'bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border-[#e4ddf5] dark:border-[#26193f] text-violet-700 dark:text-violet-300'
+              }`}
             >
-              <Download size={14} />
-              <span>{downloading ? 'Exporting...' : 'Export PDF'}</span>
+              {downloading ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : exportStatus === 'success' ? (
+                <CheckCircle2 size={14} />
+              ) : exportStatus === 'error' ? (
+                <AlertTriangle size={14} />
+              ) : (
+                <Download size={14} />
+              )}
+              <span>
+                {downloading
+                  ? 'Generating PDF...'
+                  : exportStatus === 'success'
+                    ? 'PDF Summary Saved'
+                    : exportStatus === 'error'
+                      ? 'Export Failed — Retry'
+                      : 'Export PDF Summary'}
+              </span>
             </button>
             <button
               type="button"
