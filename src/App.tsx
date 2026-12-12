@@ -2,7 +2,8 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useState, useRef, useCallback } from 'react';
+import { Suspense, lazy, useState, useRef, useCallback } from 'react';
+import type { ComponentType } from 'react';
 import {
   ChatMessage,
   ViewState,
@@ -20,28 +21,97 @@ import { useGlobalShortcuts } from './hooks/useKeyPress';
 import { useEncryptedVaultSession } from './hooks/useEncryptedVaultSession';
 import { AppHeader } from './components/layout/AppHeader';
 import { AppFooter } from './components/layout/AppFooter';
-import { DashboardView } from './components/DashboardView';
-import { SetupView } from './components/SetupView';
-import { LiveInterviewView } from './components/LiveInterviewView';
-import { ResultsView } from './components/ResultsView';
-import { QuestionBankView } from './components/QuestionBankView';
 import { AuthView } from './components/AuthView';
-import { HistoryView } from './components/HistoryView';
-import { SimulationView } from './components/SimulationView';
-import { CertificateView } from './components/CertificateView';
-import { SuggestionsView } from './components/SuggestionsView';
-import { LearnerView } from './components/LearnerView';
-import { HorizonLabView } from './components/HorizonLabView';
-import { SecurityView } from './components/SecurityView';
-import { PublicCertificateView } from './components/PublicCertificateView';
-import { GuideModal } from './components/GuideModal';
-import { Lock } from 'lucide-react';
+import { Loader2, Lock } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+
+function lazyNamed<T extends ComponentType<any>>(
+  loader: () => Promise<Record<string, unknown>>,
+  exportName: string
+) {
+  return lazy(async () => {
+    const mod = await loader();
+    return { default: mod[exportName] as T };
+  });
+}
+
+const DashboardView = lazyNamed(
+  () => import('./components/DashboardView'),
+  'DashboardView'
+);
+const SetupView = lazyNamed(
+  () => import('./components/SetupView'),
+  'SetupView'
+);
+const LiveInterviewView = lazyNamed(
+  () => import('./components/LiveInterviewView'),
+  'LiveInterviewView'
+);
+const ResultsView = lazyNamed(
+  () => import('./components/ResultsView'),
+  'ResultsView'
+);
+const QuestionBankView = lazyNamed(
+  () => import('./components/QuestionBankView'),
+  'QuestionBankView'
+);
+const HistoryView = lazyNamed(
+  () => import('./components/HistoryView'),
+  'HistoryView'
+);
+const SimulationView = lazyNamed(
+  () => import('./components/SimulationView'),
+  'SimulationView'
+);
+const CertificateView = lazyNamed(
+  () => import('./components/CertificateView'),
+  'CertificateView'
+);
+const SuggestionsView = lazyNamed(
+  () => import('./components/SuggestionsView'),
+  'SuggestionsView'
+);
+const LearnerView = lazyNamed(
+  () => import('./components/LearnerView'),
+  'LearnerView'
+);
+const HorizonLabView = lazyNamed(
+  () => import('./components/HorizonLabView'),
+  'HorizonLabView'
+);
+const SecurityView = lazyNamed(
+  () => import('./components/SecurityView'),
+  'SecurityView'
+);
+const PublicCertificateView = lazyNamed(
+  () => import('./components/PublicCertificateView'),
+  'PublicCertificateView'
+);
+const GuideModal = lazyNamed(
+  () => import('./components/GuideModal'),
+  'GuideModal'
+);
 
 const pageTransition = {
   duration: 0.3,
   ease: [0.16, 1, 0.3, 1] as const,
 };
+
+function ViewLoadingFallback() {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex-1 min-h-[320px] flex flex-col items-center justify-center gap-3 text-xs font-mono text-[#5a5170] dark:text-[#a69cbe]"
+    >
+      <Loader2
+        size={22}
+        className="animate-spin text-violet-700 dark:text-violet-400"
+      />
+      <span>Loading workspace module...</span>
+    </div>
+  );
+}
 
 export default function App() {
   const [view, setView] = useState<ViewState>('auth');
@@ -324,251 +394,253 @@ export default function App() {
               : 'px-4 sm:px-6 py-8'
         }`}
       >
-        <AnimatePresence mode="wait">
-          {view === 'auth' && (
-            <motion.div
-              key="auth"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={pageTransition}
-              className="flex-1 flex flex-col"
-            >
-              <AuthView
-                lockNotice={lockNotice}
-                onDismissLockNotice={() => setLockNotice(null)}
-                colorMode={colorMode}
-                onToggleColorMode={handleToggleColorMode}
-                onLogin={loginUser}
-              />
-            </motion.div>
-          )}
-          {view === 'public-cert' && (
-            <motion.div
-              key="public-cert"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={pageTransition}
-              className="flex-1 flex flex-col"
-            >
-              <PublicCertificateView onExit={handleExitPublicCert} />
-            </motion.div>
-          )}
-          {view === 'dashboard' && user && (
-            <motion.div
-              key="dashboard"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              transition={pageTransition}
-            >
-              <DashboardView
-                user={user}
-                colorMode={colorMode}
-                onOpenGuide={() => setGuideOpen(true)}
-                onNavigate={navigateTo}
-                onUpdateUser={handleUpdateUser}
-                onLaunchPrefill={launchSetupWithPrefill}
-              />
-            </motion.div>
-          )}
-          {view === 'setup' && (
-            <motion.div
-              key="setup"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              transition={pageTransition}
-            >
-              <SetupView
-                savedResume={user?.resumeProfile}
-                prefillConfig={setupPrefill}
-                onSaveResume={(resume) =>
-                  handleUpdateUser({ resumeProfile: resume })
-                }
-                onStart={(cfg) => {
-                  setSetupPrefill(null);
-                  handleStartInterview(cfg);
-                }}
-                onCancel={() => {
-                  setSetupPrefill(null);
-                  cancelInterview();
-                }}
-              />
-            </motion.div>
-          )}
-          {view === 'live' && sessionParams && (
-            <motion.div
-              key="live"
-              initial={{ opacity: 0, scale: 0.98 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.98 }}
-              transition={pageTransition}
-              className="w-full flex justify-center"
-            >
-              <LiveInterviewView
-                config={sessionParams}
-                onComplete={handleCompleteInterview}
-                onCancel={cancelInterview}
-              />
-            </motion.div>
-          )}
-          {view === 'results' && currentSession && user && (
-            <motion.div
-              key="results"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              transition={pageTransition}
-            >
-              <ResultsView
-                session={currentSession}
-                onRetake={() => setView('setup')}
-                onDashboard={() => setView('dashboard')}
-                onSaveScore={async (score) => {
-                  if (user && user.email) {
-                    const latestUser = (await getVaultUser(user.email)) || user;
-                    const updatedUser = buildUpdatedUserAfterEvaluation(
-                      latestUser,
-                      currentSession,
-                      score
-                    );
-                    if (!updatedUser) return;
-                    await updateVaultUser(updatedUser);
-                    setUser(updatedUser);
+        <Suspense fallback={<ViewLoadingFallback />}>
+          <AnimatePresence mode="wait">
+            {view === 'auth' && (
+              <motion.div
+                key="auth"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={pageTransition}
+                className="flex-1 flex flex-col"
+              >
+                <AuthView
+                  lockNotice={lockNotice}
+                  onDismissLockNotice={() => setLockNotice(null)}
+                  colorMode={colorMode}
+                  onToggleColorMode={handleToggleColorMode}
+                  onLogin={loginUser}
+                />
+              </motion.div>
+            )}
+            {view === 'public-cert' && (
+              <motion.div
+                key="public-cert"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={pageTransition}
+                className="flex-1 flex flex-col"
+              >
+                <PublicCertificateView onExit={handleExitPublicCert} />
+              </motion.div>
+            )}
+            {view === 'dashboard' && user && (
+              <motion.div
+                key="dashboard"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+                transition={pageTransition}
+              >
+                <DashboardView
+                  user={user}
+                  colorMode={colorMode}
+                  onOpenGuide={() => setGuideOpen(true)}
+                  onNavigate={navigateTo}
+                  onUpdateUser={handleUpdateUser}
+                  onLaunchPrefill={launchSetupWithPrefill}
+                />
+              </motion.div>
+            )}
+            {view === 'setup' && (
+              <motion.div
+                key="setup"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+                transition={pageTransition}
+              >
+                <SetupView
+                  savedResume={user?.resumeProfile}
+                  prefillConfig={setupPrefill}
+                  onSaveResume={(resume) =>
+                    handleUpdateUser({ resumeProfile: resume })
                   }
-                }}
-              />
-            </motion.div>
-          )}
-          {view === 'bank' && (
-            <motion.div
-              key="bank"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              transition={pageTransition}
-            >
-              <QuestionBankView
-                user={user}
-                onNavigate={setView}
-                onUpdateUser={handleUpdateUser}
-                onPracticeQuestion={launchSetupWithPrefill}
-              />
-            </motion.div>
-          )}
-          {view === 'history' && user && (
-            <motion.div
-              key="history"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              transition={pageTransition}
-            >
-              <HistoryView
-                user={user}
-                onNavigate={setView}
-                onPracticeSession={launchSetupWithPrefill}
-              />
-            </motion.div>
-          )}
-          {view === 'simulation' && user && (
-            <motion.div
-              key="simulation"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              transition={pageTransition}
-            >
-              <SimulationView
-                user={user}
-                onNavigate={setView}
-                onLaunchSession={launchSetupWithPrefill}
-              />
-            </motion.div>
-          )}
-          {view === 'certificate' && user && (
-            <motion.div
-              key="certificate"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={pageTransition}
-            >
-              <CertificateView user={user} onNavigate={setView} />
-            </motion.div>
-          )}
-          {view === 'suggestions' && user && (
-            <motion.div
-              key="suggestions"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={pageTransition}
-            >
-              <SuggestionsView
-                user={user}
-                onNavigate={setView}
-                onLaunchTopic={launchSetupWithPrefill}
-              />
-            </motion.div>
-          )}
-          {view === 'learner' && user && (
-            <motion.div
-              key="learner"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={pageTransition}
-            >
-              <LearnerView
-                user={user}
-                onNavigate={setView}
-                onPracticeConcept={launchSetupWithPrefill}
-              />
-            </motion.div>
-          )}
-          {view === 'horizon' && user && (
-            <motion.div
-              key="horizon"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              transition={pageTransition}
-            >
-              <HorizonLabView
-                user={user}
-                onNavigate={setView}
-                onLaunchTrack={launchSetupWithPrefill}
-              />
-            </motion.div>
-          )}
-          {view === 'security' && user && (
-            <motion.div
-              key="security"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={pageTransition}
-            >
-              <SecurityView
-                onNavigate={setView}
-                onLockNow={() =>
-                  lockVaultWithNotice(
-                    'Vault locked manually. Sign in again to decrypt your session.'
-                  )
-                }
-                onVaultWiped={() => {
-                  setUser(null);
-                  clearInterviewWorkspaceState();
-                  setLockNotice(null);
-                  setView('auth');
-                }}
-              />
-            </motion.div>
-          )}
-        </AnimatePresence>
+                  onStart={(cfg) => {
+                    setSetupPrefill(null);
+                    handleStartInterview(cfg);
+                  }}
+                  onCancel={() => {
+                    setSetupPrefill(null);
+                    cancelInterview();
+                  }}
+                />
+              </motion.div>
+            )}
+            {view === 'live' && sessionParams && (
+              <motion.div
+                key="live"
+                initial={{ opacity: 0, scale: 0.98 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.98 }}
+                transition={pageTransition}
+                className="w-full flex justify-center"
+              >
+                <LiveInterviewView
+                  config={sessionParams}
+                  onComplete={handleCompleteInterview}
+                  onCancel={cancelInterview}
+                />
+              </motion.div>
+            )}
+            {view === 'results' && currentSession && user && (
+              <motion.div
+                key="results"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+                transition={pageTransition}
+              >
+                <ResultsView
+                  session={currentSession}
+                  onRetake={() => setView('setup')}
+                  onDashboard={() => setView('dashboard')}
+                  onSaveScore={async (score) => {
+                    if (user && user.email) {
+                      const latestUser = (await getVaultUser(user.email)) || user;
+                      const updatedUser = buildUpdatedUserAfterEvaluation(
+                        latestUser,
+                        currentSession,
+                        score
+                      );
+                      if (!updatedUser) return;
+                      await updateVaultUser(updatedUser);
+                      setUser(updatedUser);
+                    }
+                  }}
+                />
+              </motion.div>
+            )}
+            {view === 'bank' && (
+              <motion.div
+                key="bank"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+                transition={pageTransition}
+              >
+                <QuestionBankView
+                  user={user}
+                  onNavigate={setView}
+                  onUpdateUser={handleUpdateUser}
+                  onPracticeQuestion={launchSetupWithPrefill}
+                />
+              </motion.div>
+            )}
+            {view === 'history' && user && (
+              <motion.div
+                key="history"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+                transition={pageTransition}
+              >
+                <HistoryView
+                  user={user}
+                  onNavigate={setView}
+                  onPracticeSession={launchSetupWithPrefill}
+                />
+              </motion.div>
+            )}
+            {view === 'simulation' && user && (
+              <motion.div
+                key="simulation"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+                transition={pageTransition}
+              >
+                <SimulationView
+                  user={user}
+                  onNavigate={setView}
+                  onLaunchSession={launchSetupWithPrefill}
+                />
+              </motion.div>
+            )}
+            {view === 'certificate' && user && (
+              <motion.div
+                key="certificate"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={pageTransition}
+              >
+                <CertificateView user={user} onNavigate={setView} />
+              </motion.div>
+            )}
+            {view === 'suggestions' && user && (
+              <motion.div
+                key="suggestions"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={pageTransition}
+              >
+                <SuggestionsView
+                  user={user}
+                  onNavigate={setView}
+                  onLaunchTopic={launchSetupWithPrefill}
+                />
+              </motion.div>
+            )}
+            {view === 'learner' && user && (
+              <motion.div
+                key="learner"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={pageTransition}
+              >
+                <LearnerView
+                  user={user}
+                  onNavigate={setView}
+                  onPracticeConcept={launchSetupWithPrefill}
+                />
+              </motion.div>
+            )}
+            {view === 'horizon' && user && (
+              <motion.div
+                key="horizon"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+                transition={pageTransition}
+              >
+                <HorizonLabView
+                  user={user}
+                  onNavigate={setView}
+                  onLaunchTrack={launchSetupWithPrefill}
+                />
+              </motion.div>
+            )}
+            {view === 'security' && user && (
+              <motion.div
+                key="security"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={pageTransition}
+              >
+                <SecurityView
+                  onNavigate={setView}
+                  onLockNow={() =>
+                    lockVaultWithNotice(
+                      'Vault locked manually. Sign in again to decrypt your session.'
+                    )
+                  }
+                  onVaultWiped={() => {
+                    setUser(null);
+                    clearInterviewWorkspaceState();
+                    setLockNotice(null);
+                    setView('auth');
+                  }}
+                />
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </Suspense>
       </main>
 
       {showChrome && <AppFooter />}
@@ -583,14 +655,18 @@ export default function App() {
         </div>
       )}
 
-      <GuideModal
-        isOpen={guideOpen}
-        initialSection={guideSection}
-        onClose={() => setGuideOpen(false)}
-        onNavigate={navigateTo}
-        colorMode={colorMode}
-        onToggleColorMode={handleToggleColorMode}
-      />
+      {guideOpen && (
+        <Suspense fallback={null}>
+          <GuideModal
+            isOpen={guideOpen}
+            initialSection={guideSection}
+            onClose={() => setGuideOpen(false)}
+            onNavigate={navigateTo}
+            colorMode={colorMode}
+            onToggleColorMode={handleToggleColorMode}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

@@ -2,7 +2,6 @@ import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { InterviewSession, QuestionReview, SkillScores } from '../types';
 import { DifficultyOrchestrator } from '../lib/DifficultyOrchestrator';
 import { isValidEvaluationScore } from '../lib/prepAnalytics';
-import { downloadEvaluationSummaryPdf } from '../lib/pdfEvaluationExport';
 import { apiFetch } from '../lib/sessionToken';
 import {
   RefreshCcw,
@@ -417,11 +416,14 @@ export function ResultsView({
     return peak !== base ? `Tier ${base}→${peak}/10` : `Tier ${peak}/10`;
   })();
 
-  const handleDownloadPDF = () => {
+  const handleDownloadPDF = async () => {
     if (downloading) return;
     try {
       setDownloading(true);
       setExportStatus('idle');
+      const { downloadEvaluationSummaryPdf } = await import(
+        '../lib/pdfEvaluationExport'
+      );
       downloadEvaluationSummaryPdf({
         session,
         evaluation,
@@ -429,6 +431,7 @@ export function ResultsView({
         questionReviews,
         tierDisplay,
       });
+      if (!isMountedRef.current) return;
       setExportStatus('success');
       if (exportResetTimerRef.current !== null) {
         window.clearTimeout(exportResetTimerRef.current);
@@ -440,9 +443,13 @@ export function ResultsView({
       }, 3000);
     } catch (error) {
       console.error('Failed to export PDF summary', error);
-      setExportStatus('error');
+      if (isMountedRef.current) {
+        setExportStatus('error');
+      }
     } finally {
-      setDownloading(false);
+      if (isMountedRef.current) {
+        setDownloading(false);
+      }
     }
   };
 

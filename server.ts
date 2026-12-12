@@ -1,7 +1,6 @@
 import dns from 'node:dns';
 import express from 'express';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
 import {
   apiErrorMiddleware,
   apiSecurityMiddleware,
@@ -44,6 +43,7 @@ async function startServer() {
   app.use(apiErrorMiddleware);
 
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
