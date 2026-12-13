@@ -6,6 +6,7 @@ import {
   apiSecurityMiddleware,
   httpsEnforcementMiddleware,
   registerDiagnosticsRoutes,
+  requestCorrelationMiddleware,
   securityHeadersMiddleware,
 } from './src/server/securityMiddleware';
 import { registerResumeRoutes } from './src/server/routes/resumeRoutes';
@@ -21,6 +22,7 @@ async function startServer() {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
+  app.use(requestCorrelationMiddleware);
   app.use(httpsEnforcementMiddleware);
   app.use(securityHeadersMiddleware);
 
@@ -42,12 +44,14 @@ async function startServer() {
 
   app.use(apiErrorMiddleware);
 
+  let viteServer: { close: () => Promise<void> } | null = null;
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
+    viteServer = vite;
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
@@ -61,6 +65,40 @@ async function startServer() {
     console.log(`Server running on http://localhost:${PORT}`);
   });
   server.requestTimeout = 60_000;
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(
+      JSON.stringify({
+        level: 'info',
+        event: 'server_shutdown_started',
+        signal,
+      })
+    );
+
+    const forceTimer = setTimeout(() => {
+      process.exit(1);
+    }, 10_000);
+    forceTimer.unref();
+
+    server.close(async () => {
+      try {
+        if (viteServer) {
+          await viteServer.close();
+        }
+      } catch {
+        // Ignore Vite cleanup errors during process teardown
+      } finally {
+        clearTimeout(forceTimer);
+        process.exit(0);
+      }
+    });
+  };
+
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 }
 
 process.on('unhandledRejection', (reason) => {

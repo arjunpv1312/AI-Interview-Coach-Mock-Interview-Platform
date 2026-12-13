@@ -7,6 +7,7 @@ import { apiManager } from '../src/lib/ApiManager';
 import { normalizeEvaluateOutput } from '../src/lib/aiSchemas';
 import { buildUpdatedUserAfterEvaluation } from '../src/lib/prepAnalytics';
 import { buildDeterministicFallbackEvaluation } from '../src/server/evaluationFallback';
+import { resetAiQuotaCircuitForTesting } from '../src/server/aiService';
 import {
   apiErrorMiddleware,
   apiSecurityMiddleware,
@@ -282,6 +283,7 @@ test('/api/evaluate returns canonical transcript-grounded fallback schema when u
     assert.equal('breakdown' in emptyBody, false);
   } finally {
     globalThis.fetch = prevFetch;
+    resetAiQuotaCircuitForTesting();
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
   }
 });

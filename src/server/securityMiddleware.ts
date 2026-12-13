@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import type express from 'express';
+import { apiManager } from '../lib/ApiManager';
 import {
   LeakyBucketLimiter,
   SlidingWindowLimiter,
@@ -17,7 +19,48 @@ import {
   verifySameOriginRequest,
   verifySessionToken,
 } from '../lib/requestSecurity';
+import { getAiCircuitStatus } from './aiService';
 import { detectUnsafePayload, normalizeJsonPayload } from './payloadGuards';
+
+const SAFE_REQUEST_ID_REGEX = /^[A-Za-z0-9._-]{8,64}$/;
+
+export function requestCorrelationMiddleware(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+) {
+  const incomingRaw = req.headers['x-request-id'];
+  const firstIncoming = Array.isArray(incomingRaw)
+    ? incomingRaw[0]
+    : incomingRaw;
+  const requestId =
+    typeof firstIncoming === 'string' &&
+    SAFE_REQUEST_ID_REGEX.test(firstIncoming.trim())
+      ? firstIncoming.trim()
+      : randomUUID();
+
+  res.locals.requestId = requestId;
+  res.setHeader('X-Request-Id', requestId);
+
+  const startedAt = Date.now();
+  res.on('finish', () => {
+    if (res.statusCode >= 500 && req.path.startsWith('/api/')) {
+      console.error(
+        JSON.stringify({
+          level: 'error',
+          event: 'api_server_error',
+          requestId,
+          method: req.method,
+          path: req.path,
+          status: res.statusCode,
+          durationMs: Date.now() - startedAt,
+        })
+      );
+    }
+  });
+
+  next();
+}
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQUESTS = 90;
@@ -122,16 +165,11 @@ export function apiSecurityMiddleware(
   }
 
   const ip = normalizeClientIp(req.ip || req.socket.remoteAddress);
-  const hostHeader = req.headers.host || '';
-  const isLocalTest =
-    ip === '127.0.0.1' ||
-    ip === '::1' ||
-    ip === 'localhost' ||
-    ip === '::ffff:127.0.0.1' ||
-    ip === 'unknown' ||
-    hostHeader.includes('localhost') ||
-    hostHeader.includes('127.0.0.1');
-  const isDiagnosticsRead = req.path === '/security-status';
+  const socketIp = normalizeClientIp(req.socket?.remoteAddress);
+  const isLoopbackSocket = socketIp === '127.0.0.1' || socketIp === '::1';
+  const isLocalTest = isLoopbackSocket;
+  const isDiagnosticsRead =
+    req.path === '/security-status' || req.path === '/health';
 
   if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') {
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
@@ -280,11 +318,28 @@ export function registerDiagnosticsRoutes(app: express.Express): void {
     ];
     if (isHttps) {
       cookieAttrs.push('Secure');
+      cookieAttrs.push('Partitioned');
     }
     res.setHeader('Set-Cookie', cookieAttrs.join('; '));
     res.json({
       token,
       expiresAt: payload.exp,
+    });
+  });
+
+  // Lightweight Service & Circuit Health Readiness Endpoint
+  app.get('/api/health', (_req, res) => {
+    res.setHeader(
+      'Cache-Control',
+      'no-store, no-cache, must-revalidate, private'
+    );
+    res.json({
+      status: 'ok',
+      service: 'interview-coach-api',
+      aiConfigured: Boolean(apiManager.getCurrentKey()),
+      aiCircuit: getAiCircuitStatus(),
+      uptimeSeconds: Math.floor(process.uptime()),
+      timestamp: new Date().toISOString(),
     });
   });
 
@@ -373,8 +428,23 @@ export function apiErrorMiddleware(
     });
   }
   if (req.path.startsWith('/api/')) {
+    const requestId =
+      typeof res.locals?.requestId === 'string'
+        ? res.locals.requestId
+        : undefined;
+    console.error(
+      JSON.stringify({
+        level: 'error',
+        event: 'api_unhandled_error',
+        requestId,
+        method: req.method,
+        path: req.path,
+        errorName: err instanceof Error ? err.name : typeof err,
+      })
+    );
     return res.status(500).json({
       error: 'Internal request processing error.',
+      ...(requestId ? { requestId } : {}),
     });
   }
   next(err);

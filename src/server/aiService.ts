@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import type { GenerateContentParameters, GenerateContentResponse } from '@google/genai';
 import { apiManager } from '../lib/ApiManager';
@@ -8,6 +9,128 @@ export type RetriedGenerateContentResponse = GenerateContentResponse & {
 };
 
 const aiClientCache = new Map<string, GoogleGenAI>();
+
+const DEFAULT_QUOTA_COOLDOWN_MS = 45_000;
+const keyCooldownUntil = new Map<string, number>();
+
+function fingerprintKey(apiKey: string): string {
+  return createHash('sha256').update(apiKey).digest('hex').slice(0, 16);
+}
+
+function pruneExpiredCooldowns(now = Date.now()): void {
+  for (const [fp, until] of keyCooldownUntil.entries()) {
+    if (until <= now) {
+      keyCooldownUntil.delete(fp);
+    }
+  }
+}
+
+function isQuotaErrorText(errString: string): boolean {
+  return (
+    errString.includes('429') ||
+    errString.includes('Quota') ||
+    errString.includes('ResourceExhausted') ||
+    errString.includes('Too Many Requests') ||
+    errString.includes('QUOTA_CIRCUIT_OPEN')
+  );
+}
+
+export class AiQuotaCircuitOpenError extends Error {
+  readonly code = 'QUOTA_CIRCUIT_OPEN';
+  readonly retryAfterSeconds: number;
+
+  constructor(retryAfterSeconds: number) {
+    super(
+      `Gemini quota circuit breaker open; retry after ${retryAfterSeconds}s`
+    );
+    this.name = 'AiQuotaCircuitOpenError';
+    this.retryAfterSeconds = Math.max(1, retryAfterSeconds);
+  }
+}
+
+export function markKeyQuotaCooldown(
+  apiKey: string,
+  cooldownMs = DEFAULT_QUOTA_COOLDOWN_MS,
+  now = Date.now()
+): void {
+  if (!apiKey) return;
+  pruneExpiredCooldowns(now);
+  const boundedMs = Math.max(1_000, Math.min(300_000, cooldownMs));
+  keyCooldownUntil.set(fingerprintKey(apiKey), now + boundedMs);
+}
+
+export function getAiCircuitStatus(now = Date.now()): {
+  open: boolean;
+  configuredKeys: number;
+  cooledDownKeys: number;
+  retryAfterSeconds: number;
+} {
+  pruneExpiredCooldowns(now);
+  const configuredKeys = apiManager.getKeysLength();
+  if (configuredKeys === 0) {
+    return {
+      open: false,
+      configuredKeys: 0,
+      cooledDownKeys: 0,
+      retryAfterSeconds: 0,
+    };
+  }
+  const cooledDownKeys = Math.min(configuredKeys, keyCooldownUntil.size);
+  const allOpen =
+    keyCooldownUntil.size > 0 && cooledDownKeys >= configuredKeys;
+  let retryAfterSeconds = 0;
+  if (allOpen) {
+    let earliestExpiry = Infinity;
+    for (const until of keyCooldownUntil.values()) {
+      if (until < earliestExpiry) earliestExpiry = until;
+    }
+    if (Number.isFinite(earliestExpiry) && earliestExpiry > now) {
+      retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((earliestExpiry - now) / 1000)
+      );
+    }
+  }
+  return {
+    open: allOpen,
+    configuredKeys,
+    cooledDownKeys,
+    retryAfterSeconds,
+  };
+}
+
+export function resetAiQuotaCircuitForTesting(): void {
+  keyCooldownUntil.clear();
+}
+
+function selectActiveNonCooledKey(now = Date.now()): string {
+  pruneExpiredCooldowns(now);
+  const totalKeys = apiManager.getKeysLength();
+  if (totalKeys <= 0) {
+    throw new Error('Missing API Key');
+  }
+
+  let earliestCooldownUntil = Infinity;
+  for (let i = 0; i < totalKeys; i++) {
+    const candidate = apiManager.getCurrentKey();
+    if (!candidate) break;
+    const until = keyCooldownUntil.get(fingerprintKey(candidate));
+    if (!until || until <= now) {
+      return candidate;
+    }
+    if (until < earliestCooldownUntil) {
+      earliestCooldownUntil = until;
+    }
+    if (totalKeys > 1) {
+      apiManager.nextKey();
+    }
+  }
+
+  const waitSec = Number.isFinite(earliestCooldownUntil)
+    ? Math.max(1, Math.ceil((earliestCooldownUntil - now) / 1000))
+    : 30;
+  throw new AiQuotaCircuitOpenError(waitSec);
+}
 
 export function getCachedAiClient(apiKey: string): GoogleGenAI {
   let client = aiClientCache.get(apiKey);
@@ -30,6 +153,9 @@ export async function generateContentWithRetry(
   options: Omit<GenerateContentParameters, 'model'> & { model?: string },
   timeoutMs = 20000
 ): Promise<RetriedGenerateContentResponse> {
+  // Fail fast if every configured key is already inside a 429 cooldown window
+  selectActiveNonCooledKey();
+
   let attempts = 0;
   const maxRetries = Math.max(3, Math.min(6, apiManager.getKeysLength() * 2 + 1));
   const deadlineAt = Date.now() + Math.max(timeoutMs + 3000, 22000);
@@ -43,10 +169,10 @@ export async function generateContentWithRetry(
 
   while (attempts < maxRetries && Date.now() < deadlineAt) {
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    let activeKey = '';
     try {
-      const apiKey = apiManager.getCurrentKey();
-      if (!apiKey) throw new Error('Missing API Key');
-      const ai = getCachedAiClient(apiKey);
+      activeKey = selectActiveNonCooledKey();
+      const ai = getCachedAiClient(activeKey);
 
       const currentModel = modelsToTry[attempts % modelsToTry.length];
       const controller = new AbortController();
@@ -90,9 +216,20 @@ export async function generateContentWithRetry(
       return res;
     } catch (error: unknown) {
       if (timeoutId) clearTimeout(timeoutId);
+      if (error instanceof AiQuotaCircuitOpenError) {
+        throw error;
+      }
       const errMsg = error instanceof Error ? error.message : String(error || '');
       const errString = errMsg.slice(0, 800);
       attempts++;
+
+      if (isQuotaErrorText(errString) && activeKey) {
+        markKeyQuotaCooldown(activeKey);
+        const circuit = getAiCircuitStatus();
+        if (circuit.open || apiManager.getKeysLength() <= 1) {
+          throw error;
+        }
+      }
 
       if (attempts >= maxRetries || apiManager.getKeysLength() === 0 || Date.now() >= deadlineAt) {
         throw error;
@@ -110,20 +247,7 @@ export async function generateContentWithRetry(
         errString.includes('Request timeout')
       ) {
         continue;
-      } else if (
-        errString.includes('429') ||
-        errString.includes('Quota') ||
-        errString.includes('ResourceExhausted') ||
-        errString.includes('Too Many Requests') ||
-        errString.includes('503')
-      ) {
-        // When only one key is configured and quota is exhausted, fail fast instead of burning retries
-        if (
-          apiManager.getKeysLength() <= 1 &&
-          (errString.includes('Quota') || errString.includes('ResourceExhausted'))
-        ) {
-          throw error;
-        }
+      } else if (isQuotaErrorText(errString) || errString.includes('503')) {
         apiManager.nextKey();
         await new Promise((r) => setTimeout(r, 800));
       } else {
@@ -139,7 +263,18 @@ export function classifyAiError(error: unknown): {
   quotaExceeded: boolean;
   code: string;
   userMessage: string;
+  retryAfterSeconds?: number;
 } {
+  if (error instanceof AiQuotaCircuitOpenError) {
+    return {
+      status: 429,
+      quotaExceeded: true,
+      code: 'QUOTA_CIRCUIT_OPEN',
+      retryAfterSeconds: error.retryAfterSeconds,
+      userMessage: `Gemini API quota cooldown active after repeated rate-limit responses. Please wait ~${error.retryAfterSeconds}s and retry.`,
+    };
+  }
+
   let serialized = '';
   try {
     serialized =
@@ -157,16 +292,13 @@ export function classifyAiError(error: unknown): {
         : String(error || '');
   const errString = `${errMessage} ${serialized}`;
 
-  if (
-    errString.includes('429') ||
-    errString.includes('Quota') ||
-    errString.includes('ResourceExhausted') ||
-    errString.includes('Too Many Requests')
-  ) {
+  if (isQuotaErrorText(errString)) {
+    const circuit = getAiCircuitStatus();
     return {
       status: 429,
       quotaExceeded: true,
       code: 'QUOTA_EXCEEDED',
+      retryAfterSeconds: circuit.retryAfterSeconds || 45,
       userMessage:
         'Gemini API free tier daily request limit (20 requests/day) exceeded. Please check https://aistudio.google.com/docs/rate-limits or retry after quota reset.',
     };

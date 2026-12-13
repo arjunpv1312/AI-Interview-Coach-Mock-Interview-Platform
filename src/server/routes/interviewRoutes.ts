@@ -141,6 +141,9 @@ export function registerInterviewRoutes(app: express.Express): void {
       const classified = classifyAiError(error);
       if (classified.quotaExceeded) {
         apiManager.nextKey();
+        if (classified.retryAfterSeconds) {
+          res.setHeader('Retry-After', String(classified.retryAfterSeconds));
+        }
       }
       const text =
         classified.status === 502
@@ -151,6 +154,7 @@ export function registerInterviewRoutes(app: express.Express): void {
         error: true,
         quotaExceeded: classified.quotaExceeded,
         code: classified.code,
+        retryAfterSeconds: classified.retryAfterSeconds,
         text,
       });
     }

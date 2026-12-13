@@ -115,5 +115,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **What Changed**: Introduced a FIFO promise-chain mutex (`withVaultLock`) serializing all public `CryptoVault` read-modify-write, rotation, session, and wipe operations to prevent concurrent index lost updates. Implemented `deleteVaultUser(email)` (with `deleteKeyFromIDB` cleanup and active session eviction) and exposed a confirmed **Delete Current Account** control in `SecurityView` alongside global wipe.
 - **Verification**: Covered by `tests/vault-concurrency.test.ts` (`compile_applet`, `lint_applet`, `npm test`).
 
+### `L3-4` — Server Quota Circuit Breaker, Correlation Tracing, Cookie Partitioning & Graceful Shutdown
+- **Files Modified / Created**: `src/server/aiService.ts`, `src/server/securityMiddleware.ts`, `src/server/routes/interviewRoutes.ts`, `src/server/routes/coachingRoutes.ts`, `server.ts`, `tests/server-reliability.test.ts`
+- **What Changed**: Added a SHA-256-fingerprinted Gemini quota cooldown map (`AiQuotaCircuitOpenError`, `getAiCircuitStatus`) that short-circuits outbound upstream calls across endpoints when all configured keys enter a 429 cooldown window and emits standard `Retry-After` headers. Added `X-Request-Id` correlation middleware (sanitizing caller IDs and logging 5xx metadata as structured JSON without secrets/bodies), a lightweight `GET /api/health` readiness probe, strict `req.socket.remoteAddress` loopback checks (preventing `Host: localhost` rate-limit spoofing), `Partitioned` on HTTPS `SameSite=None; Secure` session cookies, and clean `SIGTERM`/`SIGINT` HTTP/Vite server shutdown handling.
+- **Verification**: Covered by `tests/server-reliability.test.ts` alongside `compile_applet`, `lint_applet`, and `npm test`.
+
 
 

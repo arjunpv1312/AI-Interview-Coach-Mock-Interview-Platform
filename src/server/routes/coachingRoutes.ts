@@ -80,11 +80,15 @@ Respond ONLY in JSON format with:
       const classified = classifyAiError(err);
       if (classified.quotaExceeded) {
         apiManager.nextKey();
+        if (classified.retryAfterSeconds) {
+          res.setHeader('Retry-After', String(classified.retryAfterSeconds));
+        }
       }
       res.status(classified.status).json({
         error: true,
         quotaExceeded: classified.quotaExceeded,
         code: classified.code,
+        retryAfterSeconds: classified.retryAfterSeconds,
         message: classified.userMessage,
       });
     }
@@ -147,11 +151,15 @@ Respond ONLY in JSON format:
       const classified = classifyAiError(err);
       if (classified.quotaExceeded) {
         apiManager.nextKey();
+        if (classified.retryAfterSeconds) {
+          res.setHeader('Retry-After', String(classified.retryAfterSeconds));
+        }
       }
       res.status(classified.status).json({
         error: classified.userMessage,
         quotaExceeded: classified.quotaExceeded,
         code: classified.code,
+        retryAfterSeconds: classified.retryAfterSeconds,
       });
     }
   });
@@ -215,11 +223,15 @@ Return ONLY valid JSON matching this schema.`;
       const classified = classifyAiError(err);
       if (classified.quotaExceeded) {
         apiManager.nextKey();
+        if (classified.retryAfterSeconds) {
+          res.setHeader('Retry-After', String(classified.retryAfterSeconds));
+        }
       }
       res.status(classified.status).json({
         error: classified.userMessage,
         quotaExceeded: classified.quotaExceeded,
         code: classified.code,
+        retryAfterSeconds: classified.retryAfterSeconds,
       });
     }
   });
