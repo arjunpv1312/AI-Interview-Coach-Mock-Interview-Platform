@@ -1,27 +1,14 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { ChatMessage, InterviewConfig, InterviewPhase } from '../types';
+import { ChatMessage, InterviewConfig } from '../types';
 import {
   getCompanyPlaybook,
   getLevelCalibration,
 } from '../lib/interviewPlaybooks';
-import {
-  DifficultyOrchestrator,
-  TierShiftDirection,
-} from '../lib/DifficultyOrchestrator';
-import {
-  PrewarmedTurnResult,
-  clearPrewarmedOpeningTurn,
-  getPrewarmSnapshot,
-  markQuotaCooldown,
-  peekOrStartPrewarmedOpeningTurn,
-} from '../lib/interviewPrewarm';
-import { apiFetch } from '../lib/sessionToken';
+import { getPrewarmSnapshot } from '../lib/interviewPrewarm';
 import { useSpeechSynthesis } from '../hooks/useSpeechSynthesis';
 import { useAudioVisualizer } from '../hooks/useAudioVisualizer';
-import {
-  ConnectionPhase,
-  LiveInterviewerStage,
-} from './live/LiveInterviewerStage';
+import { getNowMs, useLiveTurnController } from '../hooks/useLiveTurnController';
+import { LiveInterviewerStage } from './live/LiveInterviewerStage';
 import { LiveResumeDrawer } from './live/LiveResumeDrawer';
 import { LiveMediaTranscriptPane } from './live/LiveMediaTranscriptPane';
 import { LiveScratchpadControlsPane } from './live/LiveScratchpadControlsPane';
@@ -73,12 +60,6 @@ interface LiveInterviewViewProps {
   onCancel: () => void;
 }
 
-function getNowMs(): number {
-  return typeof performance !== 'undefined' && typeof performance.now === 'function'
-    ? performance.now()
-    : Date.now();
-}
-
 export function LiveInterviewView({
   config,
   onComplete,
@@ -87,29 +68,7 @@ export function LiveInterviewView({
   const playbook = getCompanyPlaybook(config.company);
   const calibration = getLevelCalibration(config.experience, config.difficulty);
   const silencePatienceMs = calibration.silencePatienceMs;
-  const initialPlan = DifficultyOrchestrator.orchestrate({
-    company: config.company,
-    role: config.role,
-    experienceYears: config.experience,
-    roundType: config.type,
-    userDifficulty: config.difficulty,
-    strictMode: Boolean(config.strictMode),
-  });
 
-  const [baseTier] = useState<number>(initialPlan.baseTier);
-  const [activeTier, setActiveTier] = useState<number>(initialPlan.tier);
-  const [peakTier, setPeakTier] = useState<number>(initialPlan.tier);
-  const [tierShift, setTierShift] = useState<TierShiftDirection>('steady');
-  const [interviewPhase, setInterviewPhase] = useState<InterviewPhase>('Warm-Up');
-
-  const [connectionPhase, setConnectionPhase] = useState<ConnectionPhase>(() => {
-    const snap = getPrewarmSnapshot(config);
-    return snap.exists && snap.status === 'resolved'
-      ? 'preparing-to-start'
-      : 'waiting-for-connection';
-  });
-
-  const [history, setHistory] = useState<ChatMessage[]>([]);
   const [timeLeft, setTimeLeft] = useState(
     () => calibration.recommendedMinutes * 60
   );
@@ -122,13 +81,9 @@ export function LiveInterviewView({
   const [scratchpadText, setScratchpadText] = useState('');
   const [attachScratchpad, setAttachScratchpad] = useState(true);
 
-  const [isThinking, setIsThinking] = useState(true);
-  const [openingError, setOpeningError] = useState<string | null>(null);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
-  const [turnCount, setTurnCount] = useState(1);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
-  const [errorToast, setErrorToast] = useState('');
   const [webcamError, setWebcamError] = useState(false);
   const [webcamErrorMessage, setWebcamErrorMessage] = useState('');
 
@@ -143,11 +98,9 @@ export function LiveInterviewView({
   const [voiceGender, setVoiceGender] = useState<'male' | 'female'>('female');
 
   const mountTimestampRef = useRef<number>(getNowMs());
-  const historyRef = useRef<ChatMessage[]>([]);
   const strictModeRef = useRef(Boolean(config.strictMode));
   const isMicOnRef = useRef(true);
   const isThinkingRef = useRef(true);
-  const isSubmittingRef = useRef(false);
   const isRecognizingRef = useRef(false);
   const answerTextRef = useRef('');
   const scratchpadTextRef = useRef('');
@@ -155,16 +108,12 @@ export function LiveInterviewView({
   const attachScratchpadRef = useRef(true);
   const persistedTranscriptRef = useRef('');
   const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const errorToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const transcriptTextareaRef = useRef<HTMLTextAreaElement>(null);
   const liveTranscriptEndRef = useRef<HTMLDivElement>(null);
   const visualizerCanvasRef = useRef<HTMLCanvasElement>(null);
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const webcamStreamRef = useRef<MediaStream | null>(null);
-  const openingPromiseRef = useRef<Promise<PrewarmedTurnResult | null> | null>(
-    null
-  );
   const isUnmountedRef = useRef(false);
   const hasAutoCompletedRef = useRef(false);
 
@@ -221,6 +170,44 @@ export function LiveInterviewView({
     [config.company, config.role, config.type]
   );
 
+  const {
+    baseTier,
+    activeTier,
+    peakTier,
+    tierShift,
+    interviewPhase,
+    connectionPhase,
+    history,
+    isThinking,
+    isSubmittingRef,
+    openingError,
+    turnCount,
+    errorToast,
+    retryOpeningQuestion,
+    submitCandidateInteraction,
+    handleStuck,
+    repeatLastAudio,
+    abortActiveRequests,
+  } = useLiveTurnController({
+    config,
+    strictModeRef,
+    isUnmountedRef,
+    isThinkingRef,
+    recognitionRef,
+    isMicOnRef,
+    isRecognizingRef,
+    answerTextRef,
+    setAnswerText,
+    persistedTranscriptRef,
+    scratchpadTextRef,
+    scratchpadModeRef,
+    attachScratchpadRef,
+    silenceTimerRef,
+    speakText,
+    stopSpeech,
+    logTransition,
+  });
+
   useEffect(() => {
     isUnmountedRef.current = false;
     logTransition('Mounted live interview workspace', {
@@ -228,16 +215,9 @@ export function LiveInterviewView({
     });
     return () => {
       isUnmountedRef.current = true;
-      if (errorToastTimerRef.current) {
-        clearTimeout(errorToastTimerRef.current);
-      }
       logTransition('Unmounted live interview workspace');
     };
   }, [config, logTransition]);
-
-  useEffect(() => {
-    historyRef.current = history;
-  }, [history]);
 
   useEffect(() => {
     strictModeRef.current = strictMode;
@@ -335,385 +315,6 @@ export function LiveInterviewView({
     setCameraEnabled(true);
   };
 
-  const buildInteractPayload = useCallback(
-    (currentHistory: ChatMessage[]) => ({
-      company: config.company,
-      role: config.role,
-      type: config.type,
-      difficulty: config.difficulty,
-      experience: config.experience,
-      resumeProfile: config.resumeProfile || null,
-      startWithResume: config.startWithResume !== false,
-      strictMode: strictModeRef.current,
-      focusTopics: config.focusTopics || '',
-      history: currentHistory,
-    }),
-    [config]
-  );
-
-  const postInteractWithRetry = useCallback(
-    async (
-      currentHistory: ChatMessage[],
-      maxAttempts = 2
-    ): Promise<PrewarmedTurnResult> => {
-      let lastErr: unknown = null;
-      for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        const started = getNowMs();
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 24000);
-        try {
-          logTransition('Dispatching /api/interact request', {
-            attempt: attempt + 1,
-            historyLength: currentHistory.length,
-          });
-          const res = await apiFetch('/api/interact', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(buildInteractPayload(currentHistory)),
-            signal: controller.signal,
-          });
-          clearTimeout(timer);
-          const durationMs = Math.round(getNowMs() - started);
-          const textResponse = await res.text();
-          try {
-            const parsed = JSON.parse(textResponse) as PrewarmedTurnResult;
-            logTransition('Received /api/interact response', {
-              status: res.status,
-              durationMs,
-              phase: parsed?.phase,
-              difficultyTier: parsed?.difficultyTier,
-              hasError: Boolean(parsed?.error),
-            });
-            if (res.status === 429 || parsed?.quotaExceeded) {
-              markQuotaCooldown();
-              return { ...parsed, error: true, quotaExceeded: true };
-            }
-            if (!res.ok) {
-              return {
-                ...parsed,
-                error: true,
-                text:
-                  parsed?.text ||
-                  'Unable to reach the AI interviewer right now. Please retry.',
-              };
-            }
-            return parsed;
-          } catch {
-            logTransition('Failed parsing /api/interact JSON', {
-              status: res.status,
-              durationMs,
-            });
-            return {
-              error: true,
-              text: "I'm having trouble connecting to the server. Please try again.",
-            };
-          }
-        } catch (err: unknown) {
-          clearTimeout(timer);
-          lastErr = err;
-          logTransition('Network error on /api/interact', {
-            attempt: attempt + 1,
-            message: err instanceof Error ? err.message : String(err),
-          });
-          if (attempt < maxAttempts - 1) {
-            await new Promise((r) => setTimeout(r, 450));
-          }
-        }
-      }
-      throw lastErr || new Error('Connection timed out');
-    },
-    [buildInteractPayload, logTransition]
-  );
-
-  const syncAdaptiveTierFromResponse = useCallback(
-    (
-      data: {
-        difficultyTier?: number;
-        tierShift?: TierShiftDirection;
-        phase?: InterviewPhase;
-      },
-      currentHistory: ChatMessage[]
-    ) => {
-      const localPlan = DifficultyOrchestrator.orchestrate({
-        company: config.company,
-        role: config.role,
-        experienceYears: config.experience,
-        roundType: config.type,
-        userDifficulty: config.difficulty,
-        strictMode: strictModeRef.current,
-        history: currentHistory,
-      });
-      const resolvedTier =
-        typeof data.difficultyTier === 'number'
-          ? data.difficultyTier
-          : localPlan.tier;
-      setActiveTier(resolvedTier);
-      setPeakTier((prev) => Math.max(prev, resolvedTier));
-      setTierShift(data.tierShift || localPlan.tierShift);
-      setInterviewPhase(data.phase || localPlan.phase);
-    },
-    [config]
-  );
-
-  const isErrorResponsePayload = (data: PrewarmedTurnResult | null) => {
-    if (!data || !data.text) return true;
-    return Boolean(
-      data.error ||
-        data.quotaExceeded ||
-        data.text.includes('having a technical issue') ||
-        data.text.includes('high load') ||
-        data.text.includes('API key is missing') ||
-        data.text.includes('Gemini API Key')
-    );
-  };
-
-  const speakTextRef = useRef(speakText);
-  speakTextRef.current = speakText;
-  const postInteractWithRetryRef = useRef(postInteractWithRetry);
-  postInteractWithRetryRef.current = postInteractWithRetry;
-  const syncAdaptiveTierFromResponseRef = useRef(syncAdaptiveTierFromResponse);
-  syncAdaptiveTierFromResponseRef.current = syncAdaptiveTierFromResponse;
-  const logTransitionRef = useRef(logTransition);
-  logTransitionRef.current = logTransition;
-
-  // StrictMode-safe opening question loader
-  useEffect(() => {
-    let cancelled = false;
-    const prewarmSnap = getPrewarmSnapshot(config);
-
-    if (historyRef.current.length > 0) {
-      setIsThinking(false);
-      isThinkingRef.current = false;
-      setConnectionPhase('active');
-      logTransitionRef.current(
-        'History already populated; skipping opening fetch',
-        { historyLength: historyRef.current.length }
-      );
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    const initialConnState: ConnectionPhase =
-      prewarmSnap.exists && prewarmSnap.status === 'resolved'
-        ? 'preparing-to-start'
-        : 'waiting-for-connection';
-    setConnectionPhase(initialConnState);
-    logTransitionRef.current(`State transition -> ${initialConnState}`, {
-      prewarmStatus: prewarmSnap.status,
-      prewarmAgeMs: prewarmSnap.ageMs,
-    });
-
-    const stagePromotionTimer = setTimeout(() => {
-      if (
-        !cancelled &&
-        isThinkingRef.current &&
-        historyRef.current.length === 0
-      ) {
-        setConnectionPhase((prev) => {
-          if (prev === 'waiting-for-connection') {
-            logTransitionRef.current('State transition -> preparing-to-start', {
-              reason: 'Opening turn generation in progress',
-            });
-            return 'preparing-to-start';
-          }
-          return prev;
-        });
-      }
-    }, 1200);
-
-    if (!openingPromiseRef.current) {
-      const fetchStart = getNowMs();
-      logTransitionRef.current('Initiating shared openingPromiseRef', {
-        prewarmExists: prewarmSnap.exists,
-        prewarmStatus: prewarmSnap.status,
-      });
-      openingPromiseRef.current = (async () => {
-        try {
-          const prewarmed = await peekOrStartPrewarmedOpeningTurn(config);
-          if (
-            prewarmed &&
-            prewarmed.text &&
-            !isErrorResponsePayload(prewarmed)
-          ) {
-            logTransitionRef.current('Prewarmed opening turn succeeded', {
-              waitMs: Math.round(getNowMs() - fetchStart),
-              phase: prewarmed.phase,
-            });
-            return prewarmed;
-          }
-          logTransitionRef.current(
-            'Prewarmed opening turn unusable; falling back to direct POST',
-            {
-              prewarmError: prewarmed?.error,
-              prewarmText: prewarmed?.text?.slice(0, 60),
-            }
-          );
-        } catch (err: unknown) {
-          logTransitionRef.current(
-            'Prewarm await threw; falling back to direct POST',
-            {
-              error: err instanceof Error ? err.message : String(err),
-            }
-          );
-        }
-        return postInteractWithRetryRef.current([]);
-      })();
-    } else {
-      logTransitionRef.current(
-        'Re-attached cleanly to existing openingPromiseRef'
-      );
-    }
-
-    openingPromiseRef.current
-      .then((data) => {
-        clearTimeout(stagePromotionTimer);
-        if (cancelled || isUnmountedRef.current) {
-          logTransitionRef.current(
-            'Opening promise settled after effect cleanup; ignored cleanly'
-          );
-          return;
-        }
-        clearPrewarmedOpeningTurn(config);
-
-        if (isErrorResponsePayload(data)) {
-          openingPromiseRef.current = null;
-          const msg =
-            data?.text ||
-            'Could not generate the opening question. Click Retry below to start.';
-          logTransitionRef.current(
-            'State transition -> error (invalid/error opening payload)',
-            {
-              message: msg,
-              quotaExceeded: data?.quotaExceeded,
-            }
-          );
-          setConnectionPhase('error');
-          setOpeningError(msg);
-          setErrorToast(msg);
-          setIsThinking(false);
-          isThinkingRef.current = false;
-          return;
-        }
-
-        const totalArrivalMs = Math.round(getNowMs() - mountTimestampRef.current);
-        logTransitionRef.current(
-          'State transition -> active (first question arrived)',
-          {
-            firstQuestionArrivalMs: totalArrivalMs,
-            difficultyTier: data?.difficultyTier,
-            phase: data?.phase,
-            questionPreview: data?.text?.slice(0, 80),
-          }
-        );
-
-        setConnectionPhase('active');
-        setOpeningError(null);
-        setErrorToast('');
-        syncAdaptiveTierFromResponseRef.current(data!, []);
-        const questionText = data!.text!.trim();
-        const aiMessage: ChatMessage = {
-          role: 'interviewer',
-          text: questionText,
-          phase: data?.phase || 'Warm-Up',
-        };
-        setHistory((prev) => (prev.length === 0 ? [aiMessage] : prev));
-        setIsThinking(false);
-        isThinkingRef.current = false;
-        speakTextRef.current(questionText);
-      })
-      .catch((err: unknown) => {
-        clearTimeout(stagePromotionTimer);
-        if (cancelled || isUnmountedRef.current) return;
-        openingPromiseRef.current = null;
-        clearPrewarmedOpeningTurn(config);
-        const msg =
-          'Connection timed out while preparing the opening question. Click Retry to start.';
-        logTransitionRef.current(
-          'State transition -> error (opening promise rejected)',
-          {
-            error: err instanceof Error ? err.message : String(err),
-          }
-        );
-        setConnectionPhase('error');
-        setOpeningError(msg);
-        setErrorToast(msg);
-        setIsThinking(false);
-        isThinkingRef.current = false;
-      });
-
-    return () => {
-      cancelled = true;
-      clearTimeout(stagePromotionTimer);
-    };
-  }, [config]);
-
-  const retryOpeningQuestion = async () => {
-    const retryStarted = getNowMs();
-    logTransition('User triggered Retry Opening Question');
-    clearPrewarmedOpeningTurn(config);
-    openingPromiseRef.current = null;
-    setOpeningError(null);
-    setErrorToast('');
-    setConnectionPhase('waiting-for-connection');
-    setIsThinking(true);
-    isThinkingRef.current = true;
-
-    const retryPromoteTimer = setTimeout(() => {
-      if (!isUnmountedRef.current && isThinkingRef.current) {
-        setConnectionPhase('preparing-to-start');
-      }
-    }, 900);
-
-    try {
-      const data = await postInteractWithRetry([]);
-      clearTimeout(retryPromoteTimer);
-      if (isUnmountedRef.current) return;
-      if (isErrorResponsePayload(data)) {
-        const msg =
-          data?.text || 'Still unable to reach the AI interviewer. Please retry.';
-        logTransition('Retry failed with error payload', {
-          retryElapsedMs: Math.round(getNowMs() - retryStarted),
-          msg,
-        });
-        setConnectionPhase('error');
-        setOpeningError(msg);
-        setErrorToast(msg);
-        setIsThinking(false);
-        isThinkingRef.current = false;
-        return;
-      }
-
-      logTransition('Retry succeeded -> active', {
-        retryElapsedMs: Math.round(getNowMs() - retryStarted),
-        phase: data.phase,
-        difficultyTier: data.difficultyTier,
-      });
-      setConnectionPhase('active');
-      syncAdaptiveTierFromResponse(data, []);
-      const questionText = data.text!.trim();
-      setHistory([
-        { role: 'interviewer', text: questionText, phase: data.phase || 'Warm-Up' },
-      ]);
-      setIsThinking(false);
-      isThinkingRef.current = false;
-      speakText(questionText);
-    } catch (err: unknown) {
-      clearTimeout(retryPromoteTimer);
-      if (isUnmountedRef.current) return;
-      logTransition('Retry request threw error', {
-        retryElapsedMs: Math.round(getNowMs() - retryStarted),
-        error: err instanceof Error ? err.message : String(err),
-      });
-      const msg = 'Connection interrupted while loading the opening question.';
-      setConnectionPhase('error');
-      setOpeningError(msg);
-      setErrorToast(msg);
-      setIsThinking(false);
-      isThinkingRef.current = false;
-    }
-  };
-
   useEffect(() => {
     if (transcriptTextareaRef.current) {
       transcriptTextareaRef.current.scrollTop =
@@ -756,141 +357,6 @@ export function LiveInterviewView({
   useEffect(() => {
     answerTextRef.current = answerText;
   }, [answerText]);
-
-  const submitCandidateInteraction = useCallback(
-    async (textOverride?: string) => {
-      if (silenceTimerRef.current) {
-        clearTimeout(silenceTimerRef.current);
-        silenceTimerRef.current = null;
-      }
-
-      if (isSubmittingRef.current || isThinkingRef.current) return;
-
-      const rawSpoken = textOverride ?? answerTextRef.current;
-      const trimmedSpoken = rawSpoken.trim();
-      const attachedNotes =
-        !textOverride && attachScratchpadRef.current
-          ? scratchpadTextRef.current.trim()
-          : '';
-      const currentMode = scratchpadModeRef.current;
-
-      if (!trimmedSpoken && !attachedNotes) return;
-
-      stopSpeech();
-      isSubmittingRef.current = true;
-
-      if (isMicOnRef.current && isRecognizingRef.current) {
-        try {
-          recognitionRef.current?.stop();
-        } catch {
-          // ignore
-        }
-        isRecognizingRef.current = false;
-      }
-
-      const previousHistory = historyRef.current;
-      const currentMessage: ChatMessage = {
-        role: 'candidate',
-        text:
-          trimmedSpoken ||
-          `Shared ${currentMode === 'code' ? 'code' : 'notes'} in scratchpad.`,
-        ...(attachedNotes
-          ? { scratchpad: attachedNotes, scratchpadMode: currentMode }
-          : {}),
-      };
-      const newHistory = [...previousHistory, currentMessage];
-
-      logTransition('Submitting candidate turn', {
-        turnNumber: turnCount + 1,
-        spokenLength: trimmedSpoken.length,
-        hasScratchpad: Boolean(attachedNotes),
-        scratchpadMode: attachedNotes ? currentMode : undefined,
-      });
-
-      setHistory(newHistory);
-      historyRef.current = newHistory;
-      if (!textOverride) {
-        setAnswerText('');
-        persistedTranscriptRef.current = '';
-      }
-      setIsThinking(true);
-      isThinkingRef.current = true;
-      setTurnCount((prev) => prev + 1);
-      setErrorToast('');
-
-      try {
-        const data = await postInteractWithRetry(newHistory);
-        if (isUnmountedRef.current) return;
-
-        if (isErrorResponsePayload(data)) {
-          setHistory(previousHistory);
-          historyRef.current = previousHistory;
-          if (!textOverride) {
-            setAnswerText(rawSpoken);
-            persistedTranscriptRef.current = rawSpoken;
-          }
-          setErrorToast(
-            data.text || 'API connection failed. Please try submitting again.'
-          );
-          if (errorToastTimerRef.current) {
-            clearTimeout(errorToastTimerRef.current);
-          }
-          errorToastTimerRef.current = setTimeout(() => {
-            if (!isUnmountedRef.current) setErrorToast('');
-          }, 5000);
-        } else {
-          syncAdaptiveTierFromResponse(data, newHistory);
-          const replyText = (
-            data.text || 'Walk me through how that behaves under edge cases.'
-          ).trim();
-          const aiMessage: ChatMessage = {
-            role: 'interviewer',
-            text: replyText,
-            phase: data.phase,
-          };
-          const updated = [...newHistory, aiMessage];
-          setHistory(updated);
-          historyRef.current = updated;
-          speakText(replyText);
-        }
-      } catch (e: unknown) {
-        if (isUnmountedRef.current) return;
-        console.warn(
-          '[LiveInterview] Interaction request failed:',
-          e instanceof Error ? e.message : e
-        );
-        setHistory(previousHistory);
-        historyRef.current = previousHistory;
-        if (!textOverride) {
-          setAnswerText(rawSpoken);
-          persistedTranscriptRef.current = rawSpoken;
-        }
-        setErrorToast(
-          'Temporary network interruption. Your answer and scratchpad are preserved—please click Send Response.'
-        );
-        if (errorToastTimerRef.current) {
-          clearTimeout(errorToastTimerRef.current);
-        }
-        errorToastTimerRef.current = setTimeout(() => {
-          if (!isUnmountedRef.current) setErrorToast('');
-        }, 6000);
-      } finally {
-        isSubmittingRef.current = false;
-        if (!isUnmountedRef.current) {
-          setIsThinking(false);
-          isThinkingRef.current = false;
-        }
-      }
-    },
-    [
-      logTransition,
-      postInteractWithRetry,
-      speakText,
-      stopSpeech,
-      syncAdaptiveTierFromResponse,
-      turnCount,
-    ]
-  );
 
   // Silence detection for auto-submit
   useEffect(() => {
@@ -1028,11 +494,13 @@ export function LiveInterviewView({
   useEffect(() => {
     if (timeLeft === 0 && !isThinking && !hasAutoCompletedRef.current) {
       hasAutoCompletedRef.current = true;
+      abortActiveRequests();
       stopSpeech();
       stopWebcamStream();
       onComplete(history, { baseTier, finalTier: activeTier, peakTier });
     }
   }, [
+    abortActiveRequests,
     timeLeft,
     isThinking,
     history,
@@ -1048,21 +516,6 @@ export function LiveInterviewView({
     const mins = Math.floor(seconds / 60);
     const secs = seconds % 60;
     return `${mins}:${secs.toString().padStart(2, '0')}`;
-  };
-
-  const handleStuck = () => {
-    submitCandidateInteraction(
-      "I'm unsure about that detail. Could you give me a quick hint or narrow down the constraint?"
-    );
-  };
-
-  const repeatLastAudio = () => {
-    const lastMsg = [...history]
-      .reverse()
-      .find((msg) => msg.role === 'interviewer');
-    if (lastMsg) {
-      speakText(lastMsg.text);
-    }
   };
 
   const handleScratchpadKeyDown = (
@@ -1167,6 +620,7 @@ export function LiveInterviewView({
             <button
               type="button"
               onClick={() => {
+                abortActiveRequests();
                 stopSpeech();
                 stopWebcamStream();
                 onCancel();
@@ -1178,6 +632,7 @@ export function LiveInterviewView({
             <button
               type="button"
               onClick={() => {
+                abortActiveRequests();
                 stopSpeech();
                 stopWebcamStream();
                 onComplete(history, {

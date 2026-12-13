@@ -140,5 +140,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **What Changed**: Extracted resume validation, Base64 encoding, `/api/parse-resume` upload lifecycle, and diagnostic log streaming from `SetupView.tsx` into `src/hooks/useResumeUpload.ts`. Added monotonic upload generation counters and persistent `AbortController` cleanup so superseding uploads, clicking `Remove`, or unmounting `SetupView` immediately cancels in-flight requests and prevents stale writes.
 - **Verification**: Covered by `tests/resume-upload.test.ts` alongside `compile_applet`, strict `lint_applet`, and `npm test`.
 
+### `L3-9` — Extracted `useLiveTurnController` Hook with Atomic Turn Rollback & Abort Cancellation
+- **Files Modified / Created**: `src/hooks/useLiveTurnController.ts`, `src/components/LiveInterviewView.tsx`, `tests/live-turn-controller.test.ts`
+- **What Changed**: Extracted the opening-question loader, `/api/interact` retry transport, and candidate turn submission state machine from `LiveInterviewView.tsx` into `src/hooks/useLiveTurnController.ts` (~500 lines removed from the view component). Fixed optimistic `turnCount` drift on failed or errored turn submissions via `computeOptimisticTurnCommit` / `computeTurnRollback`, and chained a session-level `AbortController` through `executeInteractWithRetry` and `sleepWithAbort` so `Discard`, `End & Evaluate`, timer auto-complete, or unmount immediately abort both active HTTP requests and retry backoff sleeps.
+- **Verification**: Covered by `tests/live-turn-controller.test.ts` alongside `compile_applet`, strict `lint_applet`, and `npm test`.
+
 
 
