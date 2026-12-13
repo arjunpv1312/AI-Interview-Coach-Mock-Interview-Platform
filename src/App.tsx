@@ -588,6 +588,7 @@ export default function App() {
                 <SuggestionsView
                   user={user}
                   onNavigate={setView}
+                  onUpdateUser={handleUpdateUser}
                   onLaunchTopic={launchSetupWithPrefill}
                 />
               </motion.div>

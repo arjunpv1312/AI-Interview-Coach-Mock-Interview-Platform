@@ -94,6 +94,7 @@ export interface User {
   resumeProfile?: ResumeProfile | null;
   authProvider?: 'email' | 'google' | 'github' | 'guest' | 'demo';
   bookmarkedQuestionIds?: string[];
+  cachedInsights?: CachedInsightsEntry | null;
 }
 
 export type ExperienceTier =
@@ -187,6 +188,12 @@ export interface InsightsData {
   weaknesses: string[];
   studyPlan: StudyPlanItem[];
   overallAdvice: string;
+}
+
+export interface CachedInsightsEntry {
+  fingerprint: string;
+  generatedAt: string;
+  data: InsightsData;
 }
 
 export interface InterviewSession {

@@ -1,5 +1,9 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { InsightsData, InterviewConfig, User, ViewState } from '../types';
+import {
+  computeInsightsFingerprint,
+  resolveValidCachedInsights,
+} from '../lib/prepAnalytics';
 import { apiFetch } from '../lib/sessionToken';
 import {
   ArrowLeft,
@@ -17,19 +21,28 @@ import { motion } from 'motion/react';
 interface SuggestionsViewProps {
   user: User;
   onNavigate: (view: ViewState) => void;
+  onUpdateUser?: (updates: Partial<User>) => Promise<void> | void;
   onLaunchTopic?: (prefill: Partial<InterviewConfig>) => void;
 }
 
 export function SuggestionsView({
   user,
   onNavigate,
+  onUpdateUser,
   onLaunchTopic,
 }: SuggestionsViewProps) {
-  const [loading, setLoading] = useState(true);
-  const [data, setData] = useState<InsightsData | null>(null);
+  const fingerprint = useMemo(() => computeInsightsFingerprint(user), [user]);
+  const initialCached = resolveValidCachedInsights(user);
+
+  const [loading, setLoading] = useState(!initialCached);
+  const [data, setData] = useState<InsightsData | null>(
+    initialCached ? initialCached.data : null
+  );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const isMountedRef = useRef(true);
+  const userRef = useRef(user);
+  userRef.current = user;
 
   const fetchInsights = useCallback(async () => {
     abortRef.current?.abort();
@@ -45,17 +58,19 @@ export function SuggestionsView({
     setErrorMessage(null);
 
     try {
+      const currentUser = userRef.current;
+      const activeFingerprint = computeInsightsFingerprint(currentUser);
       const userDetails = `
-        Name: ${user.fullName}
-        Total Interviews: ${user.totalInterviews}
-        Average Score: ${user.averageScore}
-        Score Trajectory: ${user.scoreHistory ? user.scoreHistory.join(', ') : 'None'}
+        Name: ${currentUser.fullName}
+        Total Interviews: ${currentUser.totalInterviews}
+        Average Score: ${currentUser.averageScore}
+        Score Trajectory: ${currentUser.scoreHistory ? currentUser.scoreHistory.join(', ') : 'None'}
       `;
 
       let historyStr =
         'No past sessions yet. Focus guidance on the candidate resume and core interview readiness.';
-      if (user.pastSessions && user.pastSessions.length > 0) {
-        historyStr = user.pastSessions
+      if (currentUser.pastSessions && currentUser.pastSessions.length > 0) {
+        historyStr = currentUser.pastSessions
           .slice(0, 5)
           .map(
             (s) =>
@@ -70,7 +85,7 @@ export function SuggestionsView({
         body: JSON.stringify({
           userDetails,
           historyStr,
-          resumeProfile: user.resumeProfile || null,
+          resumeProfile: currentUser.resumeProfile || null,
         }),
         signal: controller.signal,
       });
@@ -93,8 +108,16 @@ export function SuggestionsView({
                 : 'Could not generate coaching insights right now.';
         throw new Error(msg);
       }
+
       if (isMountedRef.current) {
         setData(result);
+        void onUpdateUser?.({
+          cachedInsights: {
+            fingerprint: activeFingerprint,
+            generatedAt: new Date().toISOString(),
+            data: result,
+          },
+        });
       }
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError' && !timedOut) return;
@@ -114,16 +137,23 @@ export function SuggestionsView({
         setLoading(false);
       }
     }
-  }, [user]);
+  }, [onUpdateUser]);
 
   useEffect(() => {
     isMountedRef.current = true;
-    fetchInsights();
+    const validCached = resolveValidCachedInsights(userRef.current);
+    if (validCached && validCached.fingerprint === fingerprint) {
+      setData(validCached.data);
+      setErrorMessage(null);
+      setLoading(false);
+    } else {
+      void fetchInsights();
+    }
     return () => {
       isMountedRef.current = false;
       abortRef.current?.abort();
     };
-  }, [fetchInsights]);
+  }, [fingerprint, fetchInsights]);
 
   return (
     <div className="max-w-5xl mx-auto space-y-6 pb-12">
@@ -157,7 +187,7 @@ export function SuggestionsView({
 
         <button
           type="button"
-          onClick={fetchInsights}
+          onClick={() => void fetchInsights()}
           disabled={loading}
           className="flex items-center gap-2 px-4 py-2.5 bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold rounded-xl transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
         >
@@ -206,7 +236,7 @@ export function SuggestionsView({
           </div>
           <button
             type="button"
-            onClick={fetchInsights}
+            onClick={() => void fetchInsights()}
             className="px-4 py-2 rounded-lg bg-white dark:bg-black border border-rose-500/40 text-xs font-semibold text-[#140f1f] dark:text-white cursor-pointer"
           >
             Retry

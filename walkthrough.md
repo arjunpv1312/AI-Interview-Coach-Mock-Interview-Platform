@@ -130,5 +130,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **What Changed**: Created a curated AI adversarial regression suite (`tests/ai-eval-harness.test.ts`) validating prompt injection & zero-width delimiter escape neutralization, malformed/polluted JSON recovery, rubric boundary clamping, and tier calibration monotonicity across `0–25+` years and guardrails. During harness authoring, discovered and fixed zero-width delimiter bypasses (`\u200B–\u200D`, `\uFEFF`) in `sanitizeForPrompt` / `coerceString` and hardened `isSafeHttpsExternalUrl` against embedded URL credentials, IPv4-mapped IPv6 addresses (`::ffff:...`), IPv6 link-local/ULA/unspecified (`fe80::`, `fc00::/7`, `::`), and CGNAT (`100.64.0.0/10`) SSRF vectors.
 - **Verification**: Full strict `tsc --noEmit` (`lint_applet`), production bundle (`compile_applet`), and `npm test` passing cleanly.
 
+### `L3-7` — Fingerprint-Cached AI Coaching Insights (`TD-08` Cost & Workflow Optimization)
+- **Files Modified / Created**: `src/types.ts`, `src/lib/prepAnalytics.ts`, `src/components/SuggestionsView.tsx`, `src/App.tsx`, `tests/insights-cache.test.ts`
+- **What Changed**: Added `CachedInsightsEntry` (`User.cachedInsights`) stored inside the encrypted `CryptoVault` user profile alongside `computeInsightsFingerprint(user)` and `resolveValidCachedInsights(user)`. Updated `SuggestionsView` to key its lifecycle on `fingerprint` (avoiding infinite re-fetch loops when persisting `cachedInsights`), reuse matching insights without issuing duplicate `/api/insights` Gemini requests on repeated visits, and invalidate automatically whenever interviews or resume profiles change (while preserving manual `Refresh Insights`).
+- **Verification**: Covered by `tests/insights-cache.test.ts` alongside strict `lint_applet`, `compile_applet`, and `npm test`.
+
 
 

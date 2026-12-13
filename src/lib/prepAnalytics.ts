@@ -1,4 +1,5 @@
 import {
+  CachedInsightsEntry,
   EvaluationResult,
   InterviewConfig,
   PastSession,
@@ -523,6 +524,76 @@ export function buildUpdatedUserAfterEvaluation(
     companiesInterviewed: companies,
     pastSessions: updatedSessions,
   };
+}
+
+function stableFnv1aHash(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+export function computeInsightsFingerprint(user: User): string {
+  const topSessions = (Array.isArray(user.pastSessions) ? user.pastSessions : [])
+    .slice(0, 5)
+    .map((s) => ({
+      id: s.id,
+      score: s.score,
+      company: s.company,
+      role: s.role,
+      isFallback: Boolean(s.isFallback),
+      improvements: Array.isArray(s.improvements) ? s.improvements.slice(0, 5) : [],
+    }));
+
+  const resume = user.resumeProfile
+    ? {
+        id: user.resumeProfile.id,
+        uploadedAt: user.resumeProfile.uploadedAt,
+        yearsExperience: user.resumeProfile.yearsExperience,
+        skills: Array.isArray(user.resumeProfile.skills)
+          ? user.resumeProfile.skills.slice(0, 20)
+          : [],
+        rawSummary:
+          typeof user.resumeProfile.rawSummary === 'string'
+            ? user.resumeProfile.rawSummary.slice(0, 240)
+            : '',
+      }
+    : null;
+
+  const canonical = JSON.stringify({
+    fullName: user.fullName || '',
+    totalInterviews: user.totalInterviews || 0,
+    averageScore: user.averageScore || 0,
+    scoreHistory: Array.isArray(user.scoreHistory) ? user.scoreHistory : [],
+    topSessions,
+    resume,
+  });
+
+  return `ins_${stableFnv1aHash(canonical)}_${canonical.length}`;
+}
+
+export function resolveValidCachedInsights(
+  user: User
+): CachedInsightsEntry | null {
+  const cached = user.cachedInsights;
+  if (!cached || typeof cached !== 'object') return null;
+  if (
+    typeof cached.fingerprint !== 'string' ||
+    cached.fingerprint !== computeInsightsFingerprint(user)
+  ) {
+    return null;
+  }
+  const d = cached.data;
+  if (
+    !d ||
+    typeof d !== 'object' ||
+    (!Array.isArray(d.strengths) && typeof d.overallAdvice !== 'string')
+  ) {
+    return null;
+  }
+  return cached;
 }
 
 
