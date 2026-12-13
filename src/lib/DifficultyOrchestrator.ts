@@ -275,6 +275,7 @@ function coerceString(value: unknown, fallback: string, maxLen = 120): string {
   if (typeof value !== 'string') return fallback;
   const cleaned = value
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
     .replace(/<\/?untrusted_[^>]*>/gi, '[delimiter]')
     .replace(/<\/?system[^>]*>/gi, '[delimiter]')
     .replace(/</g, '&lt;')

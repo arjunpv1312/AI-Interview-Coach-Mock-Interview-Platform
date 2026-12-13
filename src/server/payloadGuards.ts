@@ -14,6 +14,7 @@ export function sanitizeForPrompt(value: unknown, maxLen = 2000): string {
   if (typeof value !== 'string') return '';
   return value
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
     .replace(/<\/?untrusted_[^>]*>/gi, '[delimiter]')
     .replace(/<\/?system[^>]*>/gi, '[delimiter]')
     .replace(/</g, '&lt;')
@@ -133,27 +134,73 @@ export function decodeTextBuffer(buf: Buffer): string {
   return buf.toString('utf-8').replace(/^\uFEFF/, '');
 }
 
+function isPrivateOrLocalIpv4(ipv4: string): boolean {
+  const parts = ipv4.split('.');
+  if (parts.length !== 4) return false;
+  const nums = parts.map((p) => Number(p));
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  const [a, b] = nums;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
+
 export function isSafeHttpsExternalUrl(rawUrl: unknown): string {
   if (typeof rawUrl !== 'string') return '';
   try {
     const parsed = new URL(rawUrl.trim());
     if (parsed.protocol !== 'https:') return '';
+    if (parsed.username || parsed.password) return '';
+
     const host = parsed.hostname.toLowerCase();
+    const unbracketed =
+      host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+
     if (
-      !host ||
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '0.0.0.0' ||
-      host === '[::1]' ||
-      host.startsWith('10.') ||
-      host.startsWith('192.168.') ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-      host.startsWith('169.254.') ||
-      host.endsWith('.local') ||
-      host.endsWith('.internal')
+      !unbracketed ||
+      unbracketed === 'localhost' ||
+      unbracketed.endsWith('.localhost') ||
+      unbracketed.endsWith('.local') ||
+      unbracketed.endsWith('.internal') ||
+      isPrivateOrLocalIpv4(unbracketed)
     ) {
       return '';
     }
+
+    // Block loopback, unspecified, ULA (fc00::/7), link-local (fe80::/10),
+    // and IPv4-mapped IPv6 addresses (::ffff:...)
+    if (unbracketed.includes(':')) {
+      if (
+        unbracketed === '::' ||
+        unbracketed === '::1' ||
+        unbracketed.startsWith('fe80:') ||
+        unbracketed.startsWith('fc') ||
+        unbracketed.startsWith('fd')
+      ) {
+        return '';
+      }
+      if (unbracketed.startsWith('::ffff:')) {
+        const mapped = unbracketed.slice(7);
+        if (mapped.includes('.')) {
+          if (isPrivateOrLocalIpv4(mapped)) return '';
+        } else {
+          // Node normalizes IPv4-mapped IPv6 to hex pairs e.g. ::ffff:7f00:1
+          const hexParts = mapped.split(':');
+          if (hexParts.length === 2) {
+            const hi = parseInt(hexParts[0], 16);
+            const lo = parseInt(hexParts[1], 16);
+            if (!Number.isNaN(hi) && !Number.isNaN(lo)) {
+              const ipv4 = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+              if (isPrivateOrLocalIpv4(ipv4)) return '';
+            }
+          }
+        }
+      }
+    }
+
     return parsed.toString();
   } catch {
     return '';

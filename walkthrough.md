@@ -125,5 +125,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **What Changed**: Enabled `"strict": true` in `tsconfig.json`, installed missing `@types/react` and `@types/react-dom` dev dependencies so JSX and React hooks are statically type-checked instead of defaulting to `any`, replaced all 9 `Record<string, any>` predicates in `src/lib/aiSchemas.ts` with `Record<string, unknown>`, preserved component prop inference through `lazyNamed` in `src/App.tsx`, fixed discriminated union narrowing in `LearnerView.tsx`, removed the `Component` cast workaround in `ErrorBoundary.tsx`, and typed the mock response object in `tests/server-reliability.test.ts`.
 - **Verification**: Full strict `tsc --noEmit` (`lint_applet`), production bundle (`compile_applet`), and `npm test` passing cleanly.
 
+### `L3-6` — Curated AI Adversarial Evaluation Harness & SSRF/Zero-Width Sanitization Hardening
+- **Files Modified / Created**: `src/server/payloadGuards.ts`, `src/lib/DifficultyOrchestrator.ts`, `tests/ai-eval-harness.test.ts`
+- **What Changed**: Created a curated AI adversarial regression suite (`tests/ai-eval-harness.test.ts`) validating prompt injection & zero-width delimiter escape neutralization, malformed/polluted JSON recovery, rubric boundary clamping, and tier calibration monotonicity across `0–25+` years and guardrails. During harness authoring, discovered and fixed zero-width delimiter bypasses (`\u200B–\u200D`, `\uFEFF`) in `sanitizeForPrompt` / `coerceString` and hardened `isSafeHttpsExternalUrl` against embedded URL credentials, IPv4-mapped IPv6 addresses (`::ffff:...`), IPv6 link-local/ULA/unspecified (`fe80::`, `fc00::/7`, `::`), and CGNAT (`100.64.0.0/10`) SSRF vectors.
+- **Verification**: Full strict `tsc --noEmit` (`lint_applet`), production bundle (`compile_applet`), and `npm test` passing cleanly.
+
 
 
