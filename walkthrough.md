@@ -145,5 +145,11 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **What Changed**: Extracted the opening-question loader, `/api/interact` retry transport, and candidate turn submission state machine from `LiveInterviewView.tsx` into `src/hooks/useLiveTurnController.ts` (~500 lines removed from the view component). Fixed optimistic `turnCount` drift on failed or errored turn submissions via `computeOptimisticTurnCommit` / `computeTurnRollback`, and chained a session-level `AbortController` through `executeInteractWithRetry` and `sleepWithAbort` so `Discard`, `End & Evaluate`, timer auto-complete, or unmount immediately abort both active HTTP requests and retry backoff sleeps.
 - **Verification**: Covered by `tests/live-turn-controller.test.ts` alongside `compile_applet`, strict `lint_applet`, and `npm test`.
 
+### `L3-10` — Supply-Chain Lockfile Consolidation & Deterministic Release Gate (`verify:release`)
+- **Files Modified / Created / Removed**: Removed stale `bun.lock`, synced `package-lock.json`, updated `package.json`, created `scripts/releaseIntegrity.ts`, `scripts/verify-release.ts`, and `tests/release-integrity.test.ts`
+- **What Changed**: Removed the conflicting orphaned `bun.lock` and synchronized `package-lock.json` so `@types/react` and `@types/react-dom` match `package.json` with verified integrity checksums. Added `scripts/releaseIntegrity.ts` and `npm run verify:release` (`scripts/verify-release.ts`) to validate single-lockfile governance, `package.json` ↔ `package-lock.json` parity, `.env.example` credential hygiene, strict TypeScript linting, full test execution, and production bundle compilation in one deterministic command.
+- **Verification**: Covered by `tests/release-integrity.test.ts` alongside `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+
+
 
 
