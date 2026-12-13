@@ -135,5 +135,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **What Changed**: Added `CachedInsightsEntry` (`User.cachedInsights`) stored inside the encrypted `CryptoVault` user profile alongside `computeInsightsFingerprint(user)` and `resolveValidCachedInsights(user)`. Updated `SuggestionsView` to key its lifecycle on `fingerprint` (avoiding infinite re-fetch loops when persisting `cachedInsights`), reuse matching insights without issuing duplicate `/api/insights` Gemini requests on repeated visits, and invalidate automatically whenever interviews or resume profiles change (while preserving manual `Refresh Insights`).
 - **Verification**: Covered by `tests/insights-cache.test.ts` alongside strict `lint_applet`, `compile_applet`, and `npm test`.
 
+### `L3-8` — Extracted `useResumeUpload` Hook from `SetupView.tsx` with Abort & Race Protection (`TD-07`)
+- **Files Modified / Created**: `src/hooks/useResumeUpload.ts`, `src/components/SetupView.tsx`, `tests/resume-upload.test.ts`
+- **What Changed**: Extracted resume validation, Base64 encoding, `/api/parse-resume` upload lifecycle, and diagnostic log streaming from `SetupView.tsx` into `src/hooks/useResumeUpload.ts`. Added monotonic upload generation counters and persistent `AbortController` cleanup so superseding uploads, clicking `Remove`, or unmounting `SetupView` immediately cancels in-flight requests and prevents stale writes.
+- **Verification**: Covered by `tests/resume-upload.test.ts` alongside `compile_applet`, strict `lint_applet`, and `npm test`.
+
 
 

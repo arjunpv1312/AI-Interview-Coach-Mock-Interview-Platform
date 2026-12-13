@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useCallback } from 'react';
 import { COMPANIES, QUICK_PRACTICE_PRESETS, ROLES } from '../data';
 import { InterviewConfig, ResumeProfile } from '../types';
 import {
@@ -7,14 +7,9 @@ import {
 } from '../lib/interviewPlaybooks';
 import { DifficultyOrchestrator } from '../lib/DifficultyOrchestrator';
 import { prewarmOpeningTurn } from '../lib/interviewPrewarm';
-import { generateSecureId } from '../lib/CryptoVault';
-import { apiFetch } from '../lib/sessionToken';
+import { useResumeUpload } from '../hooks/useResumeUpload';
 import { ResumeQualityChecker } from './ResumeQualityChecker';
-import {
-  DiagnosticLevel,
-  DiagnosticLogEntry,
-  ResumeDiagnosticLogs,
-} from './ResumeDiagnosticLogs';
+import { ResumeDiagnosticLogs } from './ResumeDiagnosticLogs';
 import {
   Building2,
   Briefcase,
@@ -61,45 +56,46 @@ export function SetupView({
   });
 
   const [isDragging, setIsDragging] = useState(false);
-  const [parsing, setParsing] = useState(false);
-  const [parseError, setParseError] = useState('');
-  const [parseNotice, setParseNotice] = useState('');
   const [saveToProfile, setSaveToProfile] = useState(true);
-  const [uploadedFileMeta, setUploadedFileMeta] = useState<{
-    name: string;
-    size: number;
-    rawText: string | null;
-  } | null>(null);
-  const [diagnosticLogs, setDiagnosticLogs] = useState<DiagnosticLogEntry[]>(
-    []
-  );
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const appendLog = (
-    stage: string,
-    level: DiagnosticLevel,
-    message: string,
-    detail?: string
-  ) => {
-    const now = new Date();
-    const timestamp =
-      now.toTimeString().slice(0, 8) +
-      '.' +
-      String(now.getMilliseconds()).padStart(3, '0');
-    setDiagnosticLogs((prev) =>
-      [
+  const handleParsedResume = useCallback(
+    (parsedProfile: ResumeProfile, persistToVault: boolean) => {
+      setConfig((prev) => ({
         ...prev,
-        {
-          id: generateSecureId('log'),
-          timestamp,
-          stage,
-          level,
-          message,
-          detail,
-        },
-      ].slice(-60)
-    );
-  };
+        resumeProfile: parsedProfile,
+        experience:
+          typeof parsedProfile.yearsExperience === 'number'
+            ? Math.min(25, Math.max(0, Math.round(parsedProfile.yearsExperience)))
+            : prev.experience,
+        startWithResume: true,
+      }));
+      if (persistToVault && onSaveResume) {
+        onSaveResume(parsedProfile);
+      }
+    },
+    [onSaveResume]
+  );
+
+  const handleClearedResume = useCallback(() => {
+    setConfig((prev) => ({ ...prev, resumeProfile: null }));
+    if (onSaveResume) onSaveResume(null);
+  }, [onSaveResume]);
+
+  const {
+    parsing,
+    parseError,
+    parseNotice,
+    uploadedFileMeta,
+    diagnosticLogs,
+    clearDiagnosticLogs,
+    fileInputRef,
+    handleResumeFile,
+    clearResume: handleClearResume,
+  } = useResumeUpload({
+    saveToProfile,
+    onParsed: handleParsedResume,
+    onCleared: handleClearedResume,
+  });
 
   const isFormValid =
     Boolean(config.company) &&
@@ -117,234 +113,6 @@ export function SetupView({
     userDifficulty: config.difficulty,
     strictMode: Boolean(config.strictMode),
   });
-
-  const readFileAsBase64 = (file: File): Promise<string> =>
-    new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = String(reader.result || '');
-        const base64 = result.includes(',') ? result.split(',')[1] : result;
-        resolve(base64);
-      };
-      reader.onerror = () => reject(new Error('Failed to read file.'));
-      reader.readAsDataURL(file);
-    });
-
-  const handleResumeFile = async (file: File) => {
-    setParseError('');
-    setParseNotice('');
-    const startedAt = performance.now();
-    const safeName = file.name.replace(/[^\w.\- ]+/g, '').slice(0, 90) || 'resume';
-    const lower = file.name.toLowerCase();
-    appendLog(
-      'FILE_SELECTED',
-      'info',
-      `Selected "${safeName}" (${(file.size / 1024).toFixed(1)} KB)`,
-      `MIME: ${file.type || 'unspecified'}`
-    );
-
-    const isValidExt =
-      lower.endsWith('.pdf') ||
-      lower.endsWith('.docx') ||
-      lower.endsWith('.txt');
-    if (!isValidExt) {
-      const msg = lower.endsWith('.doc')
-        ? 'Legacy .doc files are unsupported. Save or export as .docx, .pdf, or .txt.'
-        : 'Please upload a PDF, DOCX, or TXT resume file.';
-      setParseError(msg);
-      appendLog('FORMAT_CHECK', 'error', msg, `Rejected extension on ${safeName}`);
-      if (fileInputRef.current) fileInputRef.current.value = '';
-      return;
-    }
-    if (file.size === 0) {
-      const msg = 'The selected file is empty.';
-      setParseError(msg);
-      appendLog('SIZE_CHECK', 'error', msg);
-      if (fileInputRef.current) fileInputRef.current.value = '';
-      return;
-    }
-    if (file.size > 8 * 1024 * 1024) {
-      const msg = 'Resume file must be 8 MB or smaller.';
-      setParseError(msg);
-      appendLog(
-        'SIZE_CHECK',
-        'error',
-        msg,
-        `Detected ${(file.size / (1024 * 1024)).toFixed(2)} MB (limit 8.00 MB)`
-      );
-      if (fileInputRef.current) fileInputRef.current.value = '';
-      return;
-    }
-
-    appendLog(
-      'VALIDATION_OK',
-      'info',
-      'Extension and 8 MB file size check passed.'
-    );
-
-    setUploadedFileMeta({
-      name: file.name,
-      size: file.size,
-      rawText: null,
-    });
-    setParsing(true);
-    const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 48_000);
-
-    try {
-      const payload: {
-        fileName: string;
-        mimeType: string;
-        textContent?: string;
-        base64Data?: string;
-      } = {
-        fileName: file.name,
-        mimeType: file.type,
-      };
-      const readStart = performance.now();
-      if (lower.endsWith('.txt')) {
-        const textVal = await file.text();
-        payload.textContent = textVal;
-        setUploadedFileMeta({
-          name: file.name,
-          size: file.size,
-          rawText: textVal,
-        });
-        appendLog(
-          'CLIENT_READ',
-          'info',
-          `Read UTF text payload (${textVal.length.toLocaleString()} chars) in ${Math.round(performance.now() - readStart)} ms.`
-        );
-      } else {
-        payload.base64Data = await readFileAsBase64(file);
-        appendLog(
-          'CLIENT_ENCODE',
-          'info',
-          `Encoded binary document (${payload.base64Data.length.toLocaleString()} Base64 chars) in ${Math.round(performance.now() - readStart)} ms.`
-        );
-      }
-
-      appendLog(
-        'UPLOAD_DISPATCH',
-        'info',
-        'Sending document to ephemeral memory parser (/api/parse-resume, 48s timeout).'
-      );
-
-      const res = await apiFetch('/api/parse-resume', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-
-      const rawBody = await res.text();
-      let data: {
-        error?: string;
-        warning?: string;
-        extractionMode?: string;
-        profile?: ResumeProfile;
-      } = {};
-      try {
-        data = rawBody
-          ? (JSON.parse(rawBody) as {
-              error?: string;
-              warning?: string;
-              extractionMode?: string;
-              profile?: ResumeProfile;
-            })
-          : {};
-      } catch {
-        throw new Error(
-          res.status === 413
-            ? 'Resume payload exceeded server upload limit. Try a file under 8 MB.'
-            : `Unexpected server response (HTTP ${res.status}). Please retry.`
-        );
-      }
-
-      if (!res.ok || data.error || !data.profile) {
-        const errMsg =
-          data.error || `Could not parse resume (HTTP ${res.status}).`;
-        appendLog(
-          'SERVER_REJECT',
-          'error',
-          errMsg,
-          `HTTP ${res.status} after ${Math.round(performance.now() - startedAt)} ms`
-        );
-        throw new Error(errMsg);
-      }
-
-      const parsedProfile: ResumeProfile = data.profile;
-      if (data.warning) {
-        setParseNotice(String(data.warning));
-        appendLog(
-          'FALLBACK_NOTICE',
-          'warn',
-          String(data.warning),
-          `Mode: ${data.extractionMode || 'smart-fallback'}`
-        );
-      }
-
-      appendLog(
-        'PARSE_COMPLETE',
-        'success',
-        `Extracted ${parsedProfile.skills?.length || 0} skills and ${parsedProfile.projects?.length || 0} projects in ${Math.round(performance.now() - startedAt)} ms.`,
-        `Pipeline mode: ${data.extractionMode || 'gemini-ai'} · Buffer wiped from server memory`
-      );
-
-      setConfig((prev) => ({
-        ...prev,
-        resumeProfile: parsedProfile,
-        experience:
-          typeof parsedProfile.yearsExperience === 'number'
-            ? Math.min(25, Math.max(0, Math.round(parsedProfile.yearsExperience)))
-            : prev.experience,
-        startWithResume: true,
-      }));
-      if (saveToProfile && onSaveResume) {
-        onSaveResume(parsedProfile);
-      }
-    } catch (err: unknown) {
-      if (err instanceof Error && err.name === 'AbortError') {
-        const timeoutMsg =
-          'Resume parsing timed out after 48s. Try a smaller PDF or upload as DOCX/TXT.';
-        setParseError(timeoutMsg);
-        appendLog(
-          'TIMEOUT_ABORT',
-          'error',
-          timeoutMsg,
-          `Client AbortController fired at ${Math.round(performance.now() - startedAt)} ms`
-        );
-      } else {
-        const msg =
-          err instanceof Error && err.message
-            ? err.message
-            : 'Failed to parse resume.';
-        setParseError(msg);
-        if (!msg.includes('HTTP')) {
-          appendLog(
-            'PARSE_ERROR',
-            'error',
-            msg,
-            `Aborted after ${Math.round(performance.now() - startedAt)} ms`
-          );
-        }
-      }
-    } finally {
-      window.clearTimeout(timeoutId);
-      setParsing(false);
-      if (fileInputRef.current) {
-        fileInputRef.current.value = '';
-      }
-    }
-  };
-
-  const handleClearResume = () => {
-    setConfig((prev) => ({ ...prev, resumeProfile: null }));
-    setUploadedFileMeta(null);
-    appendLog('RESUME_CLEARED', 'info', 'Removed resume from active setup configuration.');
-    if (onSaveResume) onSaveResume(null);
-    if (fileInputRef.current) fileInputRef.current.value = '';
-  };
 
   const handleStart = () => {
     if (!isFormValid) return;
@@ -634,7 +402,7 @@ export function SetupView({
           <ResumeDiagnosticLogs
             logs={diagnosticLogs}
             parsing={parsing}
-            onClear={() => setDiagnosticLogs([])}
+            onClear={clearDiagnosticLogs}
           />
         </div>
 
