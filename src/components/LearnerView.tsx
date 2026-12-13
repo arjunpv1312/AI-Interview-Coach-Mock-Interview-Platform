@@ -27,7 +27,7 @@ interface LearnerViewProps {
 
 type LearnerModuleState =
   | (LearnerModuleData & { error?: undefined })
-  | { error: string };
+  | { error: string; title?: undefined };
 
 const DEFAULT_TOPICS = [
   'System Design',
@@ -230,7 +230,7 @@ export function LearnerView({
               Synthesizing industry curriculum for {topic}...
             </p>
           </motion.div>
-        ) : data?.error ? (
+        ) : data && 'error' in data && data.error !== undefined ? (
           <motion.div
             key="error"
             initial={{ opacity: 0 }}
@@ -242,7 +242,7 @@ export function LearnerView({
               {data.error}
             </p>
           </motion.div>
-        ) : data ? (
+        ) : data && !('error' in data) ? (
           <motion.div
             key="content"
             initial={{ opacity: 0, y: 12 }}

@@ -201,7 +201,12 @@ test('apiSecurityMiddleware enforces rate limits on spoofed Host: localhost from
       headers: { host: 'localhost:3000' },
       socket: { remoteAddress },
     } as unknown as express.Request;
-    const res = {
+    const res: {
+      statusCode: number;
+      setHeader: (name: string, value: string) => void;
+      status: (code: number) => typeof res;
+      json: () => typeof res;
+    } = {
       statusCode: 200,
       setHeader(name: string, value: string) {
         headers[name.toLowerCase()] = String(value);
@@ -213,10 +218,14 @@ test('apiSecurityMiddleware enforces rate limits on spoofed Host: localhost from
       json() {
         return this;
       },
-    } as unknown as express.Response;
-    apiSecurityMiddleware(req, res, () => {
-      nextCalled = true;
-    });
+    };
+    apiSecurityMiddleware(
+      req,
+      res as unknown as express.Response,
+      () => {
+        nextCalled = true;
+      }
+    );
     return { nextCalled, remaining: Number(headers['x-ratelimit-remaining']) };
   };
 

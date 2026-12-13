@@ -9,15 +9,10 @@ interface ErrorBoundaryState {
   hasError: boolean;
 }
 
-const ReactBaseComponent = Component as unknown as new (
-  props: ErrorBoundaryProps
-) => {
-  props: ErrorBoundaryProps;
-  state: ErrorBoundaryState;
-  setState: (next: Partial<ErrorBoundaryState>) => void;
-};
-
-export class ErrorBoundary extends ReactBaseComponent {
+export class ErrorBoundary extends Component<
+  ErrorBoundaryProps,
+  ErrorBoundaryState
+> {
   state: ErrorBoundaryState = {
     hasError: false,
   };

@@ -30,13 +30,13 @@ import { AuthView } from './components/AuthView';
 import { Loader2, Lock } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 
-function lazyNamed<T extends ComponentType<any>>(
-  loader: () => Promise<Record<string, unknown>>,
-  exportName: string
-) {
+function lazyNamed<
+  TModule extends { [K in TName]: ComponentType<any> },
+  TName extends keyof TModule & string
+>(loader: () => Promise<TModule>, exportName: TName) {
   return lazy(async () => {
     const mod = await loader();
-    return { default: mod[exportName] as T };
+    return { default: mod[exportName] };
   });
 }
 

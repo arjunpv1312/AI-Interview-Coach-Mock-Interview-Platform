@@ -7,7 +7,7 @@ export const DANGEROUS_OBJECT_KEYS = new Set([
 const STRICT_BASE64_REGEX =
   /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4})$/;
 
-export function isPlainObject(value: unknown): value is Record<string, any> {
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return false;
   }
@@ -184,7 +184,7 @@ export function normalizeResumeProfileOutput(
   const projects = Array.isArray(parsed.projects)
     ? parsed.projects
         .slice(0, 6)
-        .filter((p): p is Record<string, any> => isPlainObject(p))
+        .filter((p): p is Record<string, unknown> => isPlainObject(p))
         .map((p) => ({
           name: clampBoundedString(p.name, 'Key Project', 120, false),
           techStack: normalizeStringArray(p.techStack, 10, 40, true),
@@ -196,7 +196,7 @@ export function normalizeResumeProfileOutput(
   const experience = Array.isArray(parsed.experience)
     ? parsed.experience
         .slice(0, 6)
-        .filter((e): e is Record<string, any> => isPlainObject(e))
+        .filter((e): e is Record<string, unknown> => isPlainObject(e))
         .map((e) => ({
           role: clampBoundedString(e.role, 'Engineer', 100, false),
           company: clampBoundedString(e.company, 'Company', 100, false),
@@ -290,7 +290,7 @@ export function normalizeEvaluateOutput(
   const questionReviews = Array.isArray(parsed.questionReviews)
     ? parsed.questionReviews
         .slice(0, 20)
-        .filter((item): item is Record<string, any> => isPlainObject(item))
+        .filter((item): item is Record<string, unknown> => isPlainObject(item))
         .map((item) => {
           const rating = clampInteger(item.rating, overallScore, 0, 100);
           const rawVerdict = clampBoundedString(item.verdict, '', 30, false).toLowerCase();
@@ -381,7 +381,7 @@ export function normalizeInsightsOutput(parsed: unknown): {
   const studyPlan = Array.isArray(parsed.studyPlan)
     ? parsed.studyPlan
         .slice(0, 5)
-        .filter((item): item is Record<string, any> => isPlainObject(item))
+        .filter((item): item is Record<string, unknown> => isPlainObject(item))
         .map((item) => ({
           topic: clampBoundedString(item.topic, 'Focused Practice', 120, false),
           reason: clampBoundedString(item.reason, '', 400, true),
@@ -422,7 +422,7 @@ export function normalizeLearnerOutput(
   const resources = Array.isArray(parsed.resources)
     ? parsed.resources
         .slice(0, 8)
-        .filter((r): r is Record<string, any> => isPlainObject(r))
+        .filter((r): r is Record<string, unknown> => isPlainObject(r))
         .map((r) => ({
           name: clampBoundedString(r.name, 'Documentation', 140, false),
           url: sanitizeHttpsUrl(r.url),
@@ -432,7 +432,7 @@ export function normalizeLearnerOutput(
   const newQuestions = Array.isArray(parsed.newQuestions)
     ? parsed.newQuestions
         .slice(0, 8)
-        .filter((q): q is Record<string, any> => isPlainObject(q))
+        .filter((q): q is Record<string, unknown> => isPlainObject(q))
         .map((q) => ({
           question: clampBoundedString(q.question, '', 400, true),
           concept: clampBoundedString(q.concept, 'Core Concept', 120, false),
@@ -476,7 +476,7 @@ export function normalizeHorizonDossierOutput(
   const paradigmComparisons = Array.isArray(parsed.paradigmComparisons)
     ? parsed.paradigmComparisons
         .slice(0, 6)
-        .filter((c): c is Record<string, any> => isPlainObject(c))
+        .filter((c): c is Record<string, unknown> => isPlainObject(c))
         .map((c) => ({
           dimension: clampBoundedString(c.dimension, 'Dimension', 100, false),
           year2026: clampBoundedString(c.year2026, '', 360, true),
@@ -488,7 +488,7 @@ export function normalizeHorizonDossierOutput(
   const frontierInterviewQuestions = Array.isArray(parsed.frontierInterviewQuestions)
     ? parsed.frontierInterviewQuestions
         .slice(0, 6)
-        .filter((q): q is Record<string, any> => isPlainObject(q))
+        .filter((q): q is Record<string, unknown> => isPlainObject(q))
         .map((q) => ({
           question: clampBoundedString(q.question, '', 500, true),
           whyItMatters: clampBoundedString(q.whyItMatters, '', 400, true),

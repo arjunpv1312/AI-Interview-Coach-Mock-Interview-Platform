@@ -120,5 +120,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **What Changed**: Added a SHA-256-fingerprinted Gemini quota cooldown map (`AiQuotaCircuitOpenError`, `getAiCircuitStatus`) that short-circuits outbound upstream calls across endpoints when all configured keys enter a 429 cooldown window and emits standard `Retry-After` headers. Added `X-Request-Id` correlation middleware (sanitizing caller IDs and logging 5xx metadata as structured JSON without secrets/bodies), a lightweight `GET /api/health` readiness probe, strict `req.socket.remoteAddress` loopback checks (preventing `Host: localhost` rate-limit spoofing), `Partitioned` on HTTPS `SameSite=None; Secure` session cookies, and clean `SIGTERM`/`SIGINT` HTTP/Vite server shutdown handling.
 - **Verification**: Covered by `tests/server-reliability.test.ts` alongside `compile_applet`, `lint_applet`, and `npm test`.
 
+### `L3-5` — TypeScript `strict: true`, React Type Definitions & `aiSchemas` Type Hardening
+- **Files Modified**: `tsconfig.json`, `package.json`, `src/lib/aiSchemas.ts`, `src/App.tsx`, `src/components/LearnerView.tsx`, `src/components/ErrorBoundary.tsx`, `tests/server-reliability.test.ts`
+- **What Changed**: Enabled `"strict": true` in `tsconfig.json`, installed missing `@types/react` and `@types/react-dom` dev dependencies so JSX and React hooks are statically type-checked instead of defaulting to `any`, replaced all 9 `Record<string, any>` predicates in `src/lib/aiSchemas.ts` with `Record<string, unknown>`, preserved component prop inference through `lazyNamed` in `src/App.tsx`, fixed discriminated union narrowing in `LearnerView.tsx`, removed the `Component` cast workaround in `ErrorBoundary.tsx`, and typed the mock response object in `tests/server-reliability.test.ts`.
+- **Verification**: Full strict `tsc --noEmit` (`lint_applet`), production bundle (`compile_applet`), and `npm test` passing cleanly.
+
 
 
