@@ -200,7 +200,7 @@ export function LiveInterviewView({
       },
     });
 
-  useAudioVisualizer({
+  const audioTelemetry = useAudioVisualizer({
     isMicOn,
     visualizerCanvasRef,
     isThinkingRef,
@@ -1252,6 +1252,7 @@ export function LiveInterviewView({
           hasSubmittableContent={hasSubmittableContent}
           showTranscript={showTranscript}
           history={history}
+          audioTelemetry={audioTelemetry}
           visualizerCanvasRef={visualizerCanvasRef}
           transcriptTextareaRef={transcriptTextareaRef}
           liveTranscriptEndRef={liveTranscriptEndRef}

@@ -1,6 +1,8 @@
 import type { RefObject } from 'react';
 import Webcam from 'react-webcam';
 import { ChatMessage } from '../../types';
+import type { AudioVisualizerTelemetry } from '../../hooks/useAudioVisualizer';
+import { AudioWaveformVisualizer } from './AudioWaveformVisualizer';
 import { ConnectionPhase } from './LiveInterviewerStage';
 import {
   Camera,
@@ -31,6 +33,7 @@ interface LiveMediaTranscriptPaneProps {
   hasSubmittableContent: boolean;
   showTranscript: boolean;
   history: ChatMessage[];
+  audioTelemetry: AudioVisualizerTelemetry;
   visualizerCanvasRef: RefObject<HTMLCanvasElement | null>;
   transcriptTextareaRef: RefObject<HTMLTextAreaElement | null>;
   liveTranscriptEndRef: RefObject<HTMLDivElement | null>;
@@ -63,6 +66,7 @@ export function LiveMediaTranscriptPane({
   hasSubmittableContent,
   showTranscript,
   history,
+  audioTelemetry,
   visualizerCanvasRef,
   transcriptTextareaRef,
   liveTranscriptEndRef,
@@ -170,22 +174,16 @@ export function LiveMediaTranscriptPane({
               </button>
             </div>
           )}
-
-          {/* Active Audio Waveform */}
-          {isMicOn && !isThinking && !isSpeaking && (
-            <div className="absolute bottom-3 right-3 flex items-center gap-3 bg-black/85 px-3 py-1.5 rounded-xl border border-[#26193f] z-20">
-              <canvas
-                ref={visualizerCanvasRef}
-                width={56}
-                height={18}
-                className="opacity-95"
-              />
-              <span className="text-[11px] font-mono font-semibold text-purple-300">
-                MIC LIVE
-              </span>
-            </div>
-          )}
         </div>
+
+        {/* Dedicated Animated Audio Waveform Visualizer */}
+        <AudioWaveformVisualizer
+          canvasRef={visualizerCanvasRef}
+          telemetry={audioTelemetry}
+          isMicOn={isMicOn}
+          isThinking={isThinking}
+          isSpeaking={isSpeaking}
+        />
 
         {/* Spoken / Typed Answer Composer */}
         <div className="space-y-3">
