@@ -95,3 +95,13 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 
 #### Conclusion
 **Fix Verified** - Disguised executables and malformed documents are rejected at the boundary before reaching parsers or AI prompts (verified live by `tests/live-stress.test.ts`).
+
+---
+
+## Level 3 Change Log
+
+### `L3-1` — Complete Cross-Session State, Prewarm Cache, API Session & Speech Isolation
+- **Files Modified**: `src/hooks/useEncryptedVaultSession.ts`, `src/lib/interviewPrewarm.ts`, `src/App.tsx`, `tests/session-isolation.test.ts`
+- **What Changed**: Extracted `clearClientSessionArtifacts()` and `clearAllPrewarmedTurns()` so explicit `signOut()`, inactivity `lockVaultWithNotice()`, and `onVaultWiped()` consistently clear the persistent vault session, in-memory `X-IC-Session` API token cache, resolved and in-flight AI opening-turn prewarm entries (aborting pending fetches), active speech synthesis output, and React workspace state (`sessionParams`, `currentSession`, `setupPrefill`, `guideOpen`).
+- **Verification**: Covered by `tests/session-isolation.test.ts` (`clearAllPrewarmedTurns` + `clearClientSessionArtifacts`) alongside existing unit/integration suites.
+

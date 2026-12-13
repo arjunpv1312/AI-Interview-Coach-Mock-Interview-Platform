@@ -12,6 +12,8 @@ import {
   updateVaultUser,
 } from '../lib/CryptoVault';
 import { normalizeThemeVariant } from '../lib/prepAnalytics';
+import { clearAllPrewarmedTurns } from '../lib/interviewPrewarm';
+import { clearCachedApiSession } from '../lib/sessionToken';
 
 const COLOR_MODE_STORAGE_KEY = 'ic_color_mode';
 
@@ -33,6 +35,25 @@ export function applyHtmlTheme(
 interface UseEncryptedVaultSessionOptions {
   onViewChange: (view: ViewState) => void;
   onSessionCleared?: () => void;
+}
+
+export function clearClientSessionArtifacts(options?: {
+  onSessionCleared?: () => void;
+  speech?: { cancel: () => void } | null;
+}): void {
+  clearVaultSession();
+  clearCachedApiSession();
+  clearAllPrewarmedTurns();
+  const synth =
+    options?.speech !== undefined
+      ? options.speech
+      : typeof window !== 'undefined' && 'speechSynthesis' in window
+        ? window.speechSynthesis
+        : null;
+  if (synth) {
+    synth.cancel();
+  }
+  options?.onSessionCleared?.();
 }
 
 export function useEncryptedVaultSession({
@@ -61,17 +82,22 @@ export function useEncryptedVaultSession({
   const onSessionClearedRef = useRef(onSessionCleared);
   onSessionClearedRef.current = onSessionCleared;
 
-  const lockVaultWithNotice = useCallback((reason: string) => {
-    clearVaultSession();
-    if ('speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
+  const resetActiveSessionState = useCallback(() => {
+    clearClientSessionArtifacts({
+      onSessionCleared: onSessionClearedRef.current,
+    });
     setUser(null);
     setIdleSecondsRemaining(null);
-    setLockNotice(reason);
-    onSessionClearedRef.current?.();
-    onViewChangeRef.current('auth');
   }, []);
+
+  const lockVaultWithNotice = useCallback(
+    (reason: string) => {
+      resetActiveSessionState();
+      setLockNotice(reason);
+      onViewChangeRef.current('auth');
+    },
+    [resetActiveSessionState]
+  );
 
   const handleUpdateUser = useCallback(
     (updatedProps: Partial<User>) => {
@@ -175,10 +201,10 @@ export function useEncryptedVaultSession({
   );
 
   const signOut = useCallback(() => {
-    clearVaultSession();
-    setUser(null);
+    resetActiveSessionState();
+    setLockNotice(null);
     onViewChangeRef.current('auth');
-  }, []);
+  }, [resetActiveSessionState]);
 
   const staySignedIn = useCallback(() => {
     lastActivityRef.current = Date.now();

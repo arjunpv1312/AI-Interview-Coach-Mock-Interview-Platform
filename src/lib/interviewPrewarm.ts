@@ -18,6 +18,7 @@ interface PrewarmEntry {
   startedAtMs: number;
   settledAtMs?: number;
   status: 'pending' | 'resolved' | 'failed';
+  controller?: AbortController;
 }
 
 const prewarmCache = new Map<string, PrewarmEntry>();
@@ -126,6 +127,7 @@ export function prewarmOpeningTurn(
     startedAtMs,
     status: 'pending',
     promise: Promise.resolve(null),
+    controller,
   };
 
   const requestPromise = apiFetch('/api/interact', {
@@ -259,11 +261,25 @@ export function peekOrStartPrewarmedOpeningTurn(
 
 export function clearPrewarmedOpeningTurn(config: InterviewConfig): void {
   const signature = getConfigPrewarmSignature(config);
-  if (prewarmCache.has(signature)) {
+  const existing = prewarmCache.get(signature);
+  if (existing) {
+    if (existing.status === 'pending') {
+      existing.controller?.abort();
+    }
     console.debug('[Prewarm] Cleared prewarm cache entry', {
       company: config.company,
       role: config.role,
     });
     prewarmCache.delete(signature);
   }
+}
+
+export function clearAllPrewarmedTurns(): void {
+  if (prewarmCache.size === 0) return;
+  for (const entry of prewarmCache.values()) {
+    if (entry.status === 'pending') {
+      entry.controller?.abort();
+    }
+  }
+  prewarmCache.clear();
 }

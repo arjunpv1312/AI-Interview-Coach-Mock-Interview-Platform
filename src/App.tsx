@@ -15,7 +15,11 @@ import {
   getVaultUser,
   updateVaultUser,
 } from './lib/CryptoVault';
-import { prewarmOpeningTurn } from './lib/interviewPrewarm';
+import {
+  clearAllPrewarmedTurns,
+  prewarmOpeningTurn,
+} from './lib/interviewPrewarm';
+import { clearCachedApiSession } from './lib/sessionToken';
 import { buildUpdatedUserAfterEvaluation } from './lib/prepAnalytics';
 import { useGlobalShortcuts } from './hooks/useKeyPress';
 import { useEncryptedVaultSession } from './hooks/useEncryptedVaultSession';
@@ -131,6 +135,8 @@ export default function App() {
   const shortcutToastTimerRef = useRef<number | null>(null);
 
   const clearInterviewWorkspaceState = useCallback(() => {
+    clearAllPrewarmedTurns();
+    clearCachedApiSession();
     setSessionParams(null);
     setCurrentSession(null);
     setSetupPrefill(null);
