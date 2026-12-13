@@ -14,6 +14,7 @@ import {
   safeJsonParse,
   sanitizeForPrompt,
 } from '../payloadGuards';
+import { buildDeterministicFallbackEvaluation } from '../evaluationFallback';
 
 export function registerInterviewRoutes(app: express.Express): void {
   // Adaptive Resume-Grounded Live Interview Turn
@@ -265,18 +266,52 @@ Return ONLY a JSON array of 5 strings.`;
 
   // Structured Executive Evaluation with Skill Bars & Per-Question Breakdown
   app.post('/api/evaluate', async (req, res) => {
-    try {
-      const body = req.body as Record<string, unknown>;
-      const company = asCleanField(body.company, 'Google', 80);
-      const role = asCleanField(body.role, 'Software Engineer', 100);
-      const type = asCleanField(body.type, 'Technical', 40);
-      const difficulty = asCleanField(body.difficulty, 'Medium', 20);
-      const experience = asBoundedYears(body.experience, 3);
-      const finalTier = body.finalTier;
-      const peakTier = body.peakTier;
-      const resumeProfile = body.resumeProfile;
-      const history = body.history;
+    const body = req.body as Record<string, unknown>;
+    const company = asCleanField(body.company, 'Google', 80);
+    const role = asCleanField(body.role, 'Software Engineer', 100);
+    const type = asCleanField(body.type, 'Technical', 40);
+    const difficulty = asCleanField(body.difficulty, 'Medium', 20);
+    const experience = asBoundedYears(body.experience, 3);
+    const finalTier = body.finalTier;
+    const peakTier = body.peakTier;
+    const resumeProfile = body.resumeProfile;
+    const history = body.history;
 
+    const boundedHistory = (Array.isArray(history) ? history : [])
+      .slice(-30)
+      .map((rawMsg: unknown) => {
+        const m = (rawMsg && typeof rawMsg === 'object'
+          ? rawMsg
+          : {}) as Record<string, unknown>;
+        return {
+          role: (m.role === 'interviewer' ? 'interviewer' : 'candidate') as
+            | 'interviewer'
+            | 'candidate',
+          text: sanitizeForPrompt(m.text, 2500),
+          scratchpad: sanitizeForPrompt(m.scratchpad, 4000),
+          scratchpadMode: (m.scratchpadMode === 'code' ? 'code' : 'notes') as
+            | 'code'
+            | 'notes',
+        };
+      })
+      .filter((m) => m.text.length > 0 || m.scratchpad.length > 0);
+
+    const safePeakTier =
+      typeof peakTier === 'number' && Number.isFinite(peakTier) ? peakTier : undefined;
+    const safeFinalTier =
+      typeof finalTier === 'number' && Number.isFinite(finalTier) ? finalTier : undefined;
+
+    const plan = DifficultyOrchestrator.orchestrate({
+      company,
+      role,
+      experienceYears: experience,
+      roundType: type,
+      userDifficulty: difficulty,
+      history: boundedHistory,
+      overrideTier: safePeakTier ?? safeFinalTier,
+    });
+
+    try {
       const apiKey = apiManager.getCurrentKey();
       if (!apiKey) {
         return res.status(503).json({
@@ -288,37 +323,6 @@ Return ONLY a JSON array of 5 strings.`;
         });
       }
 
-      const boundedHistory = (Array.isArray(history) ? history : [])
-        .slice(-30)
-        .map((rawMsg: unknown) => {
-          const m = (rawMsg && typeof rawMsg === 'object'
-            ? rawMsg
-            : {}) as Record<string, unknown>;
-          return {
-            role: m.role === 'interviewer' ? 'interviewer' : 'candidate',
-            text: sanitizeForPrompt(m.text, 2500),
-            scratchpad: sanitizeForPrompt(m.scratchpad, 4000),
-            scratchpadMode: (m.scratchpadMode === 'code' ? 'code' : 'notes') as
-              | 'code'
-              | 'notes',
-          };
-        })
-        .filter((m) => m.text.length > 0 || m.scratchpad.length > 0);
-
-      const safePeakTier =
-        typeof peakTier === 'number' && Number.isFinite(peakTier) ? peakTier : undefined;
-      const safeFinalTier =
-        typeof finalTier === 'number' && Number.isFinite(finalTier) ? finalTier : undefined;
-
-      const plan = DifficultyOrchestrator.orchestrate({
-        company,
-        role,
-        experienceYears: experience,
-        roundType: type,
-        userDifficulty: difficulty,
-        history: boundedHistory,
-        overrideTier: safePeakTier ?? safeFinalTier,
-      });
       const resumeBlock = formatResumeContext(resumeProfile);
 
       let evalPrompt = `Analyze this ${type} interview transcript (including any written scratchpad code or architecture notes) for "${role}" at ${plan.playbook.company} evaluated under Tier ${plan.tier}/10 (${plan.descriptor.label}, ${plan.calibration.yearsDisplay}, Difficulty: ${plan.calibration.difficulty}).
@@ -419,40 +423,29 @@ Evaluate objectively and produce:
       if (classified.quotaExceeded) {
         apiManager.nextKey();
       }
+      const rawResumeSkills =
+        resumeProfile &&
+        typeof resumeProfile === 'object' &&
+        Array.isArray((resumeProfile as { skills?: unknown }).skills)
+          ? ((resumeProfile as { skills: unknown[] }).skills.filter(
+              (s): s is string => typeof s === 'string'
+            ))
+          : [];
+
       res.setHeader('X-Fallback-Mode', 'true');
-      res.json({
-        overallScore: 83,
-        technicalCompetence: 85,
-        communicationClarity: 86,
-        problemSolving: 82,
-        systemDesign: 80,
-        breakdown: [
-          {
-            questionIndex: 0,
-            questionText: 'Core Technical Approach & Architecture',
-            score: 84,
-            feedback: 'Demonstrated solid understanding of technical requirements and structured trade-offs.',
-          },
-          {
-            questionIndex: 1,
-            questionText: 'Problem Solving & Edge Case Handling',
-            score: 82,
-            feedback: 'Addressed constraints logically with clear analytical reasoning.',
-          },
-        ],
-        strengths: [
-          'Structured analytical communication and clear problem decomposition.',
-          'Pragmatic approach to engineering trade-offs and system reliability.',
-        ],
-        improvements: [
-          'Incorporate deeper observability and failure-mode recovery strategies.',
-          'Expand on automated testing and deployment verification protocols.',
-        ],
-        recommendation: 'Hire / Strong Pass',
-        warning: classified.quotaExceeded
-          ? 'Gemini free tier quota limit reached — evaluation scorecard generated via intelligent offline rubric analyzer.'
-          : 'Evaluation generated via offline fallback analyzer.',
-      });
+      res.json(
+        buildDeterministicFallbackEvaluation({
+          company,
+          role,
+          roundType: type,
+          difficulty,
+          tier: plan.tier,
+          tierLabel: plan.tierLabel,
+          quotaExceeded: classified.quotaExceeded,
+          resumeSkills: rawResumeSkills,
+          history: boundedHistory,
+        })
+      );
     }
   });
 }

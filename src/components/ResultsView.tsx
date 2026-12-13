@@ -168,10 +168,17 @@ export function ResultsView({
   const [expandedReviewIdx, setExpandedReviewIdx] = useState<number | null>(0);
   const [downloading, setDownloading] = useState(false);
   const [exportStatus, setExportStatus] = useState<'idle' | 'success' | 'error'>('idle');
-  const savedScoreRef = useRef(false);
+  const savedModeRef = useRef<'none' | 'fallback' | 'live'>('none');
   const activeAbortRef = useRef<AbortController | null>(null);
   const exportResetTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
+
+  const hasCandidateAnswers = session.history.some(
+    (msg) =>
+      msg.role === 'candidate' &&
+      ((msg.text && msg.text.trim().length > 0) ||
+        (msg.scratchpad && msg.scratchpad.trim().length > 0))
+  );
 
   useEffect(() => {
     return () => {
@@ -267,9 +274,15 @@ export function ResultsView({
       if (!isMountedRef.current) return;
       setEvaluation(data);
       setEvaluationError(null);
-      if (onSaveScore && !savedScoreRef.current && isValidEvaluationScore(data)) {
-        savedScoreRef.current = true;
-        onSaveScore(data);
+      const isFallbackResponse = Boolean(data.fallback);
+      if (onSaveScore && hasCandidateAnswers && isValidEvaluationScore(data)) {
+        if (!isFallbackResponse && savedModeRef.current !== 'live') {
+          savedModeRef.current = 'live';
+          onSaveScore(data);
+        } else if (isFallbackResponse && savedModeRef.current === 'none') {
+          savedModeRef.current = 'fallback';
+          onSaveScore(data);
+        }
       }
     } catch (e: unknown) {
       if (!isMountedRef.current) return;
@@ -281,7 +294,7 @@ export function ResultsView({
         setLoading(false);
       }
     }
-  }, [session, onSaveScore]);
+  }, [session, onSaveScore, hasCandidateAnswers]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -463,6 +476,33 @@ export function ResultsView({
 
   return (
     <div className="max-w-5xl mx-auto space-y-6 pb-14">
+
+      {(evaluation.fallback || evaluation.warning || !hasCandidateAnswers) && (
+        <div
+          role="status"
+          className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-3 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+            <AlertTriangle size={16} className="shrink-0 mt-0.5 text-amber-700 dark:text-amber-300" />
+            <div>
+              {evaluation.warning ||
+                (!hasCandidateAnswers
+                  ? 'No candidate answers were recorded in this session, so this scorecard was omitted from permanent practice history.'
+                  : 'Evaluation generated via offline transcript rubric.')}
+            </div>
+          </div>
+          {evaluation.fallback && (
+            <button
+              type="button"
+              onClick={fetchEvaluation}
+              className="px-3.5 py-2 rounded-xl bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border border-amber-500/50 text-xs font-semibold text-amber-900 dark:text-amber-200 flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+            >
+              <RefreshCcw size={13} />
+              <span>Retry Live AI Evaluation</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Executive Summary Banner */}
       <div className="amoled-surface rounded-2xl p-6 md:p-8">

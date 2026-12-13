@@ -54,6 +54,7 @@ export interface PastSession {
   studyTopics?: string[];
   resumeUsed?: string;
   skillScores?: SkillScores;
+  isFallback?: boolean;
 }
 
 export interface ScheduledSession {
@@ -154,6 +155,7 @@ export interface EvaluationResult {
   improvements: string[];
   studyTopics?: string[];
   warning?: string;
+  fallback?: boolean;
 }
 
 export interface LearnerResource {

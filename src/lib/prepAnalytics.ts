@@ -366,6 +366,23 @@ export function isValidEvaluationScore(
   );
 }
 
+function computeExactAverage(
+  scoreHistory: number[],
+  fallbackPrevTotal: number,
+  fallbackPrevAvg: number,
+  fallbackNewScore: number,
+  newTotal: number
+): number {
+  if (newTotal <= 0) return 0;
+  if (scoreHistory.length === newTotal) {
+    const sum = scoreHistory.reduce((acc, s) => acc + clampScore(s), 0);
+    return Math.round(sum / newTotal);
+  }
+  return Math.round(
+    (fallbackPrevAvg * fallbackPrevTotal + fallbackNewScore) / newTotal
+  );
+}
+
 export function buildUpdatedUserAfterEvaluation(
   latestUser: User,
   session: {
@@ -375,23 +392,88 @@ export function buildUpdatedUserAfterEvaluation(
     role: string;
     resumeProfile?: { fileName?: string } | null;
   } | null,
-  score: EvaluationResult | unknown,
+  score: (EvaluationResult & { fallback?: boolean }) | unknown,
   nowMs = Date.now()
 ): User | null {
   if (!isValidEvaluationScore(score)) {
     return null;
   }
 
+  const scoreNum = clampScore(Math.round(score.overallScore));
+  const isFallbackEval = Boolean((score as { fallback?: unknown }).fallback);
+  const updatedSessions = [...(latestUser.pastSessions || [])];
+  const updatedScoreHistory = [...(latestUser.scoreHistory || [])];
+  const companies = [...(latestUser.companiesInterviewed || [])];
+
+  if (session) {
+    const existingIdx = updatedSessions.findIndex((s) => s.id === session.id);
+    if (existingIdx !== -1) {
+      const existing = updatedSessions[existingIdx];
+      // Prevent duplicate saves; only upgrade in place when replacing a fallback scorecard with a live one
+      if (!existing.isFallback || isFallbackEval) {
+        return null;
+      }
+
+      updatedSessions[existingIdx] = {
+        ...existing,
+        score: scoreNum,
+        crackProbability:
+          typeof score.crackProbability === 'string' && score.crackProbability.trim()
+            ? score.crackProbability
+            : existing.crackProbability || 'Unknown',
+        overallSummary: score.overallSummary,
+        improvements: score.improvements,
+        studyTopics: score.studyTopics,
+        skillScores: score.skillScores,
+        isFallback: false,
+      };
+
+      const prevTotal = Math.max(1, latestUser.totalInterviews || updatedSessions.length);
+      if (updatedScoreHistory.length > 0) {
+        const expectedChronoIdx = updatedScoreHistory.length - 1 - existingIdx;
+        if (
+          expectedChronoIdx >= 0 &&
+          expectedChronoIdx < updatedScoreHistory.length &&
+          updatedScoreHistory[expectedChronoIdx] === existing.score
+        ) {
+          updatedScoreHistory[expectedChronoIdx] = scoreNum;
+        } else {
+          const fallbackMatchIdx = updatedScoreHistory.lastIndexOf(existing.score);
+          if (fallbackMatchIdx !== -1) {
+            updatedScoreHistory[fallbackMatchIdx] = scoreNum;
+          }
+        }
+      }
+
+      const upgradedAvg = computeExactAverage(
+        updatedScoreHistory,
+        prevTotal,
+        latestUser.averageScore || 0,
+        scoreNum,
+        prevTotal
+      );
+
+      return {
+        ...latestUser,
+        averageScore: upgradedAvg,
+        scoreHistory: updatedScoreHistory,
+        pastSessions: updatedSessions,
+      };
+    }
+  }
+
   const prevTotal = Math.max(0, latestUser.totalInterviews || 0);
   const newTotal = prevTotal + 1;
-  const scoreNum = clampScore(Math.round(score.overallScore));
+  updatedScoreHistory.push(scoreNum);
 
-  const newAvg = Math.round(
-    ((latestUser.averageScore || 0) * prevTotal + scoreNum) / newTotal
+  const newAvg = computeExactAverage(
+    updatedScoreHistory,
+    prevTotal,
+    latestUser.averageScore || 0,
+    scoreNum,
+    newTotal
   );
 
-  const updatedSessions = [...(latestUser.pastSessions || [])];
-  const companies = [...(latestUser.companiesInterviewed || [])];
   let updatedTimeSpent = latestUser.timeSpentSeconds || 0;
 
   if (session) {
@@ -419,6 +501,7 @@ export function buildUpdatedUserAfterEvaluation(
       studyTopics: score.studyTopics,
       resumeUsed: session.resumeProfile?.fileName || undefined,
       skillScores: score.skillScores,
+      isFallback: isFallbackEval,
     });
   }
 
@@ -434,11 +517,12 @@ export function buildUpdatedUserAfterEvaluation(
     ...latestUser,
     totalInterviews: newTotal,
     averageScore: newAvg,
-    scoreHistory: [...(latestUser.scoreHistory || []), scoreNum],
+    scoreHistory: updatedScoreHistory,
     loginStreak,
     timeSpentSeconds: updatedTimeSpent,
     companiesInterviewed: companies,
     pastSessions: updatedSessions,
   };
 }
+
 

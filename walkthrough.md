@@ -105,3 +105,9 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **What Changed**: Extracted `clearClientSessionArtifacts()` and `clearAllPrewarmedTurns()` so explicit `signOut()`, inactivity `lockVaultWithNotice()`, and `onVaultWiped()` consistently clear the persistent vault session, in-memory `X-IC-Session` API token cache, resolved and in-flight AI opening-turn prewarm entries (aborting pending fetches), active speech synthesis output, and React workspace state (`sessionParams`, `currentSession`, `setupPrefill`, `guideOpen`).
 - **Verification**: Covered by `tests/session-isolation.test.ts` (`clearAllPrewarmedTurns` + `clearClientSessionArtifacts`) alongside existing unit/integration suites.
 
+### `L3-2` — Transcript-Grounded `/api/evaluate` Fallback Schema & Idempotent Analytics Persistence
+- **Files Modified / Created**: `src/server/evaluationFallback.ts`, `src/server/routes/interviewRoutes.ts`, `src/lib/prepAnalytics.ts`, `src/components/ResultsView.tsx`, `src/types.ts`, `tests/evaluation-fallback.test.ts`
+- **What Changed**: Replaced the legacy hardcoded `83/100` `/api/evaluate` fallback object with a deterministic transcript-grounded analyzer returning the canonical `NormalizedEvaluationOutput` shape (`skillScores`, `questionReviews`, `overallSummary`, `crackProbability`, `studyTopics`) plus `fallback: true` and `warning`. Surfaced the offline rubric banner with a `Retry Live AI Evaluation` trigger in `ResultsView`, prevented empty 0-answer scorecards from polluting history, enforced `session.id` idempotency with in-place fallback-to-live upgrades in `buildUpdatedUserAfterEvaluation`, and eliminated integer rounding drift when `scoreHistory` matches `totalInterviews`.
+- **Verification**: Covered by `tests/evaluation-fallback.test.ts` alongside full `compile_applet`, `lint_applet`, and `npm test` runs.
+
+
