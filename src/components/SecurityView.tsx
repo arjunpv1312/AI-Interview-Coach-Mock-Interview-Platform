@@ -56,13 +56,17 @@ interface ServerSecurityStatus {
 }
 
 interface SecurityViewProps {
+  currentUserEmail?: string;
   onNavigate: (view: ViewState) => void;
+  onDeleteAccount?: () => Promise<void> | void;
   onVaultWiped?: () => void;
   onLockNow?: () => void;
 }
 
 export function SecurityView({
+  currentUserEmail,
   onNavigate,
+  onDeleteAccount,
   onVaultWiped,
   onLockNow,
 }: SecurityViewProps) {
@@ -76,6 +80,8 @@ export function SecurityView({
   const [serverError, setServerError] = useState('');
   const [rotating, setRotating] = useState(false);
   const [rotateMessage, setRotateMessage] = useState('');
+  const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [wiping, setWiping] = useState(false);
   const auditAbortRef = useRef<AbortController | null>(null);
@@ -165,6 +171,19 @@ export function SecurityView({
     }
   };
 
+  const handleDeleteCurrentAccount = async () => {
+    if (!onDeleteAccount) return;
+    setDeletingAccount(true);
+    try {
+      await onDeleteAccount();
+    } finally {
+      if (isMountedRef.current) {
+        setDeletingAccount(false);
+        setConfirmDeleteAccount(false);
+      }
+    }
+  };
+
   const handleWipeVault = async () => {
     setWiping(true);
     try {
@@ -175,8 +194,10 @@ export function SecurityView({
         await runLiveAudit();
       }
     } finally {
-      setWiping(false);
-      setConfirmWipe(false);
+      if (isMountedRef.current) {
+        setWiping(false);
+        setConfirmWipe(false);
+      }
     }
   };
 
@@ -533,7 +554,7 @@ export function SecurityView({
             <button
               type="button"
               onClick={handleRotateKey}
-              disabled={rotating || wiping}
+              disabled={rotating || wiping || deletingAccount}
               className="px-4 py-2.5 rounded-xl amoled-btn-primary text-white text-xs font-semibold flex items-center gap-2 transition-all disabled:opacity-50 cursor-pointer"
             >
               {rotating ? (
@@ -551,7 +572,8 @@ export function SecurityView({
               <button
                 type="button"
                 onClick={onLockNow}
-                className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+                disabled={rotating || wiping || deletingAccount}
+                className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
               >
                 <Lock size={14} />
                 <span>Lock Vault Now</span>
@@ -559,12 +581,54 @@ export function SecurityView({
             )}
           </div>
 
-          <div>
+          <div className="flex flex-wrap items-center gap-3">
+            {onDeleteAccount && (
+              !confirmDeleteAccount ? (
+                <button
+                  type="button"
+                  disabled={rotating || wiping || deletingAccount}
+                  onClick={() => {
+                    setConfirmWipe(false);
+                    setConfirmDeleteAccount(true);
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/40 text-amber-800 dark:text-amber-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  <Trash2 size={14} />
+                  <span>Delete Current Account</span>
+                </button>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-amber-800 dark:text-amber-300">
+                    Delete {currentUserEmail || 'this account'} permanently?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleDeleteCurrentAccount}
+                    disabled={deletingAccount}
+                    className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer"
+                  >
+                    {deletingAccount ? 'Deleting...' : 'Confirm Delete'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteAccount(false)}
+                    className="px-3 py-2 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#362f47] dark:text-[#d8d0ea] text-xs cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )
+            )}
+
             {!confirmWipe ? (
               <button
                 type="button"
-                onClick={() => setConfirmWipe(true)}
-                className="px-4 py-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+                disabled={rotating || wiping || deletingAccount}
+                onClick={() => {
+                  setConfirmDeleteAccount(false);
+                  setConfirmWipe(true);
+                }}
+                className="px-4 py-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
               >
                 <Trash2 size={14} />
                 <span>Wipe All Encrypted Data</span>

@@ -110,4 +110,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **What Changed**: Replaced the legacy hardcoded `83/100` `/api/evaluate` fallback object with a deterministic transcript-grounded analyzer returning the canonical `NormalizedEvaluationOutput` shape (`skillScores`, `questionReviews`, `overallSummary`, `crackProbability`, `studyTopics`) plus `fallback: true` and `warning`. Surfaced the offline rubric banner with a `Retry Live AI Evaluation` trigger in `ResultsView`, prevented empty 0-answer scorecards from polluting history, enforced `session.id` idempotency with in-place fallback-to-live upgrades in `buildUpdatedUserAfterEvaluation`, and eliminated integer rounding drift when `scoreHistory` matches `totalInterviews`.
 - **Verification**: Covered by `tests/evaluation-fallback.test.ts` alongside full `compile_applet`, `lint_applet`, and `npm test` runs.
 
+### `L3-3` — Serialized `CryptoVault` Async Operations & Per-Account Deletion Control
+- **Files Modified / Created**: `src/lib/CryptoVault.ts`, `src/components/SecurityView.tsx`, `src/App.tsx`, `tests/vault-concurrency.test.ts`
+- **What Changed**: Introduced a FIFO promise-chain mutex (`withVaultLock`) serializing all public `CryptoVault` read-modify-write, rotation, session, and wipe operations to prevent concurrent index lost updates. Implemented `deleteVaultUser(email)` (with `deleteKeyFromIDB` cleanup and active session eviction) and exposed a confirmed **Delete Current Account** control in `SecurityView` alongside global wipe.
+- **Verification**: Covered by `tests/vault-concurrency.test.ts` (`compile_applet`, `lint_applet`, `npm test`).
+
+
 

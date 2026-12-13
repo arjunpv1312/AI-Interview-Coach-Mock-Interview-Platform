@@ -11,6 +11,7 @@ import {
   InterviewConfig,
 } from './types';
 import {
+  deleteVaultUser,
   generateSecureId,
   getVaultUser,
   updateVaultUser,
@@ -630,12 +631,24 @@ export default function App() {
                 transition={pageTransition}
               >
                 <SecurityView
+                  currentUserEmail={user.email}
                   onNavigate={setView}
                   onLockNow={() =>
                     lockVaultWithNotice(
                       'Vault locked manually. Sign in again to decrypt your session.'
                     )
                   }
+                  onDeleteAccount={async () => {
+                    if (user.email) {
+                      await deleteVaultUser(user.email);
+                    }
+                    setUser(null);
+                    clearInterviewWorkspaceState();
+                    setLockNotice(
+                      'Account profile and isolated encryption key permanently deleted from this browser.'
+                    );
+                    setView('auth');
+                  }}
                   onVaultWiped={() => {
                     setUser(null);
                     clearInterviewWorkspaceState();
