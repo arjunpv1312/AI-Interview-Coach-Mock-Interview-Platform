@@ -9,6 +9,7 @@ import {
   Briefcase,
   FileText,
   Sliders,
+  RefreshCw,
 } from 'lucide-react';
 import { COMPANIES, ROLES } from '../data';
 import {
@@ -17,6 +18,14 @@ import {
 } from '../lib/interviewPlaybooks';
 import { DifficultyOrchestrator } from '../lib/DifficultyOrchestrator';
 import { apiFetch } from '../lib/sessionToken';
+import {
+  buildSimulationCacheKey,
+  engageSimulationCooldown,
+  getCachedSimulation,
+  getSimulationCooldownRemainingSeconds,
+  parseSimulationRetryAfterSeconds,
+  setCachedSimulation,
+} from '../lib/simulationCache';
 
 interface SimulationViewProps {
   user?: User | null;
@@ -38,9 +47,25 @@ export function SimulationView({
   });
   const [loading, setLoading] = useState(false);
   const [questions, setQuestions] = useState<string[]>([]);
+  const [fromCache, setFromCache] = useState(false);
+  const [usedFallback, setUsedFallback] = useState(false);
+  const [cooldownSeconds, setCooldownSeconds] = useState(() =>
+    getSimulationCooldownRemainingSeconds()
+  );
   const [error, setError] = useState('');
   const abortRef = useRef<AbortController | null>(null);
+  const requestIdRef = useRef(0);
   const isMountedRef = useRef(true);
+
+  const cacheKey = buildSimulationCacheKey({
+    userId: user?.id,
+    company: config.company,
+    role: config.role,
+    experience: config.experience,
+    difficulty: config.difficulty,
+    useResume: config.useResume,
+    resumeProfile: user?.resumeProfile,
+  });
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -49,6 +74,33 @@ export function SimulationView({
       abortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    abortRef.current?.abort();
+    const cached = getCachedSimulation(cacheKey);
+    if (cached) {
+      setQuestions(cached.questions);
+      setFromCache(true);
+      setUsedFallback(false);
+      setError('');
+    } else {
+      setQuestions([]);
+      setFromCache(false);
+      setUsedFallback(false);
+    }
+  }, [cacheKey]);
+
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return;
+    const timerId = window.setInterval(() => {
+      const remaining = getSimulationCooldownRemainingSeconds();
+      setCooldownSeconds(remaining);
+      if (remaining === 0) {
+        setError('');
+      }
+    }, 1000);
+    return () => window.clearInterval(timerId);
+  }, [cooldownSeconds]);
 
   const playbook = getCompanyPlaybook(config.company);
   const calibration = getLevelCalibration(config.experience, config.difficulty);
@@ -61,9 +113,31 @@ export function SimulationView({
 
   const isFormValid = Boolean(config.company && config.role);
 
-  const handleGenerate = async () => {
+  const handleGenerate = async (forceRefresh = false) => {
     if (!isFormValid) return;
+
+    if (!forceRefresh) {
+      const cached = getCachedSimulation(cacheKey);
+      if (cached) {
+        setQuestions(cached.questions);
+        setFromCache(true);
+        setUsedFallback(false);
+        setError('');
+        return;
+      }
+    }
+
+    const activeCooldown = getSimulationCooldownRemainingSeconds();
+    if (activeCooldown > 0) {
+      setCooldownSeconds(activeCooldown);
+      setError(
+        `Rate limit cooldown active. Please wait ${activeCooldown}s before generating again.`
+      );
+      return;
+    }
+
     abortRef.current?.abort();
+    const myRequestId = ++requestIdRef.current;
     const controller = new AbortController();
     abortRef.current = controller;
     let timedOut = false;
@@ -88,19 +162,43 @@ export function SimulationView({
         signal: controller.signal,
       });
       const data = await response.json().catch(() => null);
-      if (!isMountedRef.current) return;
+      if (!isMountedRef.current || requestIdRef.current !== myRequestId) return;
       if (response.ok && Array.isArray(data?.questions)) {
+        const isFallback = Boolean(data?.fallback);
         setQuestions(data.questions);
-      } else {
-        setError(
-          response.status === 429
-            ? 'Rate limit reached. Please pause briefly before generating again.'
-            : data?.error || 'Failed to generate questions.'
+        setFromCache(false);
+        setUsedFallback(isFallback);
+        setCachedSimulation(cacheKey, {
+          questions: data.questions,
+          difficultyTier:
+            typeof data?.difficultyTier === 'number'
+              ? data.difficultyTier
+              : undefined,
+          tierLabel:
+            typeof data?.tierLabel === 'string' ? data.tierLabel : undefined,
+          fallback: isFallback,
+        });
+      } else if (
+        response.status === 429 ||
+        (response.status === 503 && Boolean(data?.quotaExceeded))
+      ) {
+        const retrySeconds = engageSimulationCooldown(
+          parseSimulationRetryAfterSeconds(
+            response.headers.get('Retry-After'),
+            data?.retryAfterSeconds,
+            30
+          )
         );
+        setCooldownSeconds(retrySeconds);
+        setError(
+          `AI quota cooldown active. Retry available in ${retrySeconds}s.`
+        );
+      } else {
+        setError(data?.error || 'Failed to generate questions.');
       }
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError' && !timedOut) return;
-      if (isMountedRef.current) {
+      if (isMountedRef.current && requestIdRef.current === myRequestId) {
         setError(
           timedOut
             ? 'Question generation timed out. Please try again.'
@@ -109,7 +207,7 @@ export function SimulationView({
       }
     } finally {
       window.clearTimeout(timeoutId);
-      if (isMountedRef.current) {
+      if (isMountedRef.current && requestIdRef.current === myRequestId) {
         setLoading(false);
       }
     }
@@ -305,10 +403,10 @@ export function SimulationView({
 
           <button
             type="button"
-            onClick={handleGenerate}
-            disabled={!isFormValid || loading}
+            onClick={() => handleGenerate(false)}
+            disabled={!isFormValid || loading || cooldownSeconds > 0}
             className={`w-full py-3.5 rounded-xl flex justify-center items-center gap-2 text-sm font-bold transition-all cursor-pointer ${
-              !isFormValid || loading
+              !isFormValid || loading || cooldownSeconds > 0
                 ? 'bg-[#f4f0fb] dark:bg-[#140e24] text-[#5a5170] dark:text-[#a69cbe] border border-[#e4ddf5] dark:border-[#26193f] cursor-not-allowed'
                 : 'amoled-btn-primary text-white'
             }`}
@@ -318,6 +416,8 @@ export function SimulationView({
                 <Loader2 size={17} className="animate-spin" />
                 <span>Generating Prompt Set...</span>
               </>
+            ) : cooldownSeconds > 0 ? (
+              <span>Retry in {cooldownSeconds}s</span>
             ) : (
               <span>Generate 5 Questions</span>
             )}
@@ -369,12 +469,32 @@ export function SimulationView({
           {questions.length > 0 && !loading && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#e4ddf5] dark:border-[#26193f]">
-                <h2 className="text-base font-bold text-[#140f1f] dark:text-white">
-                  Generated Prompt Set
-                </h2>
-                <span className="text-xs text-violet-700 dark:text-purple-400 font-medium">
-                  {config.company} · {config.role}
-                </span>
+                <div>
+                  <h2 className="text-base font-bold text-[#140f1f] dark:text-white">
+                    Generated Prompt Set
+                  </h2>
+                  <p className="text-[11px] text-[#5a5170] dark:text-[#a69cbe] mt-0.5">
+                    {config.company} · {config.role}
+                    {fromCache
+                      ? ' · Cached set (no extra API call)'
+                      : usedFallback
+                        ? ' · Offline playbook fallback'
+                        : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleGenerate(true)}
+                  disabled={loading || cooldownSeconds > 0}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-700 dark:text-violet-300 hover:text-violet-900 dark:hover:text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <RefreshCw size={13} />
+                  <span>
+                    {cooldownSeconds > 0
+                      ? `Wait ${cooldownSeconds}s`
+                      : 'Generate Fresh Set'}
+                  </span>
+                </button>
               </div>
 
               <div className="space-y-3">

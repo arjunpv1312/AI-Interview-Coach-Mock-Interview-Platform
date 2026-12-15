@@ -8,6 +8,11 @@ import {
 } from '../src/lib/interviewPrewarm';
 import { clearCachedApiSession, getApiSessionToken } from '../src/lib/sessionToken';
 import { clearClientSessionArtifacts } from '../src/hooks/useEncryptedVaultSession';
+import {
+  clearSimulationCache,
+  getCachedSimulation,
+  setCachedSimulation,
+} from '../src/lib/simulationCache';
 import type { InterviewConfig } from '../src/types';
 
 function createSampleConfig(resumeId: string): InterviewConfig {
@@ -185,6 +190,10 @@ test('clearClientSessionArtifacts purges vault session, API token cache, prewarm
     const cfg = createSampleConfig('private-resume-1');
     await prewarmOpeningTurn(cfg);
     assert.equal(getPrewarmSnapshot(cfg).exists, true);
+    setCachedSimulation('user-1-sim-key', {
+      questions: ['Private resume-grounded prompt'],
+    });
+    assert.ok(getCachedSimulation('user-1-sim-key'));
 
     let workspaceCleared = false;
     let speechCancelled = false;
@@ -205,12 +214,14 @@ test('clearClientSessionArtifacts purges vault session, API token cache, prewarm
     assert.equal(mockStorage.getItem('ic_vault_session'), null);
     assert.equal(mockStorage.getItem('authData'), null);
     assert.equal(getPrewarmSnapshot(cfg).exists, false);
+    assert.equal(getCachedSimulation('user-1-sim-key'), null);
 
     // Next sign-in must mint a fresh API session token instead of reusing User 1's token
     const token2 = await getApiSessionToken();
     assert.equal(token2, 'sess-token-2');
   } finally {
     clearAllPrewarmedTurns();
+    clearSimulationCache();
     clearCachedApiSession();
     if (prevStorage === undefined) {
       delete (globalThis as { localStorage?: unknown }).localStorage;

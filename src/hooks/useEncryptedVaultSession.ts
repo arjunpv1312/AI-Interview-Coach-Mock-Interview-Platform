@@ -14,6 +14,7 @@ import {
 import { normalizeThemeVariant } from '../lib/prepAnalytics';
 import { clearAllPrewarmedTurns } from '../lib/interviewPrewarm';
 import { clearCachedApiSession } from '../lib/sessionToken';
+import { clearSimulationCache } from '../lib/simulationCache';
 
 const COLOR_MODE_STORAGE_KEY = 'ic_color_mode';
 
@@ -44,6 +45,7 @@ export function clearClientSessionArtifacts(options?: {
   clearVaultSession();
   clearCachedApiSession();
   clearAllPrewarmedTurns();
+  clearSimulationCache();
   const synth =
     options?.speech !== undefined
       ? options.speech

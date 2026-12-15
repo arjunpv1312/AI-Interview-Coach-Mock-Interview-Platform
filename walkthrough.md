@@ -165,6 +165,7 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **What Changed**: Updated `normalizeVaultUserRecord`, `PortableUserArchive`, and `buildPortableUserArchive` so `user.bookmarkedQuestionIds` (deduplicated non-empty strings) and `cachedInsights: null` round-trip cleanly across `loadIsolatedAccountProfile` decryption and portable privacy JSON exports without stripping saved Question Bank bookmarks.
 - **Verification**: Covered by `tests/privacy-export.test.ts` alongside `compile_applet`, strict `lint_applet`, and `npm test`.
 
-
-
-
+### `L3-15` — Bounded Per-Configuration Simulation Cache & `Retry-After` Cooldown Handling
+- **Files Modified / Created**: `src/lib/simulationCache.ts`, `src/components/SimulationView.tsx`, `src/hooks/useEncryptedVaultSession.ts`, `tests/simulation-cache.test.ts`, `tests/session-isolation.test.ts`
+- **What Changed**: Added a user- and resume-scoped bounded LRU simulation cache (`createSimulationCacheStore`, max 12 entries, 15-minute TTL) that reuses matching question sets without issuing duplicate `/api/simulate-questions` requests, excludes offline `fallback: true` responses from caching, supports an explicit **Generate Fresh Set** bypass, honors `Retry-After` headers/bodies with live cooldown countdowns, and clears all cached prompts/cooldowns on sign-out via `clearClientSessionArtifacts`. Also guarded stale aborted requests with a monotonic request counter so out-of-order responses never overwrite newer configurations.
+- **Verification**: Covered by `tests/simulation-cache.test.ts` and `tests/session-isolation.test.ts` alongside `compile_applet`, strict `lint_applet`, and `npm test`.
