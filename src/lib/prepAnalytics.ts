@@ -596,4 +596,131 @@ export function resolveValidCachedInsights(
   return cached;
 }
 
+export type HistorySortMode = 'newest' | 'oldest' | 'highest' | 'lowest';
+export type HistoryReadinessFilter = 'all' | 'strong' | 'moderate' | 'needs-work';
+
+export function filterAndSortPastSessions(
+  sessions: PastSession[] | undefined,
+  options: {
+    query?: string;
+    readiness?: HistoryReadinessFilter;
+    sort?: HistorySortMode;
+  } = {}
+): PastSession[] {
+  const list = Array.isArray(sessions) ? sessions : [];
+  const q = (options.query || '').trim().toLowerCase();
+  const readiness = options.readiness || 'all';
+  const sort = options.sort || 'newest';
+
+  const filtered = list.filter((s) => {
+    if (!s) return false;
+    const score = clampScore(s.score);
+    if (readiness === 'strong' && score < 80) return false;
+    if (readiness === 'moderate' && (score < 60 || score >= 80)) return false;
+    if (readiness === 'needs-work' && score >= 60) return false;
+
+    if (!q) return true;
+    const topicMatch = Array.isArray(s.studyTopics)
+      ? s.studyTopics.some((t) => String(t).toLowerCase().includes(q))
+      : false;
+    return (
+      s.company.toLowerCase().includes(q) ||
+      s.role.toLowerCase().includes(q) ||
+      Boolean(s.resumeUsed && s.resumeUsed.toLowerCase().includes(q)) ||
+      topicMatch
+    );
+  });
+
+  const toTimeMs = (dateStr: string | undefined): number => {
+    if (!dateStr) return 0;
+    const ms = Date.parse(dateStr);
+    return Number.isFinite(ms) ? ms : 0;
+  };
+
+  return [...filtered].sort((a, b) => {
+    if (sort === 'highest') {
+      const diff = clampScore(b.score) - clampScore(a.score);
+      return diff !== 0 ? diff : toTimeMs(b.date) - toTimeMs(a.date);
+    }
+    if (sort === 'lowest') {
+      const diff = clampScore(a.score) - clampScore(b.score);
+      return diff !== 0 ? diff : toTimeMs(b.date) - toTimeMs(a.date);
+    }
+    if (sort === 'oldest') {
+      return toTimeMs(a.date) - toTimeMs(b.date);
+    }
+    return toTimeMs(b.date) - toTimeMs(a.date);
+  });
+}
+
+function escapeCsvCell(value: unknown): string {
+  const str = String(value ?? '').replace(/\0/g, '');
+  const neutralized = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${neutralized.replace(/"/g, '""')}"`;
+}
+
+export function buildHistoryCsv(sessions: PastSession[]): string {
+  const headers = ['Date', 'Company', 'Role', 'Score', 'Probability', 'Resume'];
+  const rows = sessions.map((session) => [
+    escapeCsvCell(
+      session.date ? session.date.replace('T', ' ').slice(0, 19) : 'Unknown Date'
+    ),
+    escapeCsvCell(session.company),
+    escapeCsvCell(session.role),
+    escapeCsvCell(clampScore(session.score)),
+    escapeCsvCell(session.crackProbability),
+    escapeCsvCell(session.resumeUsed || 'None'),
+  ]);
+  return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+}
+
+export function removePastSessionsFromUser(
+  user: User,
+  sessionIds: ReadonlySet<string> | string[]
+): User | null {
+  const removeSet =
+    sessionIds instanceof Set ? sessionIds : new Set(sessionIds);
+  if (removeSet.size === 0 || !Array.isArray(user.pastSessions)) {
+    return null;
+  }
+
+  const remaining = user.pastSessions.filter((s) => !removeSet.has(s.id));
+  if (remaining.length === user.pastSessions.length) {
+    return null;
+  }
+
+  // pastSessions is stored newest-first; scoreHistory is chronological (oldest -> newest)
+  const scoreHistory = [...remaining]
+    .reverse()
+    .map((s) => clampScore(Math.round(s.score)));
+
+  const averageScore =
+    scoreHistory.length > 0
+      ? Math.round(
+          scoreHistory.reduce((acc, s) => acc + s, 0) / scoreHistory.length
+        )
+      : 0;
+
+  const companiesSet = new Set<string>();
+  const companiesInterviewed: string[] = [];
+  for (const s of [...remaining].reverse()) {
+    if (s.company && !companiesSet.has(s.company)) {
+      companiesSet.add(s.company);
+      companiesInterviewed.push(s.company);
+    }
+  }
+
+  return {
+    ...user,
+    totalInterviews: remaining.length,
+    averageScore,
+    scoreHistory,
+    companiesInterviewed,
+    pastSessions: remaining,
+    loginStreak: calculatePracticeStreak(remaining),
+    cachedInsights: undefined,
+  };
+}
+
+
 

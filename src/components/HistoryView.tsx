@@ -1,8 +1,13 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { InterviewConfig, PastSession, User, ViewState } from '../types';
 import {
+  HistoryReadinessFilter,
+  HistorySortMode,
+  buildHistoryCsv,
   buildMarkdownSessionReport,
   computeCompetencyAverages,
+  filterAndSortPastSessions,
+  removePastSessionsFromUser,
 } from '../lib/prepAnalytics';
 import { sanitizeDownloadFilename } from '../lib/shareCodec';
 import { motion, AnimatePresence } from 'motion/react';
@@ -17,27 +22,41 @@ import {
   Search,
   Activity,
   PlayCircle,
+  Trash2,
 } from 'lucide-react';
 import { format, parseISO } from 'date-fns';
 
 interface HistoryViewProps {
   user: User;
   onNavigate: (v: ViewState) => void;
+  onUpdateUser?: (updatedUser: User) => void | Promise<void>;
   onPracticeSession?: (prefill: Partial<InterviewConfig>) => void;
 }
 
 export function HistoryView({
   user,
   onNavigate,
+  onUpdateUser,
   onPracticeSession,
 }: HistoryViewProps) {
   const [selectedSession, setSelectedSession] = useState<PastSession | null>(
     null
   );
   const [query, setQuery] = useState('');
-  const pastSessions = user.pastSessions || [];
+  const [readinessFilter, setReadinessFilter] =
+    useState<HistoryReadinessFilter>('all');
+  const [sortMode, setSortMode] = useState<HistorySortMode>('newest');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [confirmModalDelete, setConfirmModalDelete] = useState(false);
+
+  const pastSessions = useMemo(
+    () => user.pastSessions || [],
+    [user.pastSessions]
+  );
 
   useEffect(() => {
+    setConfirmModalDelete(false);
     if (!selectedSession) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -48,15 +67,33 @@ export function HistoryView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectedSession]);
 
-  const filteredSessions = pastSessions.filter((s) => {
-    if (!query.trim()) return true;
-    const q = query.toLowerCase();
-    return (
-      s.company.toLowerCase().includes(q) ||
-      s.role.toLowerCase().includes(q) ||
-      (s.resumeUsed && s.resumeUsed.toLowerCase().includes(q))
-    );
-  });
+  // Prune stale selections if sessions list shrinks
+  useEffect(() => {
+    const validIds = new Set(pastSessions.map((s) => s.id));
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [pastSessions]);
+
+  const filteredSessions = useMemo(
+    () =>
+      filterAndSortPastSessions(pastSessions, {
+        query,
+        readiness: readinessFilter,
+        sort: sortMode,
+      }),
+    [pastSessions, query, readinessFilter, sortMode]
+  );
 
   const analytics = useMemo(
     () => computeCompetencyAverages(pastSessions),
@@ -84,33 +121,10 @@ export function HistoryView({
     return 'text-rose-700 dark:text-rose-400';
   };
 
-  const escapeCsvCell = (value: unknown): string => {
-    const str = String(value ?? '').replace(/\0/g, '');
-    const neutralized = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
-    return `"${neutralized.replace(/"/g, '""')}"`;
-  };
-
   const handleExportCSV = () => {
-    if (!pastSessions.length) return;
+    if (!filteredSessions.length) return;
 
-    const headers = ['Date', 'Company', 'Role', 'Score', 'Probability', 'Resume'];
-    const rows = pastSessions.map((session) => [
-      escapeCsvCell(
-        session.date
-          ? format(parseISO(session.date), 'yyyy-MM-dd HH:mm:ss')
-          : 'Unknown Date'
-      ),
-      escapeCsvCell(session.company),
-      escapeCsvCell(session.role),
-      escapeCsvCell(session.score),
-      escapeCsvCell(session.crackProbability),
-      escapeCsvCell(session.resumeUsed || 'None'),
-    ]);
-
-    const csvContent = [
-      headers.join(','),
-      ...rows.map((row) => row.join(',')),
-    ].join('\n');
+    const csvContent = buildHistoryCsv(filteredSessions);
 
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -121,6 +135,43 @@ export function HistoryView({
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+  };
+
+  const toggleSelectSession = (id: string) => {
+    setConfirmBulkDelete(false);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const handleSelectAllFiltered = () => {
+    setConfirmBulkDelete(false);
+    setSelectedIds(new Set(filteredSessions.map((s) => s.id)));
+  };
+
+  const handleClearSelection = () => {
+    setConfirmBulkDelete(false);
+    setSelectedIds(new Set());
+  };
+
+  const handleDeleteIds = async (ids: ReadonlySet<string> | string[]) => {
+    if (!onUpdateUser) return;
+    const nextUser = removePastSessionsFromUser(user, ids);
+    if (!nextUser) return;
+    await onUpdateUser(nextUser);
+    setConfirmBulkDelete(false);
+    setConfirmModalDelete(false);
+    setSelectedIds(new Set());
+    const removeSet = ids instanceof Set ? ids : new Set(ids);
+    if (selectedSession && removeSet.has(selectedSession.id)) {
+      setSelectedSession(null);
+    }
   };
 
   const handleExportMarkdown = (session: PastSession) => {
@@ -169,14 +220,18 @@ export function HistoryView({
             progression.
           </p>
         </div>
-        {pastSessions.length > 0 && (
+        {filteredSessions.length > 0 && (
           <button
             type="button"
             onClick={handleExportCSV}
             className="flex items-center gap-2 bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] text-violet-700 dark:text-violet-300 px-4 py-2.5 rounded-xl text-xs font-semibold transition-colors border border-violet-500/40 cursor-pointer whitespace-nowrap self-start md:self-auto"
           >
             <Download size={15} />
-            <span>Export CSV</span>
+            <span>
+              {filteredSessions.length < pastSessions.length
+                ? `Export Filtered CSV (${filteredSessions.length})`
+                : 'Export CSV'}
+            </span>
           </button>
         )}
       </div>
@@ -212,20 +267,109 @@ export function HistoryView({
             </div>
           </div>
 
-          <div className="relative">
-            <Search
-              size={16}
-              className="absolute left-4 top-1/2 -translate-y-1/2 text-[#5a5170] dark:text-[#a69cbe]"
-            />
-            <input
-              type="text"
-              aria-label="Filter interview history"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filter history by company, role, or resume filename..."
-              className="w-full bg-white dark:bg-[#08050f] border border-[#e4ddf5] dark:border-[#26193f] rounded-xl py-3 pl-11 pr-4 text-sm text-[#140f1f] dark:text-white placeholder:text-[#5a5170] dark:placeholder:text-[#a69cbe] focus:ring-2 focus:ring-violet-500 outline-none"
-            />
+          <div className="flex flex-col md:flex-row gap-3">
+            <div className="relative flex-1">
+              <Search
+                size={16}
+                className="absolute left-4 top-1/2 -translate-y-1/2 text-[#5a5170] dark:text-[#a69cbe]"
+              />
+              <input
+                type="text"
+                aria-label="Filter interview history"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Filter by company, role, topic, or resume filename..."
+                className="w-full bg-white dark:bg-[#08050f] border border-[#e4ddf5] dark:border-[#26193f] rounded-xl py-3 pl-11 pr-4 text-sm text-[#140f1f] dark:text-white placeholder:text-[#5a5170] dark:placeholder:text-[#a69cbe] focus:ring-2 focus:ring-violet-500 outline-none"
+              />
+            </div>
+
+            <select
+              aria-label="Filter by readiness band"
+              value={readinessFilter}
+              onChange={(e) =>
+                setReadinessFilter(e.target.value as HistoryReadinessFilter)
+              }
+              className="bg-white dark:bg-[#08050f] border border-[#e4ddf5] dark:border-[#26193f] rounded-xl py-3 px-3.5 text-xs font-semibold text-[#140f1f] dark:text-white focus:ring-2 focus:ring-violet-500 outline-none cursor-pointer"
+            >
+              <option value="all">All Readiness</option>
+              <option value="strong">Strong (80%+)</option>
+              <option value="moderate">Moderate (60–79%)</option>
+              <option value="needs-work">Needs Practice (&lt;60%)</option>
+            </select>
+
+            <select
+              aria-label="Sort interview history"
+              value={sortMode}
+              onChange={(e) => setSortMode(e.target.value as HistorySortMode)}
+              className="bg-white dark:bg-[#08050f] border border-[#e4ddf5] dark:border-[#26193f] rounded-xl py-3 px-3.5 text-xs font-semibold text-[#140f1f] dark:text-white focus:ring-2 focus:ring-violet-500 outline-none cursor-pointer"
+            >
+              <option value="newest">Newest First</option>
+              <option value="oldest">Oldest First</option>
+              <option value="highest">Highest Score</option>
+              <option value="lowest">Lowest Score</option>
+            </select>
           </div>
+
+          {onUpdateUser && selectedIds.size > 0 && (
+            <div className="amoled-surface rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 border border-violet-500/40">
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <span className="font-semibold text-[#140f1f] dark:text-white">
+                  {selectedIds.size} selected
+                </span>
+                {filteredSessions.length > 0 &&
+                  selectedIds.size < filteredSessions.length && (
+                    <button
+                      type="button"
+                      onClick={handleSelectAllFiltered}
+                      className="text-violet-700 dark:text-violet-300 font-semibold hover:underline cursor-pointer"
+                    >
+                      Select all {filteredSessions.length} shown
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={handleClearSelection}
+                  className="text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white cursor-pointer"
+                >
+                  Clear
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {!confirmBulkDelete ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmBulkDelete(true)}
+                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs font-semibold cursor-pointer"
+                  >
+                    <Trash2 size={14} />
+                    <span>Delete Selected ({selectedIds.size})</span>
+                  </button>
+                ) : (
+                  <>
+                    <span className="text-xs text-rose-700 dark:text-rose-300 font-medium">
+                      Permanently remove {selectedIds.size} archived{' '}
+                      {selectedIds.size === 1 ? 'session' : 'sessions'}?
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteIds(selectedIds)}
+                      className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Confirm Delete
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmBulkDelete(false)}
+                      className="px-3 py-1.5 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#362f47] dark:text-[#d8d0ea] text-xs cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -252,80 +396,98 @@ export function HistoryView({
       ) : (
         <div className="space-y-4">
           {filteredSessions.map((session, i) => (
-            <motion.button
-              type="button"
+            <motion.div
               key={session.id || i}
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: i * 0.03 }}
-              onClick={() => setSelectedSession(session)}
-              className="w-full text-left amoled-surface rounded-2xl p-5 flex flex-col md:flex-row gap-5 justify-between items-start md:items-center hover:border-violet-500/50 transition-colors cursor-pointer"
+              className={`amoled-surface rounded-2xl p-5 flex items-center gap-4 hover:border-violet-500/50 transition-colors ${
+                selectedIds.has(session.id)
+                  ? 'border-violet-500/60 bg-violet-500/5'
+                  : ''
+              }`}
             >
-              <div className="flex items-center gap-4 min-w-0">
-                <div className="w-11 h-11 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl flex items-center justify-center text-violet-700 dark:text-violet-400 shrink-0">
-                  <Building2 size={20} />
-                </div>
-                <div className="min-w-0">
-                  <h3 className="text-base font-bold text-[#140f1f] dark:text-white truncate">
-                    {session.company}
-                  </h3>
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-[#5a5170] dark:text-[#a69cbe] mt-1">
-                    <span>{session.role}</span>
-                    {session.resumeUsed && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="text-violet-700 dark:text-violet-300">
-                          Resume: {session.resumeUsed}
-                        </span>
-                      </>
-                    )}
+              {onUpdateUser && (
+                <input
+                  type="checkbox"
+                  checked={selectedIds.has(session.id)}
+                  onChange={() => toggleSelectSession(session.id)}
+                  aria-label={`Select session ${session.company} ${session.role}`}
+                  className="w-4 h-4 rounded border-[#e4ddf5] dark:border-[#3b2c5c] text-violet-600 focus:ring-violet-500 cursor-pointer shrink-0"
+                />
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedSession(session)}
+                className="flex-1 min-w-0 text-left flex flex-col md:flex-row gap-5 justify-between items-start md:items-center cursor-pointer"
+              >
+                <div className="flex items-center gap-4 min-w-0">
+                  <div className="w-11 h-11 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl flex items-center justify-center text-violet-700 dark:text-violet-400 shrink-0">
+                    <Building2 size={20} />
                   </div>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between md:justify-end gap-6 w-full md:w-auto pt-3 md:pt-0 border-t md:border-t-0 border-[#e4ddf5] dark:border-[#26193f]">
-                <div className="text-left md:text-right">
-                  <div className="flex items-center gap-1.5 text-xs text-[#362f47] dark:text-[#d8d0ea] font-mono tabular-nums">
-                    <Calendar
-                      size={13}
-                      className="text-[#5a5170] dark:text-[#a69cbe]"
-                    />
-                    <span>
-                      {session.date
-                        ? format(parseISO(session.date), 'MMM d, yyyy')
-                        : 'Unknown Date'}
-                    </span>
-                  </div>
-                  <div
-                    className={`text-xs font-semibold mt-1 ${getProbColor(
-                      session.crackProbability
-                    )}`}
-                  >
-                    {session.crackProbability} Probability
+                  <div className="min-w-0">
+                    <h3 className="text-base font-bold text-[#140f1f] dark:text-white truncate">
+                      {session.company}
+                    </h3>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-[#5a5170] dark:text-[#a69cbe] mt-1">
+                      <span>{session.role}</span>
+                      {session.resumeUsed && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-violet-700 dark:text-violet-300">
+                            Resume: {session.resumeUsed}
+                          </span>
+                        </>
+                      )}
+                    </div>
                   </div>
                 </div>
 
-                <div className="h-9 w-px bg-[#e4ddf5] dark:bg-[#26193f] hidden md:block" />
-
-                <div className="text-right min-w-[64px]">
-                  <div className="text-[11px] text-[#5a5170] dark:text-[#a69cbe]">
-                    Score
+                <div className="flex items-center justify-between md:justify-end gap-6 w-full md:w-auto pt-3 md:pt-0 border-t md:border-t-0 border-[#e4ddf5] dark:border-[#26193f]">
+                  <div className="text-left md:text-right">
+                    <div className="flex items-center gap-1.5 text-xs text-[#362f47] dark:text-[#d8d0ea] font-mono tabular-nums">
+                      <Calendar
+                        size={13}
+                        className="text-[#5a5170] dark:text-[#a69cbe]"
+                      />
+                      <span>
+                        {session.date
+                          ? format(parseISO(session.date), 'MMM d, yyyy')
+                          : 'Unknown Date'}
+                      </span>
+                    </div>
+                    <div
+                      className={`text-xs font-semibold mt-1 ${getProbColor(
+                        session.crackProbability
+                      )}`}
+                    >
+                      {session.crackProbability} Probability
+                    </div>
                   </div>
-                  <div
-                    className={`text-2xl font-extrabold font-mono tabular-nums ${getScoreColor(
-                      session.score
-                    )}`}
-                  >
-                    {session.score}
+
+                  <div className="h-9 w-px bg-[#e4ddf5] dark:bg-[#26193f] hidden md:block" />
+
+                  <div className="text-right min-w-[64px]">
+                    <div className="text-[11px] text-[#5a5170] dark:text-[#a69cbe]">
+                      Score
+                    </div>
+                    <div
+                      className={`text-2xl font-extrabold font-mono tabular-nums ${getScoreColor(
+                        session.score
+                      )}`}
+                    >
+                      {session.score}
+                    </div>
                   </div>
                 </div>
-              </div>
-            </motion.button>
+              </button>
+            </motion.div>
           ))}
 
           {filteredSessions.length === 0 && (
             <div className="amoled-surface rounded-2xl p-8 text-center text-sm text-[#5a5170] dark:text-[#a69cbe]">
-              No sessions match &quot;{query}&quot;.
+              No sessions match your current filter
+              {query ? ` ("${query}")` : ''}.
             </div>
           )}
         </div>
@@ -527,25 +689,59 @@ export function HistoryView({
                   )}
               </div>
 
-              <div className="flex flex-wrap items-center justify-end gap-3 pt-6 mt-6 border-t border-[#e4ddf5] dark:border-[#26193f]">
-                <button
-                  type="button"
-                  onClick={() => handleExportMarkdown(selectedSession)}
-                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] text-xs font-semibold text-[#140f1f] dark:text-[#d8d0ea] cursor-pointer"
-                >
-                  <Download size={14} />
-                  <span>Export Markdown Brief</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    handlePracticeWeakestFromSession(selectedSession)
-                  }
-                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl amoled-btn-primary text-white text-xs font-bold cursor-pointer"
-                >
-                  <PlayCircle size={14} />
-                  <span>Practice Weakest Area</span>
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-6 mt-6 border-t border-[#e4ddf5] dark:border-[#26193f]">
+                <div>
+                  {onUpdateUser && (
+                    !confirmModalDelete ? (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmModalDelete(true)}
+                        className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-xs font-semibold text-rose-700 dark:text-rose-300 cursor-pointer"
+                      >
+                        <Trash2 size={14} />
+                        <span>Remove Session</span>
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteIds([selectedSession.id])}
+                          className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+                        >
+                          Confirm Remove
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmModalDelete(false)}
+                          className="px-3 py-2 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black text-xs text-[#362f47] dark:text-[#d8d0ea] cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => handleExportMarkdown(selectedSession)}
+                    className="flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] text-xs font-semibold text-[#140f1f] dark:text-[#d8d0ea] cursor-pointer"
+                  >
+                    <Download size={14} />
+                    <span>Export Markdown Brief</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handlePracticeWeakestFromSession(selectedSession)
+                    }
+                    className="flex items-center gap-1.5 px-4 py-2 rounded-xl amoled-btn-primary text-white text-xs font-bold cursor-pointer"
+                  >
+                    <PlayCircle size={14} />
+                    <span>Practice Weakest Area</span>
+                  </button>
+                </div>
               </div>
             </motion.div>
           </motion.div>

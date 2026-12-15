@@ -155,6 +155,11 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **What Changed**: Added `normalizeVaultUserRecord` (applied automatically on isolated profile load to repair legacy partial profiles and strip unexpected credential fields), `buildPortableUserArchive` (`schemaVersion: 1` deep-cloned export), and `exportVaultUserData` under `withVaultLock`. Added an **Export My Data (JSON)** control to `SecurityView` using `sanitizeDownloadFilename` so users can download a complete portable copy of their profile, resume, scheduled sessions, and interview transcripts without exposing password hashes, salts, or encryption keys.
 - **Verification**: Covered by `tests/privacy-export.test.ts` alongside `compile_applet`, strict `lint_applet`, and `npm test`.
 
+### `L3-12` — History Filtering, Sorting, Filtered CSV Export & Atomic Bulk Archive Pruning
+- **Files Modified / Created**: `src/lib/prepAnalytics.ts`, `src/components/HistoryView.tsx`, `src/App.tsx`, `tests/history-workflows.test.ts`
+- **What Changed**: Added `filterAndSortPastSessions` (supporting company/role/topic/resume search, readiness band filtering, and chronological/score sorting), `buildHistoryCsv` (with spreadsheet formula-injection neutralization aligned with filtered results), and `removePastSessionsFromUser` (atomically recomputing `totalInterviews`, `scoreHistory`, `averageScore`, `companiesInterviewed`, `loginStreak`, and invalidating `cachedInsights`). Wired multi-select bulk deletion, single-session removal, readiness filters, and sort controls into `HistoryView` with inline confirmations.
+- **Verification**: Covered by `tests/history-workflows.test.ts` alongside `compile_applet`, strict `lint_applet`, and `npm test`.
+
 
 
 

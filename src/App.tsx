@@ -547,6 +547,7 @@ export default function App() {
                 <HistoryView
                   user={user}
                   onNavigate={setView}
+                  onUpdateUser={handleUpdateUser}
                   onPracticeSession={launchSetupWithPrefill}
                 />
               </motion.div>
