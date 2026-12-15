@@ -14,16 +14,19 @@ import {
   FileKey2,
   Loader2,
   Download,
+  Upload,
 } from 'lucide-react';
 import {
   exportVaultUserData,
   getSecurityAuditSnapshot,
+  importVaultUserData,
   rotateVaultKey,
   SecurityAuditSnapshot,
   wipeAllVaultData,
 } from '../lib/CryptoVault';
 import { sanitizeDownloadFilename } from '../lib/shareCodec';
 import { apiFetch } from '../lib/sessionToken';
+import { User } from '../types';
 
 interface ServerSecurityStatus {
   tlsEncrypted: boolean;
@@ -61,6 +64,7 @@ interface ServerSecurityStatus {
 interface SecurityViewProps {
   currentUserEmail?: string;
   onNavigate: (view: ViewState) => void;
+  onUserUpdated?: (user: User) => void;
   onDeleteAccount?: () => Promise<void> | void;
   onVaultWiped?: () => void;
   onLockNow?: () => void;
@@ -69,6 +73,7 @@ interface SecurityViewProps {
 export function SecurityView({
   currentUserEmail,
   onNavigate,
+  onUserUpdated,
   onDeleteAccount,
   onVaultWiped,
   onLockNow,
@@ -84,6 +89,7 @@ export function SecurityView({
   const [rotating, setRotating] = useState(false);
   const [rotateMessage, setRotateMessage] = useState('');
   const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [exportStatus, setExportStatus] = useState<{
     ok: boolean;
     message: string;
@@ -93,6 +99,7 @@ export function SecurityView({
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [wiping, setWiping] = useState(false);
   const auditAbortRef = useRef<AbortController | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   const rotateTimerRef = useRef<number | null>(null);
   const exportTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
@@ -238,6 +245,93 @@ export function SecurityView({
     } finally {
       if (isMountedRef.current) {
         setExporting(false);
+      }
+    }
+  };
+
+  const handleImportBackup = async (file: File) => {
+    if (!currentUserEmail) {
+      setExportStatus({
+        ok: false,
+        message: 'Sign in to restore a portable backup into your vault.',
+      });
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setExportStatus({
+        ok: false,
+        message: 'Backup file exceeds the 5 MB safety limit.',
+      });
+      return;
+    }
+
+    setImporting(true);
+    setExportStatus(null);
+    try {
+      const text = await file.text();
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        if (isMountedRef.current) {
+          setExportStatus({
+            ok: false,
+            message: 'Selected file does not contain valid JSON.',
+          });
+        }
+        return;
+      }
+
+      const result = await importVaultUserData(currentUserEmail, parsed);
+      if (!isMountedRef.current) return;
+      if (!result.ok) {
+        setExportStatus({ ok: false, message: result.error });
+        return;
+      }
+
+      onUserUpdated?.(result.user);
+      await runLiveAudit();
+      if (!isMountedRef.current) return;
+
+      const summaryParts = [
+        result.importedSessions > 0
+          ? `${result.importedSessions} session${result.importedSessions === 1 ? '' : 's'}`
+          : null,
+        result.importedScheduled > 0
+          ? `${result.importedScheduled} scheduled slot${result.importedScheduled === 1 ? '' : 's'}`
+          : null,
+        result.importedBookmarks > 0
+          ? `${result.importedBookmarks} bookmark${result.importedBookmarks === 1 ? '' : 's'}`
+          : null,
+        result.importedNotes > 0
+          ? `${result.importedNotes} note${result.importedNotes === 1 ? '' : 's'}`
+          : null,
+        result.restoredResume ? '1 resume profile' : null,
+      ].filter(Boolean);
+
+      setExportStatus({
+        ok: true,
+        message:
+          summaryParts.length > 0
+            ? `Encrypted backup merged: ${summaryParts.join(', ')} restored.`
+            : 'Backup verified against your encrypted vault (all items were already up to date).',
+      });
+      if (exportTimerRef.current !== null) {
+        window.clearTimeout(exportTimerRef.current);
+      }
+      exportTimerRef.current = window.setTimeout(() => {
+        if (isMountedRef.current) setExportStatus(null);
+      }, 6000);
+    } catch {
+      if (isMountedRef.current) {
+        setExportStatus({
+          ok: false,
+          message: 'Could not import the selected backup file.',
+        });
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setImporting(false);
       }
     }
   };
@@ -660,7 +754,7 @@ export function SecurityView({
             <button
               type="button"
               onClick={handleExportMyData}
-              disabled={rotating || wiping || deletingAccount || exporting}
+              disabled={rotating || wiping || deletingAccount || exporting || importing}
               className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
             >
               {exporting ? (
@@ -670,6 +764,36 @@ export function SecurityView({
               )}
               <span>
                 {exporting ? 'Preparing Export...' : 'Export My Data (JSON)'}
+              </span>
+            </button>
+            <input
+              ref={importInputRef}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              aria-hidden="true"
+              tabIndex={-1}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) {
+                  void handleImportBackup(file);
+                }
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => importInputRef.current?.click()}
+              disabled={rotating || wiping || deletingAccount || exporting || importing}
+              className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              {importing ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <Upload size={14} />
+              )}
+              <span>
+                {importing ? 'Restoring Backup...' : 'Import Backup (JSON)'}
               </span>
             </button>
             {onLockNow && (

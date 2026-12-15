@@ -635,6 +635,7 @@ export default function App() {
                 <SecurityView
                   currentUserEmail={user.email}
                   onNavigate={setView}
+                  onUserUpdated={(updatedUser) => setUser(updatedUser)}
                   onLockNow={() =>
                     lockVaultWithNotice(
                       'Vault locked manually. Sign in again to decrypt your session.'

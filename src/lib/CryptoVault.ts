@@ -1,4 +1,9 @@
-import { User } from '../types';
+import { PastSession, ResumeProfile, User } from '../types';
+import {
+  calculatePracticeStreak,
+  clampScore,
+  normalizeThemeVariant,
+} from './prepAnalytics';
 import { normalizeScheduledSessions } from './scheduleManager';
 
 export interface VaultEnvelope {
@@ -1286,5 +1291,450 @@ export async function exportVaultUserData(
     const user = await loadIsolatedAccountProfile(targetEmail);
     if (!user) return null;
     return buildPortableUserArchive(user);
+  });
+}
+
+const MAX_IMPORTED_SESSIONS = 250;
+const MAX_IMPORTED_BOOKMARKS = 500;
+const ARCHIVE_DISALLOWED_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+function hasUnsafeArchiveKeys(node: unknown, depth = 0): boolean {
+  if (depth > 20 || !node || typeof node !== 'object') {
+    return false;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      if (hasUnsafeArchiveKeys(item, depth + 1)) return true;
+    }
+    return false;
+  }
+  for (const key of Object.keys(node)) {
+    if (ARCHIVE_DISALLOWED_KEYS.has(key)) return true;
+    if (hasUnsafeArchiveKeys((node as Record<string, unknown>)[key], depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function normalizeImportedPastSession(raw: unknown): PastSession | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const rec = raw as Record<string, unknown>;
+  const id = typeof rec.id === 'string' ? rec.id.trim().slice(0, 120) : '';
+  const dateRaw = typeof rec.date === 'string' ? rec.date.trim() : '';
+  const company =
+    typeof rec.company === 'string' ? rec.company.trim().slice(0, 100) : '';
+  const role =
+    typeof rec.role === 'string' ? rec.role.trim().slice(0, 100) : '';
+  const scoreNum =
+    typeof rec.score === 'number' && Number.isFinite(rec.score)
+      ? clampScore(Math.round(rec.score))
+      : NaN;
+
+  if (
+    !id ||
+    !company ||
+    !role ||
+    !dateRaw ||
+    Number.isNaN(Date.parse(dateRaw)) ||
+    Number.isNaN(scoreNum)
+  ) {
+    return null;
+  }
+
+  const out: PastSession = {
+    id,
+    date: dateRaw,
+    company,
+    role,
+    score: scoreNum,
+    crackProbability:
+      typeof rec.crackProbability === 'string' && rec.crackProbability.trim()
+        ? rec.crackProbability.trim().slice(0, 48)
+        : 'Unknown',
+  };
+
+  if (typeof rec.overallSummary === 'string' && rec.overallSummary.trim()) {
+    out.overallSummary = rec.overallSummary.trim().slice(0, 2000);
+  }
+  if (Array.isArray(rec.improvements)) {
+    out.improvements = rec.improvements
+      .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+      .slice(0, 12)
+      .map((s) => s.trim().slice(0, 300));
+  }
+  if (Array.isArray(rec.studyTopics)) {
+    out.studyTopics = rec.studyTopics
+      .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+      .slice(0, 12)
+      .map((s) => s.trim().slice(0, 160));
+  }
+  if (typeof rec.resumeUsed === 'string' && rec.resumeUsed.trim()) {
+    out.resumeUsed = rec.resumeUsed.trim().slice(0, 160);
+  }
+  if (
+    rec.skillScores &&
+    typeof rec.skillScores === 'object' &&
+    !Array.isArray(rec.skillScores)
+  ) {
+    const sk = rec.skillScores as Record<string, unknown>;
+    const num = (v: unknown) =>
+      typeof v === 'number' && Number.isFinite(v)
+        ? clampScore(Math.round(v))
+        : scoreNum;
+    out.skillScores = {
+      technicalDepth: num(sk.technicalDepth),
+      resumeAlignment: num(sk.resumeAlignment),
+      systemArchitecture: num(sk.systemArchitecture),
+      communication: num(sk.communication),
+      problemSolving: num(sk.problemSolving),
+    };
+  }
+  if (typeof rec.isFallback === 'boolean') {
+    out.isFallback = rec.isFallback;
+  }
+  return out;
+}
+
+function normalizeImportedResumeProfile(raw: unknown): ResumeProfile | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const rec = raw as Record<string, unknown>;
+  const id = typeof rec.id === 'string' ? rec.id.trim().slice(0, 120) : '';
+  const fileName =
+    typeof rec.fileName === 'string' ? rec.fileName.trim().slice(0, 160) : '';
+  const candidateName =
+    typeof rec.candidateName === 'string'
+      ? rec.candidateName.trim().slice(0, 120)
+      : '';
+  const headline =
+    typeof rec.headline === 'string' ? rec.headline.trim().slice(0, 200) : '';
+  if (!id || !fileName || !candidateName) {
+    return null;
+  }
+
+  return {
+    id,
+    fileName,
+    uploadedAt:
+      typeof rec.uploadedAt === 'string' && !Number.isNaN(Date.parse(rec.uploadedAt))
+        ? rec.uploadedAt
+        : new Date().toISOString(),
+    candidateName,
+    headline: headline || 'Software Candidate',
+    yearsExperience:
+      typeof rec.yearsExperience === 'number' &&
+      Number.isFinite(rec.yearsExperience)
+        ? Math.min(25, Math.max(0, Math.round(rec.yearsExperience)))
+        : 3,
+    skills: Array.isArray(rec.skills)
+      ? rec.skills
+          .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          .slice(0, 60)
+          .map((s) => s.trim().slice(0, 80))
+      : [],
+    projects: Array.isArray(rec.projects)
+      ? rec.projects
+          .filter(
+            (p): p is Record<string, unknown> =>
+              Boolean(p) && typeof p === 'object' && !Array.isArray(p)
+          )
+          .slice(0, 10)
+          .map((p) => ({
+            name:
+              typeof p.name === 'string'
+                ? p.name.trim().slice(0, 120)
+                : 'Project',
+            techStack: Array.isArray(p.techStack)
+              ? p.techStack
+                  .filter(
+                    (t): t is string =>
+                      typeof t === 'string' && t.trim().length > 0
+                  )
+                  .slice(0, 15)
+              : [],
+            highlights:
+              typeof p.highlights === 'string'
+                ? p.highlights.trim().slice(0, 400)
+                : '',
+          }))
+      : [],
+    experience: Array.isArray(rec.experience)
+      ? rec.experience
+          .filter(
+            (ex): ex is Record<string, unknown> =>
+              Boolean(ex) && typeof ex === 'object' && !Array.isArray(ex)
+          )
+          .slice(0, 10)
+          .map((ex) => ({
+            role:
+              typeof ex.role === 'string'
+                ? ex.role.trim().slice(0, 120)
+                : 'Engineer',
+            company:
+              typeof ex.company === 'string'
+                ? ex.company.trim().slice(0, 120)
+                : '',
+            duration:
+              typeof ex.duration === 'string'
+                ? ex.duration.trim().slice(0, 80)
+                : '',
+            impact:
+              typeof ex.impact === 'string'
+                ? ex.impact.trim().slice(0, 400)
+                : '',
+          }))
+      : [],
+    tailoredAngles: Array.isArray(rec.tailoredAngles)
+      ? rec.tailoredAngles
+          .filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
+          .slice(0, 12)
+          .map((a) => a.trim().slice(0, 240))
+      : [],
+    rawSummary:
+      typeof rec.rawSummary === 'string'
+        ? rec.rawSummary.trim().slice(0, 1500)
+        : '',
+  };
+}
+
+export type PortableArchiveMergeResult =
+  | {
+      ok: true;
+      user: User;
+      importedSessions: number;
+      importedScheduled: number;
+      importedBookmarks: number;
+      importedNotes: number;
+      restoredResume: boolean;
+    }
+  | { ok: false; error: string };
+
+export function mergePortableArchiveIntoUser(
+  currentUser: User,
+  rawArchive: unknown
+): PortableArchiveMergeResult {
+  if (!rawArchive || typeof rawArchive !== 'object' || Array.isArray(rawArchive)) {
+    return {
+      ok: false,
+      error: 'Backup file must contain a valid JSON object.',
+    };
+  }
+  if (hasUnsafeArchiveKeys(rawArchive)) {
+    return {
+      ok: false,
+      error: 'Backup rejected: unsafe object keys detected.',
+    };
+  }
+
+  const archive = rawArchive as Record<string, unknown>;
+  if (
+    archive.schemaVersion !== 1 ||
+    archive.application !== 'InterviewCoach' ||
+    !archive.profile ||
+    typeof archive.profile !== 'object' ||
+    Array.isArray(archive.profile)
+  ) {
+    return {
+      ok: false,
+      error:
+        'Unrecognized backup format. Expected an InterviewCoach schemaVersion 1 export.',
+    };
+  }
+
+  const archiveProfile = archive.profile as Record<string, unknown>;
+
+  const existingSessions = (currentUser.pastSessions ?? [])
+    .map((s) => normalizeImportedPastSession(s))
+    .filter((s): s is PastSession => Boolean(s));
+  const incomingSessions = Array.isArray(archive.pastSessions)
+    ? archive.pastSessions
+        .map((s) => normalizeImportedPastSession(s))
+        .filter((s): s is PastSession => Boolean(s))
+    : [];
+
+  const mergedById = new Map<string, PastSession>();
+  for (const s of existingSessions) {
+    mergedById.set(s.id, s);
+  }
+  let importedSessions = 0;
+  for (const s of incomingSessions) {
+    const existing = mergedById.get(s.id);
+    if (!existing) {
+      mergedById.set(s.id, s);
+      importedSessions += 1;
+    } else if (existing.isFallback && !s.isFallback) {
+      mergedById.set(s.id, s);
+      importedSessions += 1;
+    }
+  }
+
+  const pastSessions = Array.from(mergedById.values())
+    .sort((a, b) => Date.parse(b.date) - Date.parse(a.date))
+    .slice(0, MAX_IMPORTED_SESSIONS);
+
+  const scoreHistory = [...pastSessions]
+    .reverse()
+    .map((s) => clampScore(Math.round(s.score)));
+  const totalInterviews = pastSessions.length;
+  const averageScore =
+    scoreHistory.length > 0
+      ? Math.round(
+          scoreHistory.reduce((acc, s) => acc + s, 0) / scoreHistory.length
+        )
+      : 0;
+
+  const companiesSet = new Set<string>();
+  const companiesInterviewed: string[] = [];
+  for (const s of [...pastSessions].reverse()) {
+    if (s.company && !companiesSet.has(s.company)) {
+      companiesSet.add(s.company);
+      companiesInterviewed.push(s.company);
+    }
+  }
+
+  const existingScheduled = normalizeScheduledSessions(
+    currentUser.scheduledSessions
+  );
+  const existingScheduledIds = new Set(existingScheduled.map((s) => s.id));
+  const scheduledSessions = normalizeScheduledSessions([
+    ...existingScheduled,
+    ...(Array.isArray(archive.scheduledSessions)
+      ? archive.scheduledSessions
+      : []),
+  ]);
+  const importedScheduled = scheduledSessions.filter(
+    (s) => !existingScheduledIds.has(s.id)
+  ).length;
+
+  const existingBookmarks = Array.isArray(currentUser.bookmarkedQuestionIds)
+    ? currentUser.bookmarkedQuestionIds.filter(
+        (id): id is string => typeof id === 'string' && id.trim().length > 0
+      )
+    : [];
+  const existingBookmarkSet = new Set(existingBookmarks);
+  const incomingBookmarks = Array.isArray(archive.bookmarkedQuestionIds)
+    ? archive.bookmarkedQuestionIds.filter(
+        (id): id is string => typeof id === 'string' && id.trim().length > 0
+      )
+    : [];
+  const bookmarkedQuestionIds = Array.from(
+    new Set([...existingBookmarks, ...incomingBookmarks])
+  ).slice(0, MAX_IMPORTED_BOOKMARKS);
+  const importedBookmarks = bookmarkedQuestionIds.filter(
+    (id) => !existingBookmarkSet.has(id)
+  ).length;
+
+  const existingNotes = normalizeQuestionNotes(currentUser.questionNotes) ?? {};
+  const incomingNotes = normalizeQuestionNotes(archive.questionNotes) ?? {};
+  const mergedNotes =
+    normalizeQuestionNotes({ ...existingNotes, ...incomingNotes }) ?? {};
+  const importedNotes = Object.keys(mergedNotes).filter(
+    (k) => !(k in existingNotes) || mergedNotes[k] !== existingNotes[k]
+  ).length;
+
+  const incomingResume = normalizeImportedResumeProfile(archive.resumeProfile);
+  const restoredResume = !currentUser.resumeProfile && Boolean(incomingResume);
+  const resumeProfile = currentUser.resumeProfile
+    ? currentUser.resumeProfile
+    : incomingResume;
+
+  const archiveTime =
+    typeof archiveProfile.timeSpentSeconds === 'number' &&
+    Number.isFinite(archiveProfile.timeSpentSeconds) &&
+    archiveProfile.timeSpentSeconds >= 0
+      ? archiveProfile.timeSpentSeconds
+      : 0;
+  const archiveDailyGoal =
+    typeof archiveProfile.dailyGoal === 'number' &&
+    Number.isFinite(archiveProfile.dailyGoal) &&
+    archiveProfile.dailyGoal >= 1 &&
+    archiveProfile.dailyGoal <= 20
+      ? Math.round(archiveProfile.dailyGoal)
+      : currentUser.dailyGoal;
+
+  const nextUser: User = {
+    ...currentUser,
+    totalInterviews,
+    averageScore,
+    scoreHistory,
+    timeSpentSeconds: Math.max(currentUser.timeSpentSeconds ?? 0, archiveTime),
+    companiesInterviewed,
+    pastSessions,
+    scheduledSessions,
+    loginStreak:
+      pastSessions.length > 0
+        ? Math.max(
+            currentUser.loginStreak ?? 0,
+            calculatePracticeStreak(pastSessions)
+          )
+        : currentUser.loginStreak ?? 0,
+    ...(archiveDailyGoal !== undefined ? { dailyGoal: archiveDailyGoal } : {}),
+    ...(typeof archiveProfile.themePreference === 'string' &&
+    !currentUser.themePreference
+      ? { themePreference: normalizeThemeVariant(archiveProfile.themePreference) }
+      : {}),
+    ...(currentUser.resumeProfile === undefined || restoredResume
+      ? { resumeProfile: resumeProfile ?? null }
+      : {}),
+    bookmarkedQuestionIds,
+    questionNotes: mergedNotes,
+    cachedInsights:
+      importedSessions > 0 || restoredResume
+        ? null
+        : currentUser.cachedInsights,
+  };
+
+  return {
+    ok: true,
+    user: nextUser,
+    importedSessions,
+    importedScheduled,
+    importedBookmarks,
+    importedNotes,
+    restoredResume,
+  };
+}
+
+export async function importVaultUserData(
+  email: string,
+  rawArchive: unknown
+): Promise<PortableArchiveMergeResult> {
+  const normalized = normalizeEmail(email);
+  if (!normalized) {
+    return { ok: false, error: 'Sign in to restore a portable backup.' };
+  }
+  return withVaultLock(async () => {
+    await initializeVaultUnlocked();
+    const currentUser = await loadIsolatedAccountProfile(normalized);
+    if (!currentUser) {
+      return {
+        ok: false,
+        error: 'Unlocked local account profile was not found.',
+      };
+    }
+
+    const merged = mergePortableArchiveIntoUser(currentUser, rawArchive);
+    if (!merged.ok) {
+      return merged;
+    }
+
+    await saveIsolatedAccountProfile(merged.user);
+    const index = await readAndNormalizeVaultIndex();
+    const existing = index[normalized];
+    index[normalized] = {
+      email: normalized,
+      passwordHash: existing?.passwordHash,
+      authProvider: merged.user.authProvider || existing?.authProvider,
+    };
+    await saveVaultIndex(index);
+    return merged;
   });
 }

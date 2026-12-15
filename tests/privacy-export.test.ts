@@ -4,6 +4,8 @@ import {
   buildPortableUserArchive,
   exportVaultUserData,
   getVaultUser,
+  importVaultUserData,
+  mergePortableArchiveIntoUser,
   normalizeQuestionNotes,
   normalizeVaultUserRecord,
   registerVaultUser,
@@ -235,6 +237,47 @@ test('exportVaultUserData exports decrypted archive for active user while exclud
     assert.equal(serialized.includes('VeryStrongPassphrase'), false);
 
     assert.equal(await exportVaultUserData('nonexistent@example.com'), null);
+
+    // Import exported archive into a separate freshly registered account without overwriting account identity
+    const restoreUser: User = {
+      id: 'usr-restore-target',
+      email: 'restored@example.com',
+      fullName: 'Restored Candidate',
+      joinDate: '2026-12-15T00:00:00.000Z',
+      totalInterviews: 0,
+      averageScore: 0,
+      scoreHistory: [],
+      companiesInterviewed: [],
+      pastSessions: [
+        {
+          id: 'sess-vault-1',
+          date: '2026-12-12T10:00:00.000Z',
+          company: 'Stripe',
+          role: 'Staff Engineer',
+          score: 70,
+          crackProbability: 'Possible',
+          isFallback: true,
+        },
+      ],
+      authProvider: 'email',
+    };
+    const restoreReg = await registerVaultUser(restoreUser, 'AnotherStrongPass!88');
+    assert.equal(restoreReg.ok, true);
+
+    const restored = await importVaultUserData(
+      'restored@example.com',
+      exportedBySession
+    );
+    assert.equal(restored.ok, true);
+    if (restored.ok) {
+      assert.equal(restored.user.email, 'restored@example.com');
+      assert.equal(restored.user.id, 'usr-restore-target');
+      assert.equal(restored.importedSessions, 1); // upgraded fallback -> live
+      assert.equal(restored.user.averageScore, 95);
+      assert.equal(restored.importedScheduled, 1);
+      assert.equal(restored.importedBookmarks, 2);
+      assert.equal(restored.importedNotes, 1);
+    }
   } finally {
     await wipeAllVaultData();
     if (prevStorage) {
@@ -244,3 +287,29 @@ test('exportVaultUserData exports decrypted archive for active user while exclud
     }
   }
 });
+
+test('mergePortableArchiveIntoUser rejects prototype pollution and invalid backup schemas', () => {
+  const baseUser: User = {
+    id: 'usr-safe',
+    email: 'safe@example.com',
+    fullName: 'Safe Candidate',
+    joinDate: '2026-12-01T00:00:00.000Z',
+    totalInterviews: 0,
+    averageScore: 0,
+    pastSessions: [],
+  };
+
+  const polluted = JSON.parse(
+    '{"schemaVersion":1,"application":"InterviewCoach","profile":{"email":"x"},"__proto__":{"polluted":true}}'
+  ) as unknown;
+  const resPolluted = mergePortableArchiveIntoUser(baseUser, polluted);
+  assert.equal(resPolluted.ok, false);
+
+  const wrongApp = mergePortableArchiveIntoUser(baseUser, {
+    schemaVersion: 2,
+    application: 'OtherApp',
+    profile: {},
+  });
+  assert.equal(wrongApp.ok, false);
+});
+
