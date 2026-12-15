@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { COMPANIES, QUICK_PRACTICE_PRESETS, ROLES } from '../data';
 import { InterviewConfig, ResumeProfile } from '../types';
 import {
@@ -6,7 +6,21 @@ import {
   getLevelCalibration,
 } from '../lib/interviewPlaybooks';
 import { DifficultyOrchestrator } from '../lib/DifficultyOrchestrator';
-import { prewarmOpeningTurn } from '../lib/interviewPrewarm';
+import {
+  isQuotaCooldownActive,
+  prewarmOpeningTurn,
+} from '../lib/interviewPrewarm';
+import {
+  MAX_FOCUS_TOPICS_LENGTH,
+  buildInitialSetupConfig,
+  capFocusTopicsInput,
+  finalizeSetupConfigForLaunch,
+  getPrefillConfigSignature,
+  getResumeProfileSignature,
+  isSetupConfigPrewarmReady,
+  normalizeFocusTopics,
+  syncSetupConfigWithExternalProps,
+} from '../lib/setupConfig';
 import { useResumeUpload } from '../hooks/useResumeUpload';
 import { ResumeQualityChecker } from './ResumeQualityChecker';
 import { ResumeDiagnosticLogs } from './ResumeDiagnosticLogs';
@@ -43,17 +57,37 @@ export function SetupView({
   onStart,
   onCancel,
 }: SetupViewProps) {
-  const [config, setConfig] = useState<InterviewConfig>({
-    company: prefillConfig?.company || 'Google',
-    role: prefillConfig?.role || 'Software Engineer',
-    type: prefillConfig?.type || 'Technical',
-    experience: prefillConfig?.experience ?? 3,
-    difficulty: prefillConfig?.difficulty || 'Medium',
-    resumeProfile: savedResume || null,
-    startWithResume: true,
-    strictMode: false,
-    focusTopics: prefillConfig?.focusTopics || '',
-  });
+  const [config, setConfig] = useState<InterviewConfig>(() =>
+    buildInitialSetupConfig(savedResume, prefillConfig)
+  );
+  const prevSavedResumeSigRef = useRef(getResumeProfileSignature(savedResume));
+  const prevPrefillSigRef = useRef(getPrefillConfigSignature(prefillConfig));
+
+  useEffect(() => {
+    const prevSavedResumeSig = prevSavedResumeSigRef.current;
+    const prevPrefillSig = prevPrefillSigRef.current;
+    const nextSavedResumeSig = getResumeProfileSignature(savedResume);
+    const nextPrefillSig = getPrefillConfigSignature(prefillConfig);
+
+    if (
+      prevSavedResumeSig === nextSavedResumeSig &&
+      prevPrefillSig === nextPrefillSig
+    ) {
+      return;
+    }
+
+    prevSavedResumeSigRef.current = nextSavedResumeSig;
+    prevPrefillSigRef.current = nextPrefillSig;
+
+    setConfig((prev) =>
+      syncSetupConfigWithExternalProps(prev, {
+        savedResume,
+        prevSavedResumeSig,
+        prefillConfig,
+        prevPrefillSig,
+      })
+    );
+  }, [savedResume, prefillConfig]);
 
   const [isDragging, setIsDragging] = useState(false);
   const [saveToProfile, setSaveToProfile] = useState(true);
@@ -116,16 +150,22 @@ export function SetupView({
 
   const handleStart = () => {
     if (!isFormValid) return;
+    const finalizedConfig = finalizeSetupConfigForLaunch(config);
     if ('speechSynthesis' in window) {
       const utterance = new SpeechSynthesisUtterance('');
       utterance.volume = 0;
       window.speechSynthesis.speak(utterance);
     }
-    void prewarmOpeningTurn(config);
-    if (saveToProfile && config.resumeProfile && onSaveResume) {
-      onSaveResume(config.resumeProfile);
+    if (
+      isSetupConfigPrewarmReady(finalizedConfig) &&
+      !isQuotaCooldownActive()
+    ) {
+      void prewarmOpeningTurn(finalizedConfig);
     }
-    onStart(config);
+    if (saveToProfile && finalizedConfig.resumeProfile && onSaveResume) {
+      onSaveResume(finalizedConfig.resumeProfile);
+    }
+    onStart(finalizedConfig);
   };
 
   const resume = config.resumeProfile;
@@ -394,7 +434,10 @@ export function SetupView({
                   .map((s) => s.trim())
                   .filter(Boolean);
                 const merged = Array.from(new Set([...existing, ...incoming]));
-                return { ...prev, focusTopics: merged.join(', ') };
+                return {
+                  ...prev,
+                  focusTopics: normalizeFocusTopics(merged.join(', ')),
+                };
               })
             }
           />
@@ -679,9 +722,13 @@ export function SetupView({
               <input
                 id="setup-focus-topics"
                 type="text"
+                maxLength={MAX_FOCUS_TOPICS_LENGTH}
                 value={config.focusTopics || ''}
                 onChange={(e) =>
-                  setConfig({ ...config, focusTopics: e.target.value })
+                  setConfig({
+                    ...config,
+                    focusTopics: capFocusTopicsInput(e.target.value),
+                  })
                 }
                 placeholder="e.g. Microservices, React concurrency, SQL"
                 className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl px-3.5 py-2.5 text-xs text-[#140f1f] dark:text-white focus:ring-2 focus:ring-violet-500 outline-none"
