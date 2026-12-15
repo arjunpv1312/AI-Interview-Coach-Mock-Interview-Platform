@@ -13,6 +13,15 @@ import {
 import { TemporalDatabaseD3 } from './TemporalDatabaseD3';
 import { apiFetch } from '../lib/sessionToken';
 import {
+  HorizonDossier,
+  buildHorizonCacheKey,
+  engageHorizonCooldown,
+  getCachedHorizonDossier,
+  getHorizonCooldownRemainingSeconds,
+  parseHorizonRetryAfterSeconds,
+  setCachedHorizonDossier,
+} from '../lib/horizonCache';
+import {
   ArrowLeft,
   ArrowRight,
   Clock,
@@ -21,6 +30,7 @@ import {
   Layers,
   Loader2,
   PlayCircle,
+  RefreshCw,
   Search,
   ShieldCheck,
   Sparkles,
@@ -37,24 +47,6 @@ interface HorizonLabViewProps {
 type HorizonTabId = 'pillars' | 'temporal' | 'algorithms' | 'dossier';
 type EraMode = '2026' | '5026';
 
-interface HorizonDossier {
-  topic: string;
-  eraTitle: string;
-  substrateShift: string;
-  algorithmBreakthrough: string;
-  applicationForm: string;
-  humanAiSymbiosis: string;
-  paradigmComparisons: {
-    dimension: string;
-    year2026: string;
-    year5026: string;
-  }[];
-  frontierInterviewQuestions: {
-    question: string;
-    whyItMatters: string;
-  }[];
-}
-
 const QUICK_TOPICS = [
   'Life of an Application in 5026',
   'Ephemeral Semantic Web',
@@ -64,6 +56,7 @@ const QUICK_TOPICS = [
 ];
 
 export function HorizonLabView({
+  user,
   onNavigate,
   onLaunchTrack,
 }: HorizonLabViewProps) {
@@ -93,7 +86,12 @@ export function HorizonLabView({
   const [loadingDossier, setLoadingDossier] = useState(false);
   const [dossierError, setDossierError] = useState<string | null>(null);
   const [dossier, setDossier] = useState<HorizonDossier | null>(null);
+  const [dossierFromCache, setDossierFromCache] = useState(false);
+  const [cooldownSeconds, setCooldownSeconds] = useState(() =>
+    getHorizonCooldownRemainingSeconds()
+  );
   const dossierAbortRef = useRef<AbortController | null>(null);
+  const dossierRequestIdRef = useRef(0);
   const isMountedRef = useRef(true);
 
   useEffect(() => {
@@ -103,6 +101,15 @@ export function HorizonLabView({
       dossierAbortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return;
+    const timerId = window.setInterval(() => {
+      const remaining = getHorizonCooldownRemainingSeconds();
+      setCooldownSeconds(remaining);
+    }, 1000);
+    return () => window.clearInterval(timerId);
+  }, [cooldownSeconds]);
 
   const selectedPillar =
     HORIZON_5026_PILLARS.find((p) => p.id === selectedPillarId) ||
@@ -128,7 +135,10 @@ export function HorizonLabView({
   const activeTracks =
     eraMode === '5026' ? FRONTIER_5026_TRACKS : CURRENT_2026_TRACKS;
 
-  const synthesizeDossier = async (topicOverride?: string) => {
+  const synthesizeDossier = async (
+    topicOverride?: string,
+    forceRefresh = false
+  ) => {
     const query = (topicOverride ?? researchTopic).trim();
     if (!query) return;
     setResearchTopic(query);
@@ -136,7 +146,33 @@ export function HorizonLabView({
     if (eraMode !== '5026') {
       handleSwitchEra('5026');
     }
+
+    const cacheKey = buildHorizonCacheKey(user?.id, query);
+    if (!forceRefresh) {
+      const cached = getCachedHorizonDossier(cacheKey);
+      if (cached) {
+        dossierAbortRef.current?.abort();
+        dossierRequestIdRef.current += 1;
+        setLoadingDossier(false);
+        setDossierError(null);
+        setDossier(cached.dossier);
+        setDossierFromCache(true);
+        return;
+      }
+    }
+
+    const activeCooldown = getHorizonCooldownRemainingSeconds();
+    if (activeCooldown > 0) {
+      setCooldownSeconds(activeCooldown);
+      setDossierFromCache(false);
+      setDossierError(
+        `AI quota cooldown active. Please retry in ${activeCooldown}s.`
+      );
+      return;
+    }
+
     dossierAbortRef.current?.abort();
+    const myRequestId = ++dossierRequestIdRef.current;
     const controller = new AbortController();
     dossierAbortRef.current = controller;
     let timedOut = false;
@@ -147,6 +183,7 @@ export function HorizonLabView({
 
     setLoadingDossier(true);
     setDossierError(null);
+    setDossierFromCache(false);
     try {
       const res = await apiFetch('/api/horizon-research', {
         method: 'POST',
@@ -154,20 +191,43 @@ export function HorizonLabView({
         body: JSON.stringify({ topic: query }),
         signal: controller.signal,
       });
+      if (
+        !isMountedRef.current ||
+        dossierRequestIdRef.current !== myRequestId
+      ) {
+        return;
+      }
       if (!res.ok) {
+        const errPayload = await res.json().catch(() => null);
+        if (
+          res.status === 429 ||
+          (res.status === 503 && Boolean(errPayload?.quotaExceeded))
+        ) {
+          const retrySeconds = engageHorizonCooldown(
+            parseHorizonRetryAfterSeconds(
+              res.headers.get('Retry-After'),
+              errPayload?.retryAfterSeconds,
+              30
+            )
+          );
+          setCooldownSeconds(retrySeconds);
+          throw new Error(
+            `AI quota cooldown active. Retry available in ${retrySeconds}s.`
+          );
+        }
         throw new Error(
-          res.status === 429
-            ? 'Too many research requests right now. Please wait a moment and try again.'
-            : 'Failed to synthesize Year 5026 dossier.'
+          errPayload?.error || 'Failed to synthesize Year 5026 dossier.'
         );
       }
       const data = (await res.json()) as HorizonDossier;
-      if (isMountedRef.current) {
+      if (isMountedRef.current && dossierRequestIdRef.current === myRequestId) {
+        setCachedHorizonDossier(cacheKey, data);
         setDossier(data);
+        setDossierFromCache(false);
       }
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError' && !timedOut) return;
-      if (isMountedRef.current) {
+      if (isMountedRef.current && dossierRequestIdRef.current === myRequestId) {
         setDossierError(
           timedOut
             ? 'Research synthesis timed out. Please retry or explore the curated research pillars below.'
@@ -178,7 +238,7 @@ export function HorizonLabView({
       }
     } finally {
       window.clearTimeout(timeoutId);
-      if (isMountedRef.current) {
+      if (isMountedRef.current && dossierRequestIdRef.current === myRequestId) {
         setLoadingDossier(false);
       }
     }
@@ -266,15 +326,19 @@ export function HorizonLabView({
           <button
             type="button"
             onClick={() => synthesizeDossier()}
-            disabled={loadingDossier}
-            className="amoled-btn-primary text-white px-5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+            disabled={loadingDossier || cooldownSeconds > 0}
+            className="amoled-btn-primary text-white px-5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60 disabled:cursor-not-allowed"
           >
             {loadingDossier ? (
               <Loader2 size={15} className="animate-spin" />
             ) : (
               <Zap size={15} />
             )}
-            <span>Synthesize Dossier</span>
+            <span>
+              {cooldownSeconds > 0
+                ? `Retry in ${cooldownSeconds}s`
+                : 'Synthesize Dossier'}
+            </span>
           </button>
         </div>
       </div>
@@ -302,15 +366,21 @@ export function HorizonLabView({
           <button
             type="button"
             onClick={() => synthesizeDossier()}
-            disabled={loadingDossier}
-            className="amoled-btn-primary text-white px-6 py-3 rounded-xl text-sm font-bold flex items-center justify-center gap-2 shrink-0 cursor-pointer whitespace-nowrap disabled:opacity-60"
+            disabled={loadingDossier || cooldownSeconds > 0}
+            className="amoled-btn-primary text-white px-6 py-3 rounded-xl text-sm font-bold flex items-center justify-center gap-2 shrink-0 cursor-pointer whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed"
           >
             {loadingDossier ? (
               <Loader2 size={16} className="animate-spin" />
             ) : (
               <Sparkles size={16} />
             )}
-            <span>{loadingDossier ? 'Researching...' : 'Run Research'}</span>
+            <span>
+              {loadingDossier
+                ? 'Researching...'
+                : cooldownSeconds > 0
+                  ? `Wait ${cooldownSeconds}s`
+                  : 'Run Research'}
+            </span>
           </button>
         </div>
 
@@ -672,11 +742,27 @@ export function HorizonLabView({
                   <div>
                     <div className="text-xs font-mono text-violet-700 dark:text-violet-400">
                       Topic · {dossier.topic}
+                      {dossierFromCache
+                        ? ' · Cached dossier (no extra API call)'
+                        : ''}
                     </div>
                     <h2 className="text-xl font-bold text-[#140f1f] dark:text-white mt-0.5">
                       {dossier.eraTitle}
                     </h2>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => synthesizeDossier(dossier.topic, true)}
+                    disabled={loadingDossier || cooldownSeconds > 0}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-700 dark:text-violet-300 hover:text-violet-900 dark:hover:text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <RefreshCw size={13} />
+                    <span>
+                      {cooldownSeconds > 0
+                        ? `Wait ${cooldownSeconds}s`
+                        : 'Refresh Dossier'}
+                    </span>
+                  </button>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

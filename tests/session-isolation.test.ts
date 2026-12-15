@@ -18,6 +18,11 @@ import {
   getCachedLearnerModule,
   setCachedLearnerModule,
 } from '../src/lib/learnerCache';
+import {
+  clearHorizonCache,
+  getCachedHorizonDossier,
+  setCachedHorizonDossier,
+} from '../src/lib/horizonCache';
 import type { InterviewConfig } from '../src/types';
 
 function createSampleConfig(resumeId: string): InterviewConfig {
@@ -207,6 +212,17 @@ test('clearClientSessionArtifacts purges vault session, API token cache, prewarm
       newQuestions: [],
     });
     assert.ok(getCachedLearnerModule('user-1-learner-key'));
+    setCachedHorizonDossier('user-1-horizon-key', {
+      topic: 'Private Horizon Topic',
+      eraTitle: '5026 Era',
+      substrateShift: 'Photonic fabric',
+      algorithmBreakthrough: 'Proof-carrying routing',
+      applicationForm: 'Ephemeral surface',
+      humanAiSymbiosis: 'Custodial threshold keys',
+      paradigmComparisons: [],
+      frontierInterviewQuestions: [],
+    });
+    assert.ok(getCachedHorizonDossier('user-1-horizon-key'));
 
     let workspaceCleared = false;
     let speechCancelled = false;
@@ -229,6 +245,7 @@ test('clearClientSessionArtifacts purges vault session, API token cache, prewarm
     assert.equal(getPrewarmSnapshot(cfg).exists, false);
     assert.equal(getCachedSimulation('user-1-sim-key'), null);
     assert.equal(getCachedLearnerModule('user-1-learner-key'), null);
+    assert.equal(getCachedHorizonDossier('user-1-horizon-key'), null);
 
     // Next sign-in must mint a fresh API session token instead of reusing User 1's token
     const token2 = await getApiSessionToken();
@@ -237,6 +254,7 @@ test('clearClientSessionArtifacts purges vault session, API token cache, prewarm
     clearAllPrewarmedTurns();
     clearSimulationCache();
     clearLearnerCache();
+    clearHorizonCache();
     clearCachedApiSession();
     if (prevStorage === undefined) {
       delete (globalThis as { localStorage?: unknown }).localStorage;

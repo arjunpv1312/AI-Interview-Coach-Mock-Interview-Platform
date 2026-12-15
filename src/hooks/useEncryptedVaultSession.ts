@@ -12,6 +12,7 @@ import {
   updateVaultUser,
 } from '../lib/CryptoVault';
 import { normalizeThemeVariant } from '../lib/prepAnalytics';
+import { clearHorizonCache } from '../lib/horizonCache';
 import { clearAllPrewarmedTurns } from '../lib/interviewPrewarm';
 import { clearLearnerCache } from '../lib/learnerCache';
 import { clearCachedApiSession } from '../lib/sessionToken';
@@ -48,6 +49,7 @@ export function clearClientSessionArtifacts(options?: {
   clearAllPrewarmedTurns();
   clearSimulationCache();
   clearLearnerCache();
+  clearHorizonCache();
   const synth =
     options?.speech !== undefined
       ? options.speech
