@@ -118,3 +118,102 @@ export function sanitizeDownloadFilename(
     .slice(0, maxLen);
   return cleaned || fallback;
 }
+
+export function buildPublicCertShareUrl(
+  origin: string,
+  payload: PublicCertPayload
+): string {
+  const cleanOrigin = (origin || '').trim().replace(/\/+$/, '');
+  const token = encodeSharePayload(payload);
+  return cleanOrigin ? `${cleanOrigin}/?cert=${token}` : `/?cert=${token}`;
+}
+
+export function computeCertificateFingerprint(
+  payload: PublicCertPayload
+): string {
+  const canonical = `${cleanField(payload.name, 'Candidate').toLowerCase()}|${cleanField(payload.title, 'Achievement').toLowerCase()}|${cleanField(payload.date, 'Verified').toLowerCase()}`;
+  const bytes = new TextEncoder().encode(canonical);
+
+  let h1 = 0x811c9dc5;
+  let h2 = 0x2c9277b5;
+  for (let i = 0; i < bytes.length; i += 1) {
+    const b = bytes[i];
+    h1 ^= b;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= (b + i) & 0xff;
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+
+  const hex1 = h1.toString(16).toUpperCase().padStart(8, '0');
+  const hex2 = h2.toString(16).toUpperCase().padStart(8, '0').slice(0, 4);
+  return `IC-${hex1.slice(0, 4)}-${hex1.slice(4, 8)}-${hex2}`;
+}
+
+export interface ClipboardCopyResult {
+  ok: boolean;
+  method: 'clipboard' | 'fallback' | 'none';
+}
+
+export async function copyTextWithFallback(
+  text: string,
+  options?: {
+    writeClipboard?: (value: string) => Promise<void>;
+    execCommandCopy?: (value: string) => boolean;
+  }
+): Promise<ClipboardCopyResult> {
+  if (!text) return { ok: false, method: 'none' };
+
+  const writeClipboard =
+    options?.writeClipboard ??
+    (typeof navigator !== 'undefined' && navigator.clipboard?.writeText
+      ? (value: string) => navigator.clipboard.writeText(value)
+      : undefined);
+
+  if (writeClipboard) {
+    try {
+      await writeClipboard(text);
+      return { ok: true, method: 'clipboard' };
+    } catch {
+      // Fall through to document execCommand fallback
+    }
+  }
+
+  if (options?.execCommandCopy) {
+    try {
+      if (options.execCommandCopy(text)) {
+        return { ok: true, method: 'fallback' };
+      }
+    } catch {
+      return { ok: false, method: 'none' };
+    }
+    return { ok: false, method: 'none' };
+  }
+
+  if (typeof document !== 'undefined' && document.body) {
+    let textarea: HTMLTextAreaElement | null = null;
+    try {
+      textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.className = 'sr-only';
+      document.body.appendChild(textarea);
+      textarea.focus();
+      textarea.select();
+      const copied =
+        typeof document.execCommand === 'function' &&
+        document.execCommand('copy');
+      return copied
+        ? { ok: true, method: 'fallback' }
+        : { ok: false, method: 'none' };
+    } catch {
+      return { ok: false, method: 'none' };
+    } finally {
+      if (textarea && textarea.parentNode) {
+        textarea.parentNode.removeChild(textarea);
+      }
+    }
+  }
+
+  return { ok: false, method: 'none' };
+}
+

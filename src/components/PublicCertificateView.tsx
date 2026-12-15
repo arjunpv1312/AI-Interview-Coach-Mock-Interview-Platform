@@ -1,8 +1,16 @@
 import React, { useRef, useState, useEffect } from 'react';
-import { Award, DownloadCloud, Moon, Sun, AlertTriangle } from 'lucide-react';
+import {
+  Award,
+  DownloadCloud,
+  Moon,
+  Sun,
+  AlertTriangle,
+  AlertCircle,
+} from 'lucide-react';
 import { toPng } from 'html-to-image';
 import { Logo } from './Logo';
 import {
+  computeCertificateFingerprint,
   decodeSharePayload,
   PublicCertPayload,
   sanitizeDownloadFilename,
@@ -12,6 +20,7 @@ export function PublicCertificateView({ onExit }: { onExit?: () => void }) {
   const [certData, setCertData] = useState<PublicCertPayload | null>(null);
   const [invalidLink, setInvalidLink] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState('');
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
       return localStorage.getItem('ic_color_mode') !== 'light';
@@ -20,9 +29,18 @@ export function PublicCertificateView({ onExit }: { onExit?: () => void }) {
     }
   });
   const certificateRef = useRef<HTMLDivElement>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDark);
+    document.documentElement.classList.toggle('light', !isDark);
     try {
       localStorage.setItem('ic_color_mode', isDark ? 'dark' : 'light');
     } catch {
@@ -50,20 +68,28 @@ export function PublicCertificateView({ onExit }: { onExit?: () => void }) {
 
   const handleDownload = async () => {
     if (!certificateRef.current || !certData) return;
+    setDownloadError('');
     try {
       setDownloading(true);
       const dataUrl = await toPng(certificateRef.current, {
         pixelRatio: 2,
         backgroundColor: isDark ? '#000000' : '#ffffff',
       });
+      if (!isMountedRef.current) return;
       const link = document.createElement('a');
       link.download = `Certificate_${sanitizeDownloadFilename(certData.title)}_${sanitizeDownloadFilename(certData.name, 'Candidate')}.png`;
       link.href = dataUrl;
+      document.body.appendChild(link);
       link.click();
-    } catch (err) {
-      console.error('Error downloading certificate:', err);
+      document.body.removeChild(link);
+    } catch {
+      if (isMountedRef.current) {
+        setDownloadError('Could not generate the certificate PNG. Please try again.');
+      }
     } finally {
-      setDownloading(false);
+      if (isMountedRef.current) {
+        setDownloading(false);
+      }
     }
   };
 
@@ -183,51 +209,69 @@ export function PublicCertificateView({ onExit }: { onExit?: () => void }) {
                 </p>
               </div>
 
-              <div className="flex justify-between items-end pt-10 px-4 md:px-10 border-t border-[#e4ddf5] dark:border-[#26193f] mt-8">
-                <div className="text-left space-y-1">
-                  <p className="text-[#5a5170] dark:text-[#a69cbe] text-xs font-medium">
-                    Issue Date
-                  </p>
-                  <p className="text-[#140f1f] dark:text-[#d8d0ea] text-sm font-bold font-mono tabular-nums">
-                    {certData.date}
-                  </p>
-                </div>
-                <div className="text-right space-y-1">
-                  <p className="text-[#5a5170] dark:text-[#a69cbe] text-xs font-medium">
-                    Issued By
-                  </p>
-                  <div className="text-lg text-violet-700 dark:text-violet-300 font-bold border-b border-[#e4ddf5] dark:border-[#26193f] pb-1">
-                    InterviewCoach
+                <div className="flex flex-wrap justify-between items-end gap-4 pt-10 px-4 md:px-10 border-t border-[#e4ddf5] dark:border-[#26193f] mt-8">
+                  <div className="text-left space-y-1">
+                    <p className="text-[#5a5170] dark:text-[#a69cbe] text-xs font-medium">
+                      Issue Date
+                    </p>
+                    <p className="text-[#140f1f] dark:text-[#d8d0ea] text-sm font-bold font-mono tabular-nums">
+                      {certData.date}
+                    </p>
+                  </div>
+                  <div className="text-center space-y-1">
+                    <p className="text-[#5a5170] dark:text-[#a69cbe] text-xs font-medium">
+                      Credential ID
+                    </p>
+                    <p className="text-xs font-mono font-semibold text-violet-700 dark:text-violet-300 tabular-nums">
+                      {computeCertificateFingerprint(certData)}
+                    </p>
+                  </div>
+                  <div className="text-right space-y-1">
+                    <p className="text-[#5a5170] dark:text-[#a69cbe] text-xs font-medium">
+                      Issued By
+                    </p>
+                    <div className="text-lg text-violet-700 dark:text-violet-300 font-bold border-b border-[#e4ddf5] dark:border-[#26193f] pb-1">
+                      InterviewCoach
+                    </div>
                   </div>
                 </div>
               </div>
             </div>
           </div>
-        </div>
 
-        <div className="flex justify-center gap-4">
-          <button
-            type="button"
-            onClick={handleReturnToApp}
-            className="px-5 py-3 rounded-xl bg-[#faf8ff] dark:bg-[#08050f] hover:bg-[#f2ecfc] dark:hover:bg-[#120b24] text-[#140f1f] dark:text-[#d8d0ea] text-xs font-semibold transition-colors border border-[#e4ddf5] dark:border-[#26193f] cursor-pointer"
-          >
-            Open InterviewCoach
-          </button>
-          <button
-            type="button"
-            onClick={handleDownload}
-            disabled={downloading}
-            className="px-5 py-3 rounded-xl amoled-btn-primary text-white text-xs font-bold transition-all flex gap-2 items-center cursor-pointer"
-          >
-            {downloading ? (
-              <div className="w-4 h-4 border-2 border-white/50 border-t-white rounded-full animate-spin" />
-            ) : (
-              <DownloadCloud size={16} />
-            )}
-            <span>{downloading ? 'Downloading...' : 'Download PNG'}</span>
-          </button>
+          {downloadError && (
+            <div
+              role="alert"
+              className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs flex items-center justify-center gap-2"
+            >
+              <AlertCircle size={15} className="shrink-0" />
+              <span>{downloadError}</span>
+            </div>
+          )}
+
+          <div className="flex justify-center gap-4">
+            <button
+              type="button"
+              onClick={handleReturnToApp}
+              className="px-5 py-3 rounded-xl bg-[#faf8ff] dark:bg-[#08050f] hover:bg-[#f2ecfc] dark:hover:bg-[#120b24] text-[#140f1f] dark:text-[#d8d0ea] text-xs font-semibold transition-colors border border-[#e4ddf5] dark:border-[#26193f] cursor-pointer"
+            >
+              Open InterviewCoach
+            </button>
+            <button
+              type="button"
+              onClick={handleDownload}
+              disabled={downloading}
+              className="px-5 py-3 rounded-xl amoled-btn-primary text-white text-xs font-bold transition-all flex gap-2 items-center cursor-pointer"
+            >
+              {downloading ? (
+                <div className="w-4 h-4 border-2 border-white/50 border-t-white rounded-full animate-spin" />
+              ) : (
+                <DownloadCloud size={16} />
+              )}
+              <span>{downloading ? 'Downloading...' : 'Download PNG'}</span>
+            </button>
+          </div>
         </div>
-      </div>
     </div>
   );
 }

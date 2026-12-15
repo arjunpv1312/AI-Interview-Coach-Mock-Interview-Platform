@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { User, ViewState } from '../types';
 import {
   ArrowLeft,
@@ -11,9 +11,15 @@ import {
   Info,
   Copy,
   Check,
+  AlertCircle,
 } from 'lucide-react';
 import { toPng } from 'html-to-image';
-import { encodeSharePayload, sanitizeDownloadFilename } from '../lib/shareCodec';
+import {
+  buildPublicCertShareUrl,
+  computeCertificateFingerprint,
+  copyTextWithFallback,
+  sanitizeDownloadFilename,
+} from '../lib/shareCodec';
 
 interface CertificateMilestone {
   id: string;
@@ -35,11 +41,26 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
     useState<CertificateMilestone | null>(null);
   const certificateRef = useRef<HTMLDivElement>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const isMountedRef = useRef(true);
   const [downloading, setDownloading] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [manualShareUrl, setManualShareUrl] = useState<string | null>(null);
+  const [actionError, setActionError] = useState('');
+
+  const issueDate = useMemo(
+    () =>
+      new Date().toLocaleDateString('en-US', {
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+      }),
+    []
+  );
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
@@ -95,21 +116,22 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
     },
   ];
 
-  const getPublicCertUrl = (cert: CertificateMilestone) => {
-    const certPayload = encodeSharePayload({
-      name: user.fullName,
-      title: cert.title,
-      date: new Date().toLocaleDateString('en-US', {
-        year: 'numeric',
-        month: 'long',
-        day: 'numeric',
-      }),
-    });
-    return `${window.location.origin}/?cert=${certPayload}`;
-  };
+  const getCertPayload = (cert: CertificateMilestone) => ({
+    name: user.fullName,
+    title: cert.title,
+    date: issueDate,
+  });
+
+  const getPublicCertUrl = (cert: CertificateMilestone) =>
+    buildPublicCertShareUrl(window.location.origin, getCertPayload(cert));
+
+  const credentialId = selectedCert
+    ? computeCertificateFingerprint(getCertPayload(selectedCert))
+    : '';
 
   const handleDownload = async () => {
     if (!certificateRef.current || !selectedCert) return;
+    setActionError('');
     try {
       setDownloading(true);
       const isDark = document.documentElement.classList.contains('dark');
@@ -117,29 +139,44 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
         pixelRatio: 2,
         backgroundColor: isDark ? '#000000' : '#ffffff',
       });
+      if (!isMountedRef.current) return;
       const link = document.createElement('a');
       link.download = `Certificate_${sanitizeDownloadFilename(selectedCert.title)}_${sanitizeDownloadFilename(user.fullName, 'Candidate')}.png`;
       link.href = dataUrl;
+      document.body.appendChild(link);
       link.click();
-    } catch (err) {
-      console.error('Error downloading certificate:', err);
+      document.body.removeChild(link);
+    } catch {
+      if (isMountedRef.current) {
+        setActionError(
+          'Could not generate the certificate PNG. Try again or use a share link.'
+        );
+      }
     } finally {
-      setDownloading(false);
+      if (isMountedRef.current) {
+        setDownloading(false);
+      }
     }
   };
 
   const handleCopyShareLink = async () => {
     if (!selectedCert) return;
-    try {
-      await navigator.clipboard.writeText(getPublicCertUrl(selectedCert));
+    setActionError('');
+    const shareUrl = getPublicCertUrl(selectedCert);
+    const result = await copyTextWithFallback(shareUrl);
+    if (!isMountedRef.current) return;
+    if (result.ok) {
+      setManualShareUrl(null);
       setCopiedUrl(true);
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
-      copyTimerRef.current = window.setTimeout(() => setCopiedUrl(false), 2000);
-    } catch {
-      // ignore clipboard errors
+      copyTimerRef.current = window.setTimeout(() => {
+        if (isMountedRef.current) setCopiedUrl(false);
+      }, 2200);
+      return;
     }
+    setManualShareUrl(shareUrl);
   };
 
   const linkedInHref = selectedCert
@@ -155,9 +192,16 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
           <button
             type="button"
             aria-label={selectedCert ? 'Back to Certificates' : 'Back to Dashboard'}
-            onClick={() =>
-              selectedCert ? setSelectedCert(null) : onNavigate('dashboard')
-            }
+            onClick={() => {
+              if (selectedCert) {
+                setSelectedCert(null);
+                setManualShareUrl(null);
+                setActionError('');
+                setCopiedUrl(false);
+              } else {
+                onNavigate('dashboard');
+              }
+            }}
             className="p-2.5 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500/50 rounded-xl text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white transition-colors cursor-pointer"
           >
             <ArrowLeft size={18} />
@@ -322,7 +366,33 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
           </div>
         </div>
       ) : (
-        <div className="max-w-4xl mx-auto">
+        <div className="max-w-4xl mx-auto space-y-4">
+          {actionError && (
+            <div
+              role="alert"
+              className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2"
+            >
+              <AlertCircle size={15} className="shrink-0" />
+              <span>{actionError}</span>
+            </div>
+          )}
+
+          {manualShareUrl && (
+            <div className="p-3.5 rounded-xl bg-[#faf8ff] dark:bg-[#08050f] border border-violet-500/40 space-y-1.5">
+              <div className="text-xs font-semibold text-violet-700 dark:text-violet-300">
+                Clipboard access was blocked by the browser — select and copy your verification link below:
+              </div>
+              <input
+                type="text"
+                readOnly
+                value={manualShareUrl}
+                aria-label="Certificate share URL"
+                onFocus={(e) => e.currentTarget.select()}
+                className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-lg px-3 py-2 text-xs font-mono text-[#140f1f] dark:text-white outline-none focus:border-violet-500"
+              />
+            </div>
+          )}
+
           <div
             ref={certificateRef}
             className="bg-white dark:bg-black p-3 md:p-5 rounded-3xl overflow-hidden shadow-2xl relative border-2 border-violet-500/45"
@@ -366,17 +436,21 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
                   </p>
                 </div>
 
-                <div className="flex justify-between items-end pt-10 px-4 md:px-10 border-t border-[#e4ddf5] dark:border-[#26193f] mt-8">
+                <div className="flex flex-wrap justify-between items-end gap-4 pt-10 px-4 md:px-10 border-t border-[#e4ddf5] dark:border-[#26193f] mt-8">
                   <div className="text-left space-y-1">
                     <p className="text-[#5a5170] dark:text-[#a69cbe] text-xs font-medium">
                       Issue Date
                     </p>
                     <p className="text-[#140f1f] dark:text-[#d8d0ea] text-sm font-bold font-mono tabular-nums">
-                      {new Date().toLocaleDateString('en-US', {
-                        year: 'numeric',
-                        month: 'long',
-                        day: 'numeric',
-                      })}
+                      {issueDate}
+                    </p>
+                  </div>
+                  <div className="text-center space-y-1">
+                    <p className="text-[#5a5170] dark:text-[#a69cbe] text-xs font-medium">
+                      Credential ID
+                    </p>
+                    <p className="text-xs font-mono font-semibold text-violet-700 dark:text-violet-300 tabular-nums">
+                      {credentialId}
                     </p>
                   </div>
                   <div className="text-right space-y-1">
