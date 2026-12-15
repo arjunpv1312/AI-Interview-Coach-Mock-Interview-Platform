@@ -23,6 +23,11 @@ import {
   getCachedHorizonDossier,
   setCachedHorizonDossier,
 } from '../src/lib/horizonCache';
+import {
+  clearInsightsCooldown,
+  engageInsightsCooldown,
+  getInsightsCooldownRemainingSeconds,
+} from '../src/lib/insightsCooldown';
 import type { InterviewConfig } from '../src/types';
 
 function createSampleConfig(resumeId: string): InterviewConfig {
@@ -223,6 +228,8 @@ test('clearClientSessionArtifacts purges vault session, API token cache, prewarm
       frontierInterviewQuestions: [],
     });
     assert.ok(getCachedHorizonDossier('user-1-horizon-key'));
+    engageInsightsCooldown(45, Date.now());
+    assert.ok(getInsightsCooldownRemainingSeconds() > 0);
 
     let workspaceCleared = false;
     let speechCancelled = false;
@@ -246,6 +253,7 @@ test('clearClientSessionArtifacts purges vault session, API token cache, prewarm
     assert.equal(getCachedSimulation('user-1-sim-key'), null);
     assert.equal(getCachedLearnerModule('user-1-learner-key'), null);
     assert.equal(getCachedHorizonDossier('user-1-horizon-key'), null);
+    assert.equal(getInsightsCooldownRemainingSeconds(), 0);
 
     // Next sign-in must mint a fresh API session token instead of reusing User 1's token
     const token2 = await getApiSessionToken();
@@ -255,6 +263,7 @@ test('clearClientSessionArtifacts purges vault session, API token cache, prewarm
     clearSimulationCache();
     clearLearnerCache();
     clearHorizonCache();
+    clearInsightsCooldown();
     clearCachedApiSession();
     if (prevStorage === undefined) {
       delete (globalThis as { localStorage?: unknown }).localStorage;

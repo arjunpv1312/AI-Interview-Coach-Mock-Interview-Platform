@@ -6,6 +6,11 @@ import {
 } from '../lib/prepAnalytics';
 import { apiFetch } from '../lib/sessionToken';
 import {
+  engageInsightsCooldown,
+  getInsightsCooldownRemainingSeconds,
+  parseInsightsRetryAfterSeconds,
+} from '../lib/insightsCooldown';
+import {
   ArrowLeft,
   Sparkles,
   AlertCircle,
@@ -39,13 +44,40 @@ export function SuggestionsView({
     initialCached ? initialCached.data : null
   );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [cooldownSeconds, setCooldownSeconds] = useState(() =>
+    getInsightsCooldownRemainingSeconds()
+  );
   const abortRef = useRef<AbortController | null>(null);
+  const requestIdRef = useRef(0);
   const isMountedRef = useRef(true);
   const userRef = useRef(user);
   userRef.current = user;
 
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return;
+    const timerId = window.setInterval(() => {
+      const remaining = getInsightsCooldownRemainingSeconds();
+      setCooldownSeconds(remaining);
+      if (remaining === 0) {
+        setErrorMessage(null);
+      }
+    }, 1000);
+    return () => window.clearInterval(timerId);
+  }, [cooldownSeconds]);
+
   const fetchInsights = useCallback(async () => {
+    const activeCooldown = getInsightsCooldownRemainingSeconds();
+    if (activeCooldown > 0) {
+      setCooldownSeconds(activeCooldown);
+      setErrorMessage(
+        `AI quota cooldown active. Please retry in ${activeCooldown}s.`
+      );
+      setLoading(false);
+      return;
+    }
+
     abortRef.current?.abort();
+    const myRequestId = ++requestIdRef.current;
     const controller = new AbortController();
     abortRef.current = controller;
     let timedOut = false;
@@ -91,6 +123,27 @@ export function SuggestionsView({
       });
 
       const result = await res.json().catch(() => null);
+      if (!isMountedRef.current || requestIdRef.current !== myRequestId) {
+        return;
+      }
+
+      if (
+        res.status === 429 ||
+        (res.status === 503 && Boolean(result?.quotaExceeded))
+      ) {
+        const retrySeconds = engageInsightsCooldown(
+          parseInsightsRetryAfterSeconds(
+            res.headers.get('Retry-After'),
+            result?.retryAfterSeconds,
+            30
+          )
+        );
+        setCooldownSeconds(retrySeconds);
+        throw new Error(
+          `AI quota cooldown active. Retry available in ${retrySeconds}s.`
+        );
+      }
+
       if (
         !res.ok ||
         !result ||
@@ -99,18 +152,17 @@ export function SuggestionsView({
           typeof result.overallAdvice !== 'string')
       ) {
         const msg =
-          res.status === 429
-            ? 'Rate limit reached while generating career insights. Please wait briefly and retry.'
-            : typeof result?.message === 'string' && result.message.trim()
-              ? result.message
-              : typeof result?.error === 'string' && result.error.trim()
-                ? result.error
-                : 'Could not generate coaching insights right now.';
+          typeof result?.message === 'string' && result.message.trim()
+            ? result.message
+            : typeof result?.error === 'string' && result.error.trim()
+              ? result.error
+              : 'Could not generate coaching insights right now.';
         throw new Error(msg);
       }
 
-      if (isMountedRef.current) {
+      if (isMountedRef.current && requestIdRef.current === myRequestId) {
         setData(result);
+        setErrorMessage(null);
         void onUpdateUser?.({
           cachedInsights: {
             fingerprint: activeFingerprint,
@@ -121,8 +173,7 @@ export function SuggestionsView({
       }
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError' && !timedOut) return;
-      if (isMountedRef.current) {
-        setData(null);
+      if (isMountedRef.current && requestIdRef.current === myRequestId) {
         setErrorMessage(
           timedOut
             ? 'Insights request timed out. Please retry.'
@@ -133,7 +184,7 @@ export function SuggestionsView({
       }
     } finally {
       window.clearTimeout(timeoutId);
-      if (isMountedRef.current) {
+      if (isMountedRef.current && requestIdRef.current === myRequestId) {
         setLoading(false);
       }
     }
@@ -143,6 +194,8 @@ export function SuggestionsView({
     isMountedRef.current = true;
     const validCached = resolveValidCachedInsights(userRef.current);
     if (validCached && validCached.fingerprint === fingerprint) {
+      abortRef.current?.abort();
+      requestIdRef.current += 1;
       setData(validCached.data);
       setErrorMessage(null);
       setLoading(false);
@@ -188,11 +241,15 @@ export function SuggestionsView({
         <button
           type="button"
           onClick={() => void fetchInsights()}
-          disabled={loading}
-          className="flex items-center gap-2 px-4 py-2.5 bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold rounded-xl transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
+          disabled={loading || cooldownSeconds > 0}
+          className="flex items-center gap-2 px-4 py-2.5 bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold rounded-xl transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
         >
           <RefreshCcw size={14} className={loading ? 'animate-spin' : ''} />
-          <span>Refresh Insights</span>
+          <span>
+            {cooldownSeconds > 0
+              ? `Retry in ${cooldownSeconds}s`
+              : 'Refresh Insights'}
+          </span>
         </button>
       </div>
 
@@ -222,7 +279,7 @@ export function SuggestionsView({
             Analyzing interview patterns and resume alignment...
           </p>
         </div>
-      ) : errorMessage ? (
+      ) : errorMessage && !data ? (
         <div
           role="alert"
           className="bg-rose-500/10 border border-rose-500/30 p-6 rounded-2xl flex items-center justify-between gap-4 text-rose-700 dark:text-rose-300"
@@ -236,14 +293,35 @@ export function SuggestionsView({
           </div>
           <button
             type="button"
+            disabled={cooldownSeconds > 0}
             onClick={() => void fetchInsights()}
-            className="px-4 py-2 rounded-lg bg-white dark:bg-black border border-rose-500/40 text-xs font-semibold text-[#140f1f] dark:text-white cursor-pointer"
+            className="px-4 py-2 rounded-lg bg-white dark:bg-black border border-rose-500/40 text-xs font-semibold text-[#140f1f] dark:text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
           >
-            Retry
+            {cooldownSeconds > 0 ? `Retry in ${cooldownSeconds}s` : 'Retry'}
           </button>
         </div>
       ) : data ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <div className="space-y-6">
+          {errorMessage && (
+            <div
+              role="alert"
+              className="bg-rose-500/10 border border-rose-500/30 p-4 rounded-xl flex flex-wrap items-center justify-between gap-3 text-rose-700 dark:text-rose-300"
+            >
+              <div className="flex items-center gap-2.5 text-xs font-medium">
+                <AlertCircle size={16} className="shrink-0" />
+                <span>{errorMessage}</span>
+              </div>
+              <button
+                type="button"
+                disabled={cooldownSeconds > 0}
+                onClick={() => void fetchInsights()}
+                className="px-3 py-1.5 rounded-lg bg-white dark:bg-black border border-rose-500/40 text-xs font-semibold text-[#140f1f] dark:text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              >
+                {cooldownSeconds > 0 ? `Wait ${cooldownSeconds}s` : 'Retry'}
+              </button>
+            </div>
+          )}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <motion.div
             initial={{ y: 12, opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
@@ -350,6 +428,7 @@ export function SuggestionsView({
               {data.overallAdvice}
             </p>
           </motion.div>
+          </div>
         </div>
       ) : null}
     </div>
