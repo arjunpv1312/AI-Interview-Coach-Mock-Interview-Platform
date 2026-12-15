@@ -13,6 +13,11 @@ import {
   getCachedSimulation,
   setCachedSimulation,
 } from '../src/lib/simulationCache';
+import {
+  clearLearnerCache,
+  getCachedLearnerModule,
+  setCachedLearnerModule,
+} from '../src/lib/learnerCache';
 import type { InterviewConfig } from '../src/types';
 
 function createSampleConfig(resumeId: string): InterviewConfig {
@@ -194,6 +199,14 @@ test('clearClientSessionArtifacts purges vault session, API token cache, prewarm
       questions: ['Private resume-grounded prompt'],
     });
     assert.ok(getCachedSimulation('user-1-sim-key'));
+    setCachedLearnerModule('user-1-learner-key', {
+      title: 'Private Distributed Caching',
+      lastUpdated: '2026-12-14',
+      trends: ['Multi-tier invalidation'],
+      resources: [],
+      newQuestions: [],
+    });
+    assert.ok(getCachedLearnerModule('user-1-learner-key'));
 
     let workspaceCleared = false;
     let speechCancelled = false;
@@ -215,6 +228,7 @@ test('clearClientSessionArtifacts purges vault session, API token cache, prewarm
     assert.equal(mockStorage.getItem('authData'), null);
     assert.equal(getPrewarmSnapshot(cfg).exists, false);
     assert.equal(getCachedSimulation('user-1-sim-key'), null);
+    assert.equal(getCachedLearnerModule('user-1-learner-key'), null);
 
     // Next sign-in must mint a fresh API session token instead of reusing User 1's token
     const token2 = await getApiSessionToken();
@@ -222,6 +236,7 @@ test('clearClientSessionArtifacts purges vault session, API token cache, prewarm
   } finally {
     clearAllPrewarmedTurns();
     clearSimulationCache();
+    clearLearnerCache();
     clearCachedApiSession();
     if (prevStorage === undefined) {
       delete (globalThis as { localStorage?: unknown }).localStorage;

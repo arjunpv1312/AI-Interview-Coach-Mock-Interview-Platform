@@ -7,6 +7,14 @@ import {
 } from '../types';
 import { apiFetch } from '../lib/sessionToken';
 import {
+  buildLearnerCacheKey,
+  engageLearnerCooldown,
+  getCachedLearnerModule,
+  getLearnerCooldownRemainingSeconds,
+  parseLearnerRetryAfterSeconds,
+  setCachedLearnerModule,
+} from '../lib/learnerCache';
+import {
   ArrowLeft,
   BookOpen,
   Search,
@@ -44,8 +52,13 @@ export function LearnerView({
 }: LearnerViewProps) {
   const [topic, setTopic] = useState('System Design');
   const [loading, setLoading] = useState(false);
+  const [fromCache, setFromCache] = useState(false);
+  const [cooldownSeconds, setCooldownSeconds] = useState(() =>
+    getLearnerCooldownRemainingSeconds()
+  );
   const [data, setData] = useState<LearnerModuleState | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const requestIdRef = useRef(0);
   const isMountedRef = useRef(true);
 
   const resumeSkills = (user?.resumeProfile?.skills || []).slice(0, 4);
@@ -53,60 +66,120 @@ export function LearnerView({
     new Set([...resumeSkills, ...DEFAULT_TOPICS])
   ).slice(0, 6);
 
-  const fetchModule = useCallback(async (searchTopic: string) => {
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    let timedOut = false;
-    const timeoutId = window.setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, 25000);
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return;
+    const timerId = window.setInterval(() => {
+      const remaining = getLearnerCooldownRemainingSeconds();
+      setCooldownSeconds(remaining);
+    }, 1000);
+    return () => window.clearInterval(timerId);
+  }, [cooldownSeconds]);
 
-    setLoading(true);
-    try {
-      const res = await apiFetch('/api/learner', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ topic: searchTopic }),
-        signal: controller.signal,
-      });
-      if (!res.ok) {
-        const errPayload = await res.json().catch(() => null);
-        if (isMountedRef.current) {
-          setData({
-            error:
-              res.status === 429
-                ? 'Rate limit reached. Please wait a moment before loading another module.'
-                : errPayload?.error || 'Unable to load learning module right now.',
-          });
+  const fetchModule = useCallback(
+    async (searchTopic: string, forceRefresh = false) => {
+      const cacheKey = buildLearnerCacheKey(user?.id, searchTopic);
+
+      if (!forceRefresh) {
+        const cached = getCachedLearnerModule(cacheKey);
+        if (cached) {
+          abortRef.current?.abort();
+          requestIdRef.current += 1;
+          setLoading(false);
+          setData(cached.module);
+          setFromCache(true);
+          return;
         }
+      }
+
+      const activeCooldown = getLearnerCooldownRemainingSeconds();
+      if (activeCooldown > 0) {
+        setCooldownSeconds(activeCooldown);
+        setFromCache(false);
+        setData({
+          error: `AI quota cooldown active. Please retry in ${activeCooldown}s.`,
+        });
         return;
       }
-      const json = await res.json();
-      if (isMountedRef.current) {
-        setData(json);
-      }
-    } catch (err: unknown) {
-      if (err instanceof Error && err.name === 'AbortError' && !timedOut) return;
-      if (isMountedRef.current) {
-        setData({
-          error: timedOut
-            ? 'Learning module request timed out. Please retry.'
-            : 'Unable to load learning module right now.',
+
+      abortRef.current?.abort();
+      const myRequestId = ++requestIdRef.current;
+      const controller = new AbortController();
+      abortRef.current = controller;
+      let timedOut = false;
+      const timeoutId = window.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, 25000);
+
+      setLoading(true);
+      setFromCache(false);
+      try {
+        const res = await apiFetch('/api/learner', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ topic: searchTopic }),
+          signal: controller.signal,
         });
+        if (!isMountedRef.current || requestIdRef.current !== myRequestId) {
+          return;
+        }
+        if (!res.ok) {
+          const errPayload = await res.json().catch(() => null);
+          if (
+            res.status === 429 ||
+            (res.status === 503 && Boolean(errPayload?.quotaExceeded))
+          ) {
+            const retrySeconds = engageLearnerCooldown(
+              parseLearnerRetryAfterSeconds(
+                res.headers.get('Retry-After'),
+                errPayload?.retryAfterSeconds,
+                30
+              )
+            );
+            setCooldownSeconds(retrySeconds);
+            setData({
+              error: `AI quota cooldown active. Retry available in ${retrySeconds}s.`,
+            });
+          } else {
+            setData({
+              error:
+                errPayload?.error ||
+                'Unable to load learning module right now.',
+            });
+          }
+          return;
+        }
+        const json = await res.json();
+        if (!isMountedRef.current || requestIdRef.current !== myRequestId) {
+          return;
+        }
+        setCachedLearnerModule(cacheKey, json);
+        setData(json);
+        setFromCache(false);
+      } catch (err: unknown) {
+        if (err instanceof Error && err.name === 'AbortError' && !timedOut) {
+          return;
+        }
+        if (isMountedRef.current && requestIdRef.current === myRequestId) {
+          setData({
+            error: timedOut
+              ? 'Learning module request timed out. Please retry.'
+              : 'Unable to load learning module right now.',
+          });
+        }
+      } finally {
+        window.clearTimeout(timeoutId);
+        if (isMountedRef.current && requestIdRef.current === myRequestId) {
+          setLoading(false);
+        }
       }
-    } finally {
-      window.clearTimeout(timeoutId);
-      if (isMountedRef.current) {
-        setLoading(false);
-      }
-    }
-  }, []);
+    },
+    [user?.id]
+  );
 
   useEffect(() => {
     isMountedRef.current = true;
-    fetchModule(topic);
+    fetchModule(topic, false);
     return () => {
       isMountedRef.current = false;
       abortRef.current?.abort();
@@ -172,13 +245,13 @@ export function LearnerView({
               onChange={(e) => setTopic(e.target.value)}
               placeholder="Search any concept (e.g. Distributed Locks, GraphQL Federation, Kafka)..."
               className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl py-3 pl-11 pr-4 text-sm text-[#140f1f] dark:text-white placeholder:text-[#5a5170] dark:placeholder:text-[#a69cbe] focus:outline-none focus:border-violet-500 transition-colors"
-              onKeyDown={(e) => e.key === 'Enter' && fetchModule(topic)}
+              onKeyDown={(e) => e.key === 'Enter' && fetchModule(topic, false)}
             />
           </div>
           <button
             type="button"
-            onClick={() => fetchModule(topic)}
-            disabled={loading}
+            onClick={() => fetchModule(topic, false)}
+            disabled={loading || cooldownSeconds > 0}
             className="flex items-center justify-center gap-2 amoled-btn-primary text-white px-6 py-3 rounded-xl text-sm font-bold transition-colors disabled:opacity-50 shrink-0 cursor-pointer whitespace-nowrap"
           >
             {loading ? (
@@ -186,7 +259,13 @@ export function LearnerView({
             ) : (
               <Sparkles size={16} />
             )}
-            <span>{loading ? 'Generating...' : 'Generate Module'}</span>
+            <span>
+              {loading
+                ? 'Generating...'
+                : cooldownSeconds > 0
+                  ? `Retry in ${cooldownSeconds}s`
+                  : 'Generate Module'}
+            </span>
           </button>
         </div>
 
@@ -201,7 +280,7 @@ export function LearnerView({
               aria-pressed={topic === qt}
               onClick={() => {
                 setTopic(qt);
-                fetchModule(qt);
+                fetchModule(qt, false);
               }}
               className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
                 topic === qt
@@ -249,13 +328,29 @@ export function LearnerView({
             animate={{ opacity: 1, y: 0 }}
             className="space-y-6"
           >
-            <div className="flex flex-wrap items-end justify-between gap-2 border-b border-[#e4ddf5] dark:border-[#26193f] pb-3">
-              <h2 className="text-xl font-bold text-[#140f1f] dark:text-white">
-                {data.title}
-              </h2>
-              <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] font-mono">
-                Updated {data.lastUpdated}
-              </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e4ddf5] dark:border-[#26193f] pb-3">
+              <div>
+                <h2 className="text-xl font-bold text-[#140f1f] dark:text-white">
+                  {data.title}
+                </h2>
+                <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] font-mono mt-0.5">
+                  Updated {data.lastUpdated}
+                  {fromCache ? ' · Cached (no extra API call)' : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => fetchModule(topic, true)}
+                disabled={loading || cooldownSeconds > 0}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-700 dark:text-violet-300 hover:text-violet-900 dark:hover:text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <RefreshCcw size={13} />
+                <span>
+                  {cooldownSeconds > 0
+                    ? `Wait ${cooldownSeconds}s`
+                    : 'Refresh Module'}
+                </span>
+              </button>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
