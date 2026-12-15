@@ -9,6 +9,15 @@ import { DifficultyOrchestrator } from '../lib/DifficultyOrchestrator';
 import { isValidEvaluationScore } from '../lib/prepAnalytics';
 import { apiFetch } from '../lib/sessionToken';
 import {
+  buildEvaluationCacheKey,
+  engageEvaluationCooldown,
+  getCachedEvaluation,
+  getEvaluationCooldownRemainingSeconds,
+  parseEvaluationRetryAfterSeconds,
+  setCachedEvaluation,
+  sleepWithAbort,
+} from '../lib/evaluationCache';
+import {
   RefreshCcw,
   Target,
   MessageCircle,
@@ -164,14 +173,22 @@ export function ResultsView({
   const [loading, setLoading] = useState(true);
   const [evaluation, setEvaluation] = useState<EvaluationResult | null>(null);
   const [evaluationError, setEvaluationError] = useState<string | null>(null);
+  const [cooldownSeconds, setCooldownSeconds] = useState(() =>
+    getEvaluationCooldownRemainingSeconds()
+  );
   const [activeTab, setActiveTab] = useState<SummaryTab>('scorecard');
   const [expandedReviewIdx, setExpandedReviewIdx] = useState<number | null>(0);
   const [downloading, setDownloading] = useState(false);
   const [exportStatus, setExportStatus] = useState<'idle' | 'success' | 'error'>('idle');
   const savedModeRef = useRef<'none' | 'fallback' | 'live'>('none');
   const activeAbortRef = useRef<AbortController | null>(null);
+  const requestIdRef = useRef(0);
+  const evaluationRef = useRef<EvaluationResult | null>(evaluation);
+  evaluationRef.current = evaluation;
   const exportResetTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
+
+  const cacheKey = buildEvaluationCacheKey(session.id, session.history.length);
 
   const hasCandidateAnswers = session.history.some(
     (msg) =>
@@ -188,117 +205,209 @@ export function ResultsView({
     };
   }, []);
 
-  const fetchEvaluation = useCallback(async () => {
-    activeAbortRef.current?.abort();
-    setLoading(true);
-    setEvaluationError(null);
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return;
+    const timerId = window.setInterval(() => {
+      const remaining = getEvaluationCooldownRemainingSeconds();
+      setCooldownSeconds(remaining);
+      if (remaining === 0) {
+        setEvaluationError(null);
+      }
+    }, 1000);
+    return () => window.clearInterval(timerId);
+  }, [cooldownSeconds]);
 
-    const defaultFailureMessage =
-      'Evaluation could not reach the AI engine. Your interview transcript is preserved—please click Retry Evaluation.';
-
-    try {
-      let res: Response | null = null;
-      let lastStatus = 0;
-      for (let attempt = 0; attempt < 2; attempt++) {
-        if (!isMountedRef.current) return;
-        const controller = new AbortController();
-        activeAbortRef.current = controller;
-        const timer = window.setTimeout(() => controller.abort(), 25000);
-        try {
-          res = await apiFetch('/api/evaluate', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              company: session.company,
-              role: session.role,
-              type: session.type,
-              difficulty: session.difficulty,
-              experience: session.experience ?? 3,
-              finalTier: session.finalTier,
-              peakTier: session.peakTier,
-              resumeProfile: session.resumeProfile || null,
-              history: session.history,
-            }),
-            signal: controller.signal,
-          });
-          window.clearTimeout(timer);
-          lastStatus = res.status;
-          if (!res.ok) {
-            if (attempt === 0 && res.status === 502) {
-              await new Promise((r) => setTimeout(r, 700));
-              continue;
-            }
+  const fetchEvaluation = useCallback(
+    async (forceRefresh = false) => {
+      if (!forceRefresh) {
+        const cached = getCachedEvaluation(cacheKey);
+        if (cached) {
+          activeAbortRef.current?.abort();
+          requestIdRef.current += 1;
+          setEvaluation(cached.evaluation);
+          setEvaluationError(null);
+          setLoading(false);
+          if (
+            onSaveScore &&
+            hasCandidateAnswers &&
+            isValidEvaluationScore(cached.evaluation) &&
+            savedModeRef.current !== 'live'
+          ) {
+            savedModeRef.current = 'live';
+            onSaveScore(cached.evaluation);
           }
-          break;
-        } catch (err: unknown) {
-          window.clearTimeout(timer);
-          if (!isMountedRef.current) return;
-          if (attempt === 1) throw err;
-          await new Promise((r) => setTimeout(r, 700));
+          return;
         }
       }
 
-      if (!isMountedRef.current) return;
-
-      if (!res) {
-        setEvaluation(null);
-        setEvaluationError(defaultFailureMessage);
+      const activeCooldown = getEvaluationCooldownRemainingSeconds();
+      if (activeCooldown > 0) {
+        setCooldownSeconds(activeCooldown);
+        setEvaluationError(
+          `AI quota cooldown active. Retry available in ${activeCooldown}s.`
+        );
+        setLoading(false);
         return;
       }
 
-      const textResponse = await res.text();
-      let data: (Partial<EvaluationResult> & { error?: unknown; message?: unknown }) | null = null;
+      activeAbortRef.current?.abort();
+      const myRequestId = ++requestIdRef.current;
+      setLoading(true);
+      setEvaluationError(null);
+
+      const defaultFailureMessage =
+        'Evaluation could not reach the AI engine. Your interview transcript is preserved—please click Retry Evaluation.';
+
       try {
-        data = JSON.parse(textResponse) as Partial<EvaluationResult> & {
+        let res: Response | null = null;
+        let lastStatus = 0;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (!isMountedRef.current || requestIdRef.current !== myRequestId) {
+            return;
+          }
+          const controller = new AbortController();
+          activeAbortRef.current = controller;
+          let timedOut = false;
+          const timer = window.setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+          }, 25000);
+          try {
+            res = await apiFetch('/api/evaluate', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                company: session.company,
+                role: session.role,
+                type: session.type,
+                difficulty: session.difficulty,
+                experience: session.experience ?? 3,
+                finalTier: session.finalTier,
+                peakTier: session.peakTier,
+                resumeProfile: session.resumeProfile || null,
+                history: session.history,
+              }),
+              signal: controller.signal,
+            });
+            window.clearTimeout(timer);
+            lastStatus = res.status;
+            if (!res.ok) {
+              if (attempt === 0 && res.status === 502) {
+                await sleepWithAbort(700, controller.signal);
+                continue;
+              }
+            }
+            break;
+          } catch (err: unknown) {
+            window.clearTimeout(timer);
+            if (!isMountedRef.current || requestIdRef.current !== myRequestId) {
+              return;
+            }
+            if (err instanceof Error && err.name === 'AbortError' && !timedOut) {
+              return;
+            }
+            if (attempt === 1) throw err;
+            await sleepWithAbort(700, controller.signal);
+          }
+        }
+
+        if (!isMountedRef.current || requestIdRef.current !== myRequestId) {
+          return;
+        }
+
+        if (!res) {
+          if (!evaluationRef.current) setEvaluation(null);
+          setEvaluationError(defaultFailureMessage);
+          return;
+        }
+
+        type EvaluationApiPayload = Partial<EvaluationResult> & {
           error?: unknown;
           message?: unknown;
+          quotaExceeded?: unknown;
+          retryAfterSeconds?: unknown;
         };
-      } catch {
-        data = null;
-      }
+        const textResponse = await res.text();
+        let data: EvaluationApiPayload | null = null;
+        try {
+          data = JSON.parse(textResponse) as EvaluationApiPayload;
+        } catch {
+          data = null;
+        }
 
-      if (!res.ok || !isValidEvaluationScore(data)) {
-        const failureMsg =
-          lastStatus === 429
-            ? 'Rate limit reached while generating your scorecard. Please pause briefly and click Retry Evaluation.'
-            : typeof data?.message === 'string' && data.message.trim()
+        if (!isMountedRef.current || requestIdRef.current !== myRequestId) {
+          return;
+        }
+
+        if (
+          lastStatus === 429 ||
+          (lastStatus === 503 && Boolean(data?.quotaExceeded))
+        ) {
+          const retrySeconds = engageEvaluationCooldown(
+            parseEvaluationRetryAfterSeconds(
+              res.headers.get('Retry-After'),
+              data?.retryAfterSeconds,
+              30
+            )
+          );
+          setCooldownSeconds(retrySeconds);
+          setEvaluationError(
+            `AI quota cooldown active. Retry available in ${retrySeconds}s.`
+          );
+          return;
+        }
+
+        if (!res.ok || !isValidEvaluationScore(data)) {
+          const failureMsg =
+            typeof data?.message === 'string' && data.message.trim()
               ? data.message
               : typeof data?.error === 'string' && data.error.trim()
                 ? data.error
                 : defaultFailureMessage;
-        setEvaluation(null);
-        setEvaluationError(failureMsg);
-        return;
-      }
+          if (!evaluationRef.current) {
+            setEvaluation(null);
+          }
+          setEvaluationError(failureMsg);
+          return;
+        }
 
-      if (!isMountedRef.current) return;
-      setEvaluation(data);
-      setEvaluationError(null);
-      const isFallbackResponse = Boolean(data.fallback);
-      if (onSaveScore && hasCandidateAnswers && isValidEvaluationScore(data)) {
-        if (!isFallbackResponse && savedModeRef.current !== 'live') {
-          savedModeRef.current = 'live';
-          onSaveScore(data);
-        } else if (isFallbackResponse && savedModeRef.current === 'none') {
-          savedModeRef.current = 'fallback';
-          onSaveScore(data);
+        setCachedEvaluation(cacheKey, data);
+        setEvaluation(data);
+        setEvaluationError(null);
+        const isFallbackResponse = Boolean(data.fallback);
+        if (onSaveScore && hasCandidateAnswers && isValidEvaluationScore(data)) {
+          if (!isFallbackResponse && savedModeRef.current !== 'live') {
+            savedModeRef.current = 'live';
+            onSaveScore(data);
+          } else if (isFallbackResponse && savedModeRef.current === 'none') {
+            savedModeRef.current = 'fallback';
+            onSaveScore(data);
+          }
+        }
+      } catch (e: unknown) {
+        if (!isMountedRef.current || requestIdRef.current !== myRequestId) {
+          return;
+        }
+        if (e instanceof Error && e.name === 'AbortError') {
+          return;
+        }
+        console.warn('Evaluation fetch failed:', e instanceof Error ? e.message : e);
+        if (!evaluationRef.current) {
+          setEvaluation(null);
+        }
+        setEvaluationError(defaultFailureMessage);
+      } finally {
+        if (isMountedRef.current && requestIdRef.current === myRequestId) {
+          setLoading(false);
         }
       }
-    } catch (e: unknown) {
-      if (!isMountedRef.current) return;
-      console.warn('Evaluation fetch failed:', e instanceof Error ? e.message : e);
-      setEvaluation(null);
-      setEvaluationError(defaultFailureMessage);
-    } finally {
-      if (isMountedRef.current) {
-        setLoading(false);
-      }
-    }
-  }, [session, onSaveScore, hasCandidateAnswers]);
+    },
+    [session, onSaveScore, hasCandidateAnswers, cacheKey]
+  );
 
   useEffect(() => {
     isMountedRef.current = true;
-    fetchEvaluation();
+    void fetchEvaluation(false);
     return () => {
       isMountedRef.current = false;
       activeAbortRef.current?.abort();
@@ -319,7 +428,7 @@ export function ResultsView({
     );
   }
 
-  if (evaluationError || !evaluation) {
+  if (!evaluation) {
     return (
       <div className="max-w-3xl mx-auto py-10 space-y-6">
         <div
@@ -341,11 +450,16 @@ export function ResultsView({
           <div className="flex flex-wrap items-center gap-3 pt-2">
             <button
               type="button"
-              onClick={fetchEvaluation}
-              className="px-4 py-2.5 rounded-xl amoled-btn-primary text-white text-xs font-semibold flex items-center gap-2 cursor-pointer"
+              disabled={cooldownSeconds > 0}
+              onClick={() => void fetchEvaluation(true)}
+              className="px-4 py-2.5 rounded-xl amoled-btn-primary text-white text-xs font-semibold flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               <RefreshCcw size={14} />
-              <span>Retry Evaluation</span>
+              <span>
+                {cooldownSeconds > 0
+                  ? `Retry in ${cooldownSeconds}s`
+                  : 'Retry Evaluation'}
+              </span>
             </button>
             <button
               type="button"
@@ -477,7 +591,10 @@ export function ResultsView({
   return (
     <div className="max-w-5xl mx-auto space-y-6 pb-14">
 
-      {(evaluation.fallback || evaluation.warning || !hasCandidateAnswers) && (
+      {(evaluation.fallback ||
+        evaluation.warning ||
+        evaluationError ||
+        !hasCandidateAnswers) && (
         <div
           role="status"
           className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
@@ -485,7 +602,8 @@ export function ResultsView({
           <div className="flex items-start gap-3 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
             <AlertTriangle size={16} className="shrink-0 mt-0.5 text-amber-700 dark:text-amber-300" />
             <div>
-              {evaluation.warning ||
+              {evaluationError ||
+                evaluation.warning ||
                 (!hasCandidateAnswers
                   ? 'No candidate answers were recorded in this session, so this scorecard was omitted from permanent practice history.'
                   : 'Evaluation generated via offline transcript rubric.')}
@@ -494,11 +612,16 @@ export function ResultsView({
           {evaluation.fallback && (
             <button
               type="button"
-              onClick={fetchEvaluation}
-              className="px-3.5 py-2 rounded-xl bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border border-amber-500/50 text-xs font-semibold text-amber-900 dark:text-amber-200 flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+              disabled={cooldownSeconds > 0}
+              onClick={() => void fetchEvaluation(true)}
+              className="px-3.5 py-2 rounded-xl bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border border-amber-500/50 text-xs font-semibold text-amber-900 dark:text-amber-200 flex items-center gap-1.5 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
             >
               <RefreshCcw size={13} />
-              <span>Retry Live AI Evaluation</span>
+              <span>
+                {cooldownSeconds > 0
+                  ? `Wait ${cooldownSeconds}s`
+                  : 'Retry Live AI Evaluation'}
+              </span>
             </button>
           )}
         </div>
