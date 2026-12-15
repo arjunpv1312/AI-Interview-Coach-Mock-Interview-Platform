@@ -160,6 +160,11 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **What Changed**: Added `filterAndSortPastSessions` (supporting company/role/topic/resume search, readiness band filtering, and chronological/score sorting), `buildHistoryCsv` (with spreadsheet formula-injection neutralization aligned with filtered results), and `removePastSessionsFromUser` (atomically recomputing `totalInterviews`, `scoreHistory`, `averageScore`, `companiesInterviewed`, `loginStreak`, and invalidating `cachedInsights`). Wired multi-select bulk deletion, single-session removal, readiness filters, and sort controls into `HistoryView` with inline confirmations.
 - **Verification**: Covered by `tests/history-workflows.test.ts` alongside `compile_applet`, strict `lint_applet`, and `npm test`.
 
+### `L3-13` — Preserve `bookmarkedQuestionIds` & Nullable `cachedInsights` Across Vault Normalization & Export
+- **Files Modified**: `src/lib/CryptoVault.ts`, `tests/privacy-export.test.ts`
+- **What Changed**: Updated `normalizeVaultUserRecord`, `PortableUserArchive`, and `buildPortableUserArchive` so `user.bookmarkedQuestionIds` (deduplicated non-empty strings) and `cachedInsights: null` round-trip cleanly across `loadIsolatedAccountProfile` decryption and portable privacy JSON exports without stripping saved Question Bank bookmarks.
+- **Verification**: Covered by `tests/privacy-export.test.ts` alongside `compile_applet`, strict `lint_applet`, and `npm test`.
+
 
 
 

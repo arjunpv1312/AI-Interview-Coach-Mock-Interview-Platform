@@ -79,6 +79,7 @@ export interface PortableUserArchive {
     colorMode?: User['colorMode'];
   };
   resumeProfile: User['resumeProfile'];
+  bookmarkedQuestionIds: string[];
   pastSessions: NonNullable<User['pastSessions']>;
   scheduledSessions: NonNullable<User['scheduledSessions']>;
   cachedInsights?: User['cachedInsights'];
@@ -547,6 +548,15 @@ export function normalizeVaultUserRecord(raw: unknown): User | null {
   const scheduledSessions = Array.isArray(rec.scheduledSessions)
     ? (rec.scheduledSessions as NonNullable<User['scheduledSessions']>)
     : [];
+  const bookmarkedQuestionIds = Array.isArray(rec.bookmarkedQuestionIds)
+    ? Array.from(
+        new Set(
+          rec.bookmarkedQuestionIds.filter(
+            (id): id is string => typeof id === 'string' && id.trim().length > 0
+          )
+        )
+      )
+    : undefined;
 
   return {
     id: typeof rec.id === 'string' && rec.id ? rec.id : `user-${email}`,
@@ -598,9 +608,12 @@ export function normalizeVaultUserRecord(raw: unknown): User | null {
     ...(typeof rec.authProvider === 'string'
       ? { authProvider: rec.authProvider as User['authProvider'] }
       : {}),
-    ...(rec.cachedInsights && typeof rec.cachedInsights === 'object'
-      ? { cachedInsights: rec.cachedInsights as User['cachedInsights'] }
-      : {}),
+    ...(bookmarkedQuestionIds !== undefined ? { bookmarkedQuestionIds } : {}),
+    ...(rec.cachedInsights === null
+      ? { cachedInsights: null }
+      : rec.cachedInsights && typeof rec.cachedInsights === 'object'
+        ? { cachedInsights: rec.cachedInsights as User['cachedInsights'] }
+        : {}),
   };
 }
 
@@ -1217,6 +1230,7 @@ export function buildPortableUserArchive(
       ...(user.colorMode ? { colorMode: user.colorMode } : {}),
     },
     resumeProfile,
+    bookmarkedQuestionIds: [...(user.bookmarkedQuestionIds ?? [])],
     pastSessions,
     scheduledSessions,
     ...(cachedInsights ? { cachedInsights } : {}),

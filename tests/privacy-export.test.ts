@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildPortableUserArchive,
   exportVaultUserData,
+  getVaultUser,
   normalizeVaultUserRecord,
   registerVaultUser,
   saveVaultSession,
@@ -170,6 +171,7 @@ test('exportVaultUserData exports decrypted archive for active user while exclud
     await updateVaultUser({
       ...user,
       email: 'vaultexport@example.com',
+      bookmarkedQuestionIds: ['q-101', 'q-204'],
       scheduledSessions: [
         {
           id: 'sched-1',
@@ -181,9 +183,14 @@ test('exportVaultUserData exports decrypted archive for active user while exclud
       ],
     });
 
+    const loaded = await getVaultUser(user.email);
+    assert.ok(loaded);
+    assert.deepEqual(loaded.bookmarkedQuestionIds, ['q-101', 'q-204']);
+
     const exportedBySession = await exportVaultUserData();
     assert.ok(exportedBySession);
     assert.equal(exportedBySession.profile.email, 'vaultexport@example.com');
+    assert.deepEqual(exportedBySession.bookmarkedQuestionIds, ['q-101', 'q-204']);
     assert.equal(exportedBySession.pastSessions.length, 1);
     assert.equal(exportedBySession.scheduledSessions.length, 1);
 
