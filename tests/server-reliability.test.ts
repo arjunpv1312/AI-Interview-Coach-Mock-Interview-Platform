@@ -11,9 +11,12 @@ import {
 import {
   apiErrorMiddleware,
   apiSecurityMiddleware,
+  createSliMetricsTracker,
   registerDiagnosticsRoutes,
   requestCorrelationMiddleware,
+  resetSliMetricsForTesting,
   securityHeadersMiddleware,
+  SliSnapshot,
 } from '../src/server/securityMiddleware';
 import { registerInterviewRoutes } from '../src/server/routes/interviewRoutes';
 import { registerCoachingRoutes } from '../src/server/routes/coachingRoutes';
@@ -40,6 +43,7 @@ function createReliabilityTestApp(): express.Express {
 
 test('Server provides /api/health, X-Request-Id correlation propagation, Partitioned HTTPS cookies, and safe 500 error responses', async () => {
   resetAiQuotaCircuitForTesting();
+  resetSliMetricsForTesting();
   const app = createReliabilityTestApp();
   const server = http.createServer(app);
   await new Promise<void>((resolve) =>
@@ -49,7 +53,7 @@ test('Server provides /api/health, X-Request-Id correlation propagation, Partiti
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
-    // 1. /api/health readiness payload + valid caller X-Request-Id echo
+    // 1. /api/health readiness payload + valid caller X-Request-Id echo (health self-probes do not inflate SLI count)
     const healthRes = await fetch(`${baseUrl}/api/health`, {
       headers: { 'X-Request-Id': 'trace-client-01' },
     });
@@ -58,11 +62,19 @@ test('Server provides /api/health, X-Request-Id correlation propagation, Partiti
     assert.ok(
       (healthRes.headers.get('cache-control') || '').includes('no-store')
     );
-    const health = (await healthRes.json()) as Record<string, unknown>;
+    const health = (await healthRes.json()) as {
+      status: string;
+      service: string;
+      uptimeSeconds: number;
+      aiCircuit: Record<string, unknown>;
+      sli: SliSnapshot;
+    };
     assert.equal(health.status, 'ok');
     assert.equal(health.service, 'interview-coach-api');
     assert.equal(typeof health.uptimeSeconds, 'number');
     assert.ok(health.aiCircuit && typeof health.aiCircuit === 'object');
+    assert.equal(health.sli.sampleCount, 0);
+    assert.equal(health.sli.totalRequests, 0);
 
     // 2. Invalid X-Request-Id characters are rejected and replaced with a fresh UUID
     const dirtyRes = await fetch(`${baseUrl}/api/health`, {
@@ -86,7 +98,15 @@ test('Server provides /api/health, X-Request-Id correlation propagation, Partiti
     assert.ok(setCookie.includes('Secure'));
     assert.ok(setCookie.includes('Partitioned'));
 
-    // 4. Unhandled API errors return 500 JSON with requestId without exposing exception message
+    // 4. Unauthenticated POST increments authRejections in SLI without leaking tokens
+    const unauthRes = await fetch(`${baseUrl}/api/interact`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(unauthRes.status, 401);
+
+    // 5. Unhandled API errors return 500 JSON with requestId without exposing exception message
     const boomRes = await fetch(`${baseUrl}/api/test-boom`, {
       headers: { 'X-Request-Id': 'boom-trace-999' },
     });
@@ -96,8 +116,19 @@ test('Server provides /api/health, X-Request-Id correlation propagation, Partiti
     assert.equal(boomBody.error, 'Internal request processing error.');
     assert.equal(boomBody.requestId, 'boom-trace-999');
     assert.ok(!JSON.stringify(boomBody).includes('secret-bearing'));
+
+    // 6. Verify /api/health reports accurate SLI metrics (/api/session 200, /api/interact 401, /api/test-boom 500)
+    const afterRes = await fetch(`${baseUrl}/api/health`);
+    const afterHealth = (await afterRes.json()) as { sli: SliSnapshot };
+    assert.equal(afterHealth.sli.totalRequests, 3);
+    assert.equal(afterHealth.sli.sampleCount, 3);
+    assert.equal(afterHealth.sli.authRejections, 1);
+    assert.equal(afterHealth.sli.serverErrors5xx, 1);
+    assert.equal(afterHealth.sli.errorRatePct, 33.33);
+    assert.ok(afterHealth.sli.latencyMs.p95 >= afterHealth.sli.latencyMs.p50);
   } finally {
     resetAiQuotaCircuitForTesting();
+    resetSliMetricsForTesting();
     await new Promise<void>((resolve, reject) =>
       server.close((err) => (err ? reject(err) : resolve()))
     );
@@ -236,4 +267,26 @@ test('apiSecurityMiddleware enforces rate limits on spoofed Host: localhost from
   assert.equal(second.nextCalled, true);
   assert.equal(first.remaining, 89);
   assert.equal(second.remaining, 88);
+});
+
+test('createSliMetricsTracker maintains bounded ring buffer eviction and accurate p50/p95 latencies', () => {
+  const tracker = createSliMetricsTracker(5);
+  tracker.record(500, 900); // evicted once 6th sample arrives
+  tracker.record(200, 10);
+  tracker.record(200, 20);
+  tracker.record(429, 30);
+  tracker.record(200, 40);
+  tracker.record(401, 120);
+
+  const snap = tracker.snapshot();
+  assert.equal(snap.windowSize, 5);
+  assert.equal(snap.sampleCount, 5);
+  assert.equal(snap.totalRequests, 6);
+  assert.equal(snap.serverErrors5xx, 0);
+  assert.equal(snap.rateLimited429, 1);
+  assert.equal(snap.authRejections, 1);
+  assert.equal(snap.errorRatePct, 0);
+  // Window durations sorted: [10, 20, 30, 40, 120] -> p50=30, p95=120
+  assert.equal(snap.latencyMs.p50, 30);
+  assert.equal(snap.latencyMs.p95, 120);
 });

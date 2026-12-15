@@ -23,6 +23,119 @@ import { getAiCircuitStatus } from './aiService';
 import { detectUnsafePayload, normalizeJsonPayload } from './payloadGuards';
 
 const SAFE_REQUEST_ID_REGEX = /^[A-Za-z0-9._-]{8,64}$/;
+const DEFAULT_SLI_WINDOW_SIZE = 250;
+
+export interface SliSample {
+  status: number;
+  durationMs: number;
+}
+
+export interface SliSnapshot {
+  windowSize: number;
+  sampleCount: number;
+  totalRequests: number;
+  serverErrors5xx: number;
+  rateLimited429: number;
+  authRejections: number;
+  errorRatePct: number;
+  latencyMs: {
+    p50: number;
+    p95: number;
+  };
+}
+
+function computePercentile(sortedAsc: number[], percentile: number): number {
+  if (sortedAsc.length === 0) return 0;
+  const rank = Math.ceil((percentile / 100) * sortedAsc.length) - 1;
+  const idx = Math.max(0, Math.min(sortedAsc.length - 1, rank));
+  return sortedAsc[idx];
+}
+
+export function createSliMetricsTracker(maxWindowSize = DEFAULT_SLI_WINDOW_SIZE) {
+  const windowCap = Math.max(1, Math.floor(maxWindowSize));
+  let buffer: SliSample[] = [];
+  let writeCursor = 0;
+  let totalRequests = 0;
+
+  return {
+    record(status: number, durationMs: number): void {
+      if (!Number.isFinite(status) || !Number.isFinite(durationMs)) return;
+      const cleanSample: SliSample = {
+        status: Math.trunc(status),
+        durationMs: Math.max(0, Math.round(durationMs)),
+      };
+      totalRequests += 1;
+      if (buffer.length < windowCap) {
+        buffer.push(cleanSample);
+      } else {
+        buffer[writeCursor] = cleanSample;
+      }
+      writeCursor = (writeCursor + 1) % windowCap;
+    },
+    snapshot(): SliSnapshot {
+      const sampleCount = buffer.length;
+      if (sampleCount === 0) {
+        return {
+          windowSize: windowCap,
+          sampleCount: 0,
+          totalRequests,
+          serverErrors5xx: 0,
+          rateLimited429: 0,
+          authRejections: 0,
+          errorRatePct: 0,
+          latencyMs: { p50: 0, p95: 0 },
+        };
+      }
+
+      let serverErrors5xx = 0;
+      let rateLimited429 = 0;
+      let authRejections = 0;
+      const durations: number[] = [];
+
+      for (const sample of buffer) {
+        durations.push(sample.durationMs);
+        if (sample.status >= 500) {
+          serverErrors5xx += 1;
+        } else if (sample.status === 429) {
+          rateLimited429 += 1;
+        } else if (sample.status === 401 || sample.status === 403) {
+          authRejections += 1;
+        }
+      }
+
+      durations.sort((a, b) => a - b);
+
+      return {
+        windowSize: windowCap,
+        sampleCount,
+        totalRequests,
+        serverErrors5xx,
+        rateLimited429,
+        authRejections,
+        errorRatePct: Number(((serverErrors5xx / sampleCount) * 100).toFixed(2)),
+        latencyMs: {
+          p50: computePercentile(durations, 50),
+          p95: computePercentile(durations, 95),
+        },
+      };
+    },
+    reset(): void {
+      buffer = [];
+      writeCursor = 0;
+      totalRequests = 0;
+    },
+  };
+}
+
+const globalSliTracker = createSliMetricsTracker(DEFAULT_SLI_WINDOW_SIZE);
+
+export function getSliSnapshot(): SliSnapshot {
+  return globalSliTracker.snapshot();
+}
+
+export function resetSliMetricsForTesting(): void {
+  globalSliTracker.reset();
+}
 
 export function requestCorrelationMiddleware(
   req: express.Request,
@@ -44,6 +157,15 @@ export function requestCorrelationMiddleware(
 
   const startedAt = Date.now();
   res.on('finish', () => {
+    const durationMs = Math.max(0, Date.now() - startedAt);
+    const normalizedPath = (req.originalUrl || req.path || '').split('?')[0];
+    if (
+      normalizedPath.startsWith('/api/') &&
+      normalizedPath !== '/api/health'
+    ) {
+      globalSliTracker.record(res.statusCode, durationMs);
+    }
+
     if (res.statusCode >= 500 && req.path.startsWith('/api/')) {
       console.error(
         JSON.stringify({
@@ -53,7 +175,7 @@ export function requestCorrelationMiddleware(
           method: req.method,
           path: req.path,
           status: res.statusCode,
-          durationMs: Date.now() - startedAt,
+          durationMs,
         })
       );
     }
@@ -338,6 +460,7 @@ export function registerDiagnosticsRoutes(app: express.Express): void {
       service: 'interview-coach-api',
       aiConfigured: Boolean(apiManager.getCurrentKey()),
       aiCircuit: getAiCircuitStatus(),
+      sli: globalSliTracker.snapshot(),
       uptimeSeconds: Math.floor(process.uptime()),
       timestamp: new Date().toISOString(),
     });
