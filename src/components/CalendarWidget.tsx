@@ -11,11 +11,22 @@ import {
   Trash2,
   PlayCircle,
   X,
+  Download,
 } from 'lucide-react';
 import { User, ScheduledSession, ViewState } from '../types';
 import { COMPANIES, ROLES } from '../data';
 import { generateSecureId } from '../lib/CryptoVault';
 import { toLocalDateKey } from '../lib/prepAnalytics';
+import { sanitizeDownloadFilename } from '../lib/shareCodec';
+import {
+  MAX_SCHEDULED_SESSIONS,
+  addScheduledSession,
+  buildLocalScheduleTimestamp,
+  buildScheduledSessionIcs,
+  formatScheduledTimeLabel,
+  normalizeScheduledSessions,
+  removeScheduledSession,
+} from '../lib/scheduleManager';
 
 interface CalendarWidgetProps {
   user: User;
@@ -59,12 +70,15 @@ export function CalendarWidget({
     );
   };
 
-  const scheduledSessions = user.scheduledSessions || [];
+  const scheduledSessions = normalizeScheduledSessions(user.scheduledSessions);
   const selectedDateStr = toLocalDateKey(selectedDate) || '';
+  const isAtScheduleCap = scheduledSessions.length >= MAX_SCHEDULED_SESSIONS;
 
   const handleAddSchedule = (e: React.FormEvent) => {
     e.preventDefault();
-    const isoDate = `${selectedDateStr}T${newTime}:00`;
+    if (isAtScheduleCap) return;
+    const isoDate = buildLocalScheduleTimestamp(selectedDateStr, newTime);
+    if (!isoDate) return;
     const newSession: ScheduledSession = {
       id: generateSecureId('sched'),
       date: isoDate,
@@ -72,14 +86,34 @@ export function CalendarWidget({
       role: newRole,
       type: newType,
     };
-    const updated = [...scheduledSessions, newSession];
+    const updated = addScheduledSession(scheduledSessions, newSession);
     onUpdateUser?.({ scheduledSessions: updated });
     setShowScheduleForm(false);
   };
 
   const handleDeleteScheduled = (id: string) => {
-    const updated = scheduledSessions.filter((s) => s.id !== id);
+    const updated = removeScheduledSession(scheduledSessions, id);
     onUpdateUser?.({ scheduledSessions: updated });
+  };
+
+  const handleDownloadIcs = (session: ScheduledSession) => {
+    const icsContent = buildScheduledSessionIcs(session);
+    const blob = new Blob([icsContent], {
+      type: 'text/calendar;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    const datePart = sanitizeDownloadFilename(
+      toLocalDateKey(session.date) || 'session',
+      'session'
+    );
+    const companyPart = sanitizeDownloadFilename(session.company, 'Interview');
+    link.download = `InterviewCoach_${companyPart}_${datePart}.ics`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const renderCalendar = () => {
@@ -285,9 +319,12 @@ export function CalendarWidget({
             </div>
             <button
               type="submit"
-              className="amoled-btn-primary text-white text-xs font-bold px-4 py-2 rounded-lg cursor-pointer"
+              disabled={isAtScheduleCap}
+              className="amoled-btn-primary text-white text-xs font-bold px-4 py-2 rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              Save Scheduled Session
+              {isAtScheduleCap
+                ? `Schedule limit reached (${MAX_SCHEDULED_SESSIONS})`
+                : 'Save Scheduled Session'}
             </button>
           </form>
         )}
@@ -346,10 +383,7 @@ export function CalendarWidget({
                         <div className="text-xs text-[#5a5170] dark:text-[#a69cbe] mt-0.5">
                           {session.role} · {session.type} ·{' '}
                           <span className="font-mono tabular-nums text-violet-700 dark:text-violet-300">
-                            {new Date(session.date).toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
+                            {formatScheduledTimeLabel(session.date)}
                           </span>
                         </div>
                       </div>
@@ -370,6 +404,15 @@ export function CalendarWidget({
                       >
                         <PlayCircle size={13} />
                         <span>Launch</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadIcs(session)}
+                        aria-label={`Export ${session.company} calendar invite`}
+                        title="Download .ics calendar invite"
+                        className="p-1.5 rounded-lg bg-[#faf8ff] dark:bg-[#08050f] border border-[#e4ddf5] dark:border-[#26193f] text-[#5a5170] dark:text-[#a69cbe] hover:text-violet-700 dark:hover:text-violet-300 transition-colors cursor-pointer"
+                      >
+                        <Download size={14} />
                       </button>
                       <button
                         type="button"

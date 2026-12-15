@@ -86,6 +86,19 @@ test('normalizeVaultUserRecord repairs partial legacy profiles and strips unexpe
     'q-101': 'Use consistent hashing with virtual nodes',
   });
   assert.equal(normalizeQuestionNotes(['not-an-object']), undefined);
+
+  const withSchedule = normalizeVaultUserRecord({
+    email: 'sched@example.com',
+    scheduledSessions: [
+      { id: 'bad', date: 'invalid-date', company: 'Google', role: 'SWE', type: 'Technical' },
+      { id: 's-2', date: '2026-12-25T16:00:00', company: 'Meta', role: 'SWE', type: 'Technical' },
+      { id: 's-1', date: '2026-12-24T09:00:00', company: 'Stripe', role: 'SWE', type: 'System Design' },
+    ],
+  });
+  assert.deepEqual(
+    withSchedule?.scheduledSessions?.map((s) => s.id),
+    ['s-1', 's-2']
+  );
 });
 
 test('buildPortableUserArchive constructs schemaVersion 1 export and isolates cloned session arrays', () => {

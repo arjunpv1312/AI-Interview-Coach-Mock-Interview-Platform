@@ -1,4 +1,5 @@
 import { User } from '../types';
+import { normalizeScheduledSessions } from './scheduleManager';
 
 export interface VaultEnvelope {
   v: 1 | 2;
@@ -577,9 +578,7 @@ export function normalizeVaultUserRecord(raw: unknown): User | null {
   const pastSessions = Array.isArray(rec.pastSessions)
     ? (rec.pastSessions as NonNullable<User['pastSessions']>)
     : [];
-  const scheduledSessions = Array.isArray(rec.scheduledSessions)
-    ? (rec.scheduledSessions as NonNullable<User['scheduledSessions']>)
-    : [];
+  const scheduledSessions = normalizeScheduledSessions(rec.scheduledSessions);
   const bookmarkedQuestionIds = Array.isArray(rec.bookmarkedQuestionIds)
     ? Array.from(
         new Set(
