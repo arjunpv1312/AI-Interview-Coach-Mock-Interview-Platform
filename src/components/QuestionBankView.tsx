@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { mockQuestions, COMPANIES, ROLES } from '../data';
 import { User, InterviewConfig, ExperienceTier, ViewState } from '../types';
+import { normalizeQuestionNotes } from '../lib/CryptoVault';
 import { getCompanyPlaybook } from '../lib/interviewPlaybooks';
 import {
   Search,
@@ -36,7 +37,74 @@ export function QuestionBankView({
   const [filterLevel, setFilterLevel] = useState<'' | ExperienceTier>('');
   const [activeTab, setActiveTab] = useState<'all' | 'saved'>('all');
   const [expandedTipsId, setExpandedTipsId] = useState<string | null>(null);
-  const [outlineNotes, setOutlineNotes] = useState<Record<string, string>>({});
+  const [outlineNotes, setOutlineNotes] = useState<Record<string, string>>(
+    () => user?.questionNotes ?? {}
+  );
+  const [notesSaving, setNotesSaving] = useState(false);
+  const saveTimerRef = useRef<number | null>(null);
+  const latestNotesRef = useRef<Record<string, string>>(outlineNotes);
+  latestNotesRef.current = outlineNotes;
+  const onUpdateUserRef = useRef(onUpdateUser);
+  onUpdateUserRef.current = onUpdateUser;
+  const userIdRef = useRef<string | undefined>(user?.id);
+
+  useEffect(() => {
+    if (userIdRef.current !== user?.id) {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      userIdRef.current = user?.id;
+      setOutlineNotes(user?.questionNotes ?? {});
+      setNotesSaving(false);
+    }
+  }, [user?.id, user?.questionNotes]);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+        if (onUpdateUserRef.current) {
+          onUpdateUserRef.current({
+            questionNotes: normalizeQuestionNotes(latestNotesRef.current) ?? {},
+          });
+        }
+      }
+    };
+  }, []);
+
+  const persistOutlineNotes = (nextNotes: Record<string, string>) => {
+    if (!onUpdateUser) return;
+    const normalized = normalizeQuestionNotes(nextNotes) ?? {};
+    onUpdateUser({ questionNotes: normalized });
+    setNotesSaving(false);
+  };
+
+  const handleOutlineChange = (questionId: string, value: string) => {
+    const nextNotes = {
+      ...latestNotesRef.current,
+      [questionId]: value.slice(0, 1500),
+    };
+    setOutlineNotes(nextNotes);
+    if (!onUpdateUser) return;
+    setNotesSaving(true);
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      persistOutlineNotes(nextNotes);
+    }, 450);
+  };
+
+  const flushOutlineNotes = () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+      persistOutlineNotes(latestNotesRef.current);
+    }
+  };
 
   const bookmarkedIds = user?.bookmarkedQuestionIds || [];
 
@@ -388,22 +456,32 @@ export function QuestionBankView({
                       </div>
                     )}
                     <div className="space-y-1.5 pt-2 border-t border-[#e4ddf5] dark:border-[#26193f]">
-                      <label
-                        htmlFor={`outline-${q.id}`}
-                        className="block text-[11px] font-semibold text-[#5a5170] dark:text-[#a69cbe]"
-                      >
-                        Draft Your Approach Outline (carried into Practice)
-                      </label>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label
+                          htmlFor={`outline-${q.id}`}
+                          className="block text-[11px] font-semibold text-[#5a5170] dark:text-[#a69cbe]"
+                        >
+                          Draft Your Approach Outline (carried into Practice)
+                        </label>
+                        {onUpdateUser && (
+                          <span className="text-[11px] text-[#5a5170] dark:text-[#a69cbe]">
+                            {notesSaving
+                              ? 'Saving draft...'
+                              : (outlineNotes[q.id] || '').trim()
+                                ? 'Saved to encrypted profile'
+                                : ''}
+                          </span>
+                        )}
+                      </div>
                       <textarea
                         id={`outline-${q.id}`}
                         rows={2}
+                        maxLength={1500}
                         value={outlineNotes[q.id] || ''}
                         onChange={(e) =>
-                          setOutlineNotes((prev) => ({
-                            ...prev,
-                            [q.id]: e.target.value,
-                          }))
+                          handleOutlineChange(q.id, e.target.value)
                         }
+                        onBlur={flushOutlineNotes}
                         placeholder="Key invariants, complexity goal, or STAR outcome..."
                         className="w-full rounded-lg bg-[#faf8ff] dark:bg-[#08050f] border border-[#e4ddf5] dark:border-[#26193f] px-3 py-2 text-xs text-[#140f1f] dark:text-white focus:ring-1 focus:ring-violet-500 outline-none resize-none"
                       />

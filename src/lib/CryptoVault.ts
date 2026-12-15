@@ -80,6 +80,7 @@ export interface PortableUserArchive {
   };
   resumeProfile: User['resumeProfile'];
   bookmarkedQuestionIds: string[];
+  questionNotes: Record<string, string>;
   pastSessions: NonNullable<User['pastSessions']>;
   scheduledSessions: NonNullable<User['scheduledSessions']>;
   cachedInsights?: User['cachedInsights'];
@@ -523,6 +524,37 @@ async function saveIsolatedAccountProfile(user: User): Promise<boolean> {
   return safeSetItem(storageKey, compactedEncrypted);
 }
 
+const MAX_QUESTION_NOTES = 200;
+const MAX_QUESTION_NOTE_CHARS = 1500;
+const DISALLOWED_NOTE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function normalizeQuestionNotes(
+  rawNotes: unknown
+): Record<string, string> | undefined {
+  if (!rawNotes || typeof rawNotes !== 'object' || Array.isArray(rawNotes)) {
+    return undefined;
+  }
+  const cleanNotes: Record<string, string> = {};
+  let count = 0;
+  for (const [rawKey, rawVal] of Object.entries(rawNotes)) {
+    if (count >= MAX_QUESTION_NOTES) break;
+    const key = rawKey.trim();
+    if (
+      !key ||
+      key.length > 80 ||
+      DISALLOWED_NOTE_KEYS.has(key) ||
+      typeof rawVal !== 'string'
+    ) {
+      continue;
+    }
+    const trimmed = rawVal.trim();
+    if (!trimmed) continue;
+    cleanNotes[key] = rawVal.slice(0, MAX_QUESTION_NOTE_CHARS);
+    count += 1;
+  }
+  return cleanNotes;
+}
+
 export function normalizeVaultUserRecord(raw: unknown): User | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return null;
@@ -557,6 +589,7 @@ export function normalizeVaultUserRecord(raw: unknown): User | null {
         )
       )
     : undefined;
+  const questionNotes = normalizeQuestionNotes(rec.questionNotes);
 
   return {
     id: typeof rec.id === 'string' && rec.id ? rec.id : `user-${email}`,
@@ -609,6 +642,7 @@ export function normalizeVaultUserRecord(raw: unknown): User | null {
       ? { authProvider: rec.authProvider as User['authProvider'] }
       : {}),
     ...(bookmarkedQuestionIds !== undefined ? { bookmarkedQuestionIds } : {}),
+    ...(questionNotes !== undefined ? { questionNotes } : {}),
     ...(rec.cachedInsights === null
       ? { cachedInsights: null }
       : rec.cachedInsights && typeof rec.cachedInsights === 'object'
@@ -1231,6 +1265,7 @@ export function buildPortableUserArchive(
     },
     resumeProfile,
     bookmarkedQuestionIds: [...(user.bookmarkedQuestionIds ?? [])],
+    questionNotes: { ...(normalizeQuestionNotes(user.questionNotes) ?? {}) },
     pastSessions,
     scheduledSessions,
     ...(cachedInsights ? { cachedInsights } : {}),

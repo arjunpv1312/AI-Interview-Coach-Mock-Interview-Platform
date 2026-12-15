@@ -94,6 +94,7 @@ export interface User {
   resumeProfile?: ResumeProfile | null;
   authProvider?: 'email' | 'google' | 'github' | 'guest' | 'demo';
   bookmarkedQuestionIds?: string[];
+  questionNotes?: Record<string, string>;
   cachedInsights?: CachedInsightsEntry | null;
 }
 

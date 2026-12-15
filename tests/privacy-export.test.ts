@@ -4,6 +4,7 @@ import {
   buildPortableUserArchive,
   exportVaultUserData,
   getVaultUser,
+  normalizeQuestionNotes,
   normalizeVaultUserRecord,
   registerVaultUser,
   saveVaultSession,
@@ -74,6 +75,17 @@ test('normalizeVaultUserRecord repairs partial legacy profiles and strips unexpe
   assert.equal('password' in normalized, false);
   assert.equal('passwordHash' in normalized, false);
   assert.equal('vaultKey' in normalized, false);
+
+  const sanitizedNotes = normalizeQuestionNotes({
+    'q-101': 'Use consistent hashing with virtual nodes',
+    'q-empty': '   ',
+    __proto__: 'polluted',
+    constructor: 'polluted',
+  });
+  assert.deepEqual(sanitizedNotes, {
+    'q-101': 'Use consistent hashing with virtual nodes',
+  });
+  assert.equal(normalizeQuestionNotes(['not-an-object']), undefined);
 });
 
 test('buildPortableUserArchive constructs schemaVersion 1 export and isolates cloned session arrays', () => {
@@ -172,6 +184,9 @@ test('exportVaultUserData exports decrypted archive for active user while exclud
       ...user,
       email: 'vaultexport@example.com',
       bookmarkedQuestionIds: ['q-101', 'q-204'],
+      questionNotes: {
+        'q-101': 'Partition key sharding + token bucket rate limit',
+      },
       scheduledSessions: [
         {
           id: 'sched-1',
@@ -186,11 +201,17 @@ test('exportVaultUserData exports decrypted archive for active user while exclud
     const loaded = await getVaultUser(user.email);
     assert.ok(loaded);
     assert.deepEqual(loaded.bookmarkedQuestionIds, ['q-101', 'q-204']);
+    assert.deepEqual(loaded.questionNotes, {
+      'q-101': 'Partition key sharding + token bucket rate limit',
+    });
 
     const exportedBySession = await exportVaultUserData();
     assert.ok(exportedBySession);
     assert.equal(exportedBySession.profile.email, 'vaultexport@example.com');
     assert.deepEqual(exportedBySession.bookmarkedQuestionIds, ['q-101', 'q-204']);
+    assert.deepEqual(exportedBySession.questionNotes, {
+      'q-101': 'Partition key sharding + token bucket rate limit',
+    });
     assert.equal(exportedBySession.pastSessions.length, 1);
     assert.equal(exportedBySession.scheduledSessions.length, 1);
 
