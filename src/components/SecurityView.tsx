@@ -13,13 +13,16 @@ import {
   EyeOff,
   FileKey2,
   Loader2,
+  Download,
 } from 'lucide-react';
 import {
+  exportVaultUserData,
   getSecurityAuditSnapshot,
   rotateVaultKey,
   SecurityAuditSnapshot,
   wipeAllVaultData,
 } from '../lib/CryptoVault';
+import { sanitizeDownloadFilename } from '../lib/shareCodec';
 import { apiFetch } from '../lib/sessionToken';
 
 interface ServerSecurityStatus {
@@ -80,12 +83,18 @@ export function SecurityView({
   const [serverError, setServerError] = useState('');
   const [rotating, setRotating] = useState(false);
   const [rotateMessage, setRotateMessage] = useState('');
+  const [exporting, setExporting] = useState(false);
+  const [exportStatus, setExportStatus] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
   const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [wiping, setWiping] = useState(false);
   const auditAbortRef = useRef<AbortController | null>(null);
   const rotateTimerRef = useRef<number | null>(null);
+  const exportTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
 
   const runLiveAudit = useCallback(async () => {
@@ -145,6 +154,9 @@ export function SecurityView({
       if (rotateTimerRef.current !== null) {
         window.clearTimeout(rotateTimerRef.current);
       }
+      if (exportTimerRef.current !== null) {
+        window.clearTimeout(exportTimerRef.current);
+      }
     };
   }, [runLiveAudit]);
 
@@ -167,6 +179,65 @@ export function SecurityView({
     } finally {
       if (isMountedRef.current) {
         setRotating(false);
+      }
+    }
+  };
+
+  const handleExportMyData = async () => {
+    setExporting(true);
+    setExportStatus(null);
+    try {
+      const archive = await exportVaultUserData(currentUserEmail);
+      if (!isMountedRef.current) return;
+      if (!archive) {
+        setExportStatus({
+          ok: false,
+          message:
+            'No unlocked account profile was found in the local vault to export.',
+        });
+        return;
+      }
+
+      const jsonText = JSON.stringify(archive, null, 2);
+      const blob = new Blob([jsonText], {
+        type: 'application/json;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const dateStamp = archive.exportedAt.slice(0, 10);
+      const safeUser = sanitizeDownloadFilename(
+        archive.profile.fullName || archive.profile.email.split('@')[0] || 'profile',
+        'profile',
+        32
+      );
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `InterviewCoach_${safeUser}_DataExport_${dateStamp}.json`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+
+      setExportStatus({
+        ok: true,
+        message:
+          'Portable JSON archive downloaded (excludes password hashes, salts, and encryption keys).',
+      });
+      if (exportTimerRef.current !== null) {
+        window.clearTimeout(exportTimerRef.current);
+      }
+      exportTimerRef.current = window.setTimeout(() => {
+        if (isMountedRef.current) setExportStatus(null);
+      }, 5000);
+    } catch {
+      if (isMountedRef.current) {
+        setExportStatus({
+          ok: false,
+          message: 'Could not prepare your portable data export. Please try again.',
+        });
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setExporting(false);
       }
     }
   };
@@ -327,6 +398,24 @@ export function SecurityView({
         >
           <CheckCircle2 size={16} />
           <span>{rotateMessage}</span>
+        </div>
+      )}
+
+      {exportStatus && (
+        <div
+          role={exportStatus.ok ? 'status' : 'alert'}
+          className={`p-4 rounded-xl text-xs flex items-center gap-2 border ${
+            exportStatus.ok
+              ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+              : 'bg-rose-500/10 border-rose-500/40 text-rose-700 dark:text-rose-300'
+          }`}
+        >
+          {exportStatus.ok ? (
+            <CheckCircle2 size={16} />
+          ) : (
+            <AlertTriangle size={16} />
+          )}
+          <span>{exportStatus.message}</span>
         </div>
       )}
 
@@ -566,6 +655,21 @@ export function SecurityView({
                 {rotating
                   ? 'Rotating Key...'
                   : 'Rotate AES-256-GCM Key & Re-Encrypt'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportMyData}
+              disabled={rotating || wiping || deletingAccount || exporting}
+              className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              {exporting ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <Download size={14} />
+              )}
+              <span>
+                {exporting ? 'Preparing Export...' : 'Export My Data (JSON)'}
               </span>
             </button>
             {onLockNow && (

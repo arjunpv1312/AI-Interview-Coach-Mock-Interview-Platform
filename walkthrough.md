@@ -150,6 +150,11 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **What Changed**: Removed the conflicting orphaned `bun.lock` and synchronized `package-lock.json` so `@types/react` and `@types/react-dom` match `package.json` with verified integrity checksums. Added `scripts/releaseIntegrity.ts` and `npm run verify:release` (`scripts/verify-release.ts`) to validate single-lockfile governance, `package.json` ↔ `package-lock.json` parity, `.env.example` credential hygiene, strict TypeScript linting, full test execution, and production bundle compilation in one deterministic command.
 - **Verification**: Covered by `tests/release-integrity.test.ts` alongside `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
 
+### `L3-11` — Portable Privacy Data Export & Backward-Compatible Vault Schema Normalization
+- **Files Modified / Created**: `src/lib/CryptoVault.ts`, `src/components/SecurityView.tsx`, `tests/privacy-export.test.ts`
+- **What Changed**: Added `normalizeVaultUserRecord` (applied automatically on isolated profile load to repair legacy partial profiles and strip unexpected credential fields), `buildPortableUserArchive` (`schemaVersion: 1` deep-cloned export), and `exportVaultUserData` under `withVaultLock`. Added an **Export My Data (JSON)** control to `SecurityView` using `sanitizeDownloadFilename` so users can download a complete portable copy of their profile, resume, scheduled sessions, and interview transcripts without exposing password hashes, salts, or encryption keys.
+- **Verification**: Covered by `tests/privacy-export.test.ts` alongside `compile_applet`, strict `lint_applet`, and `npm test`.
+
 
 
 

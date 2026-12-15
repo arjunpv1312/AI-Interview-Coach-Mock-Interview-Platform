@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {
+  validateBunLockParity,
   validateEnvExampleHygiene,
   validateLockfileGovernance,
   validatePackageLockParity,
@@ -15,13 +16,20 @@ test('validateLockfileGovernance requires package-lock.json and rejects conflict
   const conflict = validateLockfileGovernance([
     'package.json',
     'package-lock.json',
-    'bun.lock',
+    'yarn.lock',
   ]);
   assert.equal(conflict.ok, false);
-  assert.ok(conflict.errors.some((e) => e.includes('bun.lock')));
+  assert.ok(conflict.errors.some((e) => e.includes('yarn.lock')));
 
   const missing = validateLockfileGovernance(['package.json']);
   assert.equal(missing.ok, false);
+
+  const bunParityMismatch = validateBunLockParity(
+    { dependencies: { react: '^19.0.1' }, devDependencies: { '@types/react': '^19.3.3' } },
+    '{"workspaces":{"":{"dependencies":{"react":"^19.0.1",},"devDependencies":{},},},}'
+  );
+  assert.equal(bunParityMismatch.ok, false);
+  assert.ok(bunParityMismatch.errors.some((e) => e.includes('@types/react')));
 });
 
 test('validatePackageLockParity detects dependency drift, spec mismatch, and missing integrity hashes', () => {

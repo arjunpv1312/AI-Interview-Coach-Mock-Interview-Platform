@@ -30,7 +30,6 @@ export interface IntegrityCheckResult {
 }
 
 const DISALLOWED_FOREIGN_LOCKFILES = [
-  'bun.lock',
   'bun.lockb',
   'yarn.lock',
   'pnpm-lock.yaml',
@@ -164,6 +163,48 @@ export function validateEnvExampleHygiene(
   return { ok: errors.length === 0, errors };
 }
 
+export function validateBunLockParity(
+  manifest: PackageManifestLike,
+  bunLockRaw: string
+): IntegrityCheckResult {
+  const errors: string[] = [];
+  try {
+    // bun.lock is JSONC with trailing commas
+    const sanitized = bunLockRaw.replace(/,(\s*[}\]])/g, '$1');
+    const parsed = JSON.parse(sanitized) as {
+      workspaces?: Record<
+        string,
+        {
+          dependencies?: Record<string, string>;
+          devDependencies?: Record<string, string>;
+        }
+      >;
+    };
+    const rootWorkspace = parsed.workspaces?.[''];
+    if (!rootWorkspace) {
+      return {
+        ok: false,
+        errors: ['bun.lock is missing workspaces[""] root manifest.'],
+      };
+    }
+    compareDependencyMaps(
+      'bun.lock dependency',
+      manifest.dependencies,
+      rootWorkspace.dependencies,
+      errors
+    );
+    compareDependencyMaps(
+      'bun.lock devDependency',
+      manifest.devDependencies,
+      rootWorkspace.devDependencies,
+      errors
+    );
+  } catch {
+    errors.push('bun.lock could not be parsed cleanly.');
+  }
+  return { ok: errors.length === 0, errors };
+}
+
 export function verifyWorkspaceSupplyChain(
   rootDir: string
 ): IntegrityCheckResult {
@@ -175,19 +216,29 @@ export function verifyWorkspaceSupplyChain(
 
   const pkgPath = path.join(rootDir, 'package.json');
   const lockPath = path.join(rootDir, 'package-lock.json');
+  const bunLockPath = path.join(rootDir, 'bun.lock');
   const envExamplePath = path.join(rootDir, '.env.example');
 
   if (!fs.existsSync(pkgPath)) {
     errors.push('Missing package.json.');
-  } else if (fs.existsSync(lockPath)) {
+  } else {
     const manifest = JSON.parse(
       fs.readFileSync(pkgPath, 'utf8')
     ) as PackageManifestLike;
-    const lockfile = JSON.parse(
-      fs.readFileSync(lockPath, 'utf8')
-    ) as PackageLockLike;
-    const parity = validatePackageLockParity(manifest, lockfile);
-    errors.push(...parity.errors);
+    if (fs.existsSync(lockPath)) {
+      const lockfile = JSON.parse(
+        fs.readFileSync(lockPath, 'utf8')
+      ) as PackageLockLike;
+      const parity = validatePackageLockParity(manifest, lockfile);
+      errors.push(...parity.errors);
+    }
+    if (fs.existsSync(bunLockPath)) {
+      const bunParity = validateBunLockParity(
+        manifest,
+        fs.readFileSync(bunLockPath, 'utf8')
+      );
+      errors.push(...bunParity.errors);
+    }
   }
 
   if (fs.existsSync(envExamplePath)) {

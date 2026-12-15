@@ -58,6 +58,32 @@ export interface SecurityAuditSnapshot {
   lastCheckedAt: string;
 }
 
+export interface PortableUserArchive {
+  schemaVersion: 1;
+  exportedAt: string;
+  application: 'InterviewCoach';
+  profile: {
+    id: string;
+    email: string;
+    fullName: string;
+    joinDate: string;
+    authProvider?: User['authProvider'];
+    totalInterviews: number;
+    averageScore: number;
+    scoreHistory: number[];
+    timeSpentSeconds: number;
+    companiesInterviewed: string[];
+    loginStreak?: number;
+    dailyGoal?: number;
+    themePreference?: User['themePreference'];
+    colorMode?: User['colorMode'];
+  };
+  resumeProfile: User['resumeProfile'];
+  pastSessions: NonNullable<User['pastSessions']>;
+  scheduledSessions: NonNullable<User['scheduledSessions']>;
+  cachedInsights?: User['cachedInsights'];
+}
+
 export const INACTIVITY_LOCK_TIMEOUT_MS = 15 * 60 * 1000;
 
 const VAULT_USERS_KEY = 'ic_vault_users';
@@ -496,12 +522,95 @@ async function saveIsolatedAccountProfile(user: User): Promise<boolean> {
   return safeSetItem(storageKey, compactedEncrypted);
 }
 
+export function normalizeVaultUserRecord(raw: unknown): User | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const rec = raw as Record<string, unknown>;
+  const email =
+    typeof rec.email === 'string' ? normalizeEmail(rec.email) : '';
+  if (!email) return null;
+
+  const scoreHistory = Array.isArray(rec.scoreHistory)
+    ? rec.scoreHistory.filter(
+        (n): n is number => typeof n === 'number' && Number.isFinite(n)
+      )
+    : [];
+  const companiesInterviewed = Array.isArray(rec.companiesInterviewed)
+    ? rec.companiesInterviewed.filter(
+        (c): c is string => typeof c === 'string' && c.trim().length > 0
+      )
+    : [];
+  const pastSessions = Array.isArray(rec.pastSessions)
+    ? (rec.pastSessions as NonNullable<User['pastSessions']>)
+    : [];
+  const scheduledSessions = Array.isArray(rec.scheduledSessions)
+    ? (rec.scheduledSessions as NonNullable<User['scheduledSessions']>)
+    : [];
+
+  return {
+    id: typeof rec.id === 'string' && rec.id ? rec.id : `user-${email}`,
+    email,
+    fullName:
+      typeof rec.fullName === 'string' && rec.fullName.trim()
+        ? rec.fullName
+        : 'Candidate',
+    joinDate:
+      typeof rec.joinDate === 'string' && rec.joinDate
+        ? rec.joinDate
+        : new Date(0).toISOString(),
+    totalInterviews:
+      typeof rec.totalInterviews === 'number' &&
+      Number.isFinite(rec.totalInterviews) &&
+      rec.totalInterviews >= 0
+        ? rec.totalInterviews
+        : pastSessions.length,
+    averageScore:
+      typeof rec.averageScore === 'number' && Number.isFinite(rec.averageScore)
+        ? rec.averageScore
+        : 0,
+    scoreHistory,
+    timeSpentSeconds:
+      typeof rec.timeSpentSeconds === 'number' &&
+      Number.isFinite(rec.timeSpentSeconds) &&
+      rec.timeSpentSeconds >= 0
+        ? rec.timeSpentSeconds
+        : 0,
+    companiesInterviewed,
+    pastSessions,
+    scheduledSessions,
+    ...(typeof rec.loginStreak === 'number' && Number.isFinite(rec.loginStreak)
+      ? { loginStreak: rec.loginStreak }
+      : {}),
+    ...(typeof rec.dailyGoal === 'number' && Number.isFinite(rec.dailyGoal)
+      ? { dailyGoal: rec.dailyGoal }
+      : {}),
+    ...(typeof rec.themePreference === 'string'
+      ? { themePreference: rec.themePreference as User['themePreference'] }
+      : {}),
+    ...(rec.colorMode === 'dark' || rec.colorMode === 'light'
+      ? { colorMode: rec.colorMode }
+      : {}),
+    resumeProfile:
+      rec.resumeProfile && typeof rec.resumeProfile === 'object'
+        ? (rec.resumeProfile as User['resumeProfile'])
+        : null,
+    ...(typeof rec.authProvider === 'string'
+      ? { authProvider: rec.authProvider as User['authProvider'] }
+      : {}),
+    ...(rec.cachedInsights && typeof rec.cachedInsights === 'object'
+      ? { cachedInsights: rec.cachedInsights as User['cachedInsights'] }
+      : {}),
+  };
+}
+
 async function loadIsolatedAccountProfile(email: string): Promise<User | null> {
   const { storageKey, idbKeyId, aad } = await getAccountStorageKey(email);
   const raw = localStorage.getItem(storageKey);
   if (!raw) return null;
   const key = await getOrCreateAccountKey(idbKeyId);
-  return decryptWithKey<User | null>(raw, null, key, aad);
+  const decrypted = await decryptWithKey<User | null>(raw, null, key, aad);
+  return normalizeVaultUserRecord(decrypted);
 }
 
 async function readAndNormalizeVaultIndex(): Promise<VaultIndexMap> {
@@ -1066,5 +1175,68 @@ export async function getSecurityAuditSnapshot(): Promise<SecurityAuditSnapshot>
       ciphertextPreview,
       lastCheckedAt: new Date().toISOString(),
     };
+  });
+}
+
+export function buildPortableUserArchive(
+  rawUser: User,
+  exportedAt = new Date().toISOString()
+): PortableUserArchive {
+  const user = normalizeVaultUserRecord(rawUser) ?? rawUser;
+  const pastSessions = structuredClone(user.pastSessions ?? []);
+  const scheduledSessions = structuredClone(user.scheduledSessions ?? []);
+  const resumeProfile = user.resumeProfile
+    ? structuredClone(user.resumeProfile)
+    : null;
+  const cachedInsights = user.cachedInsights
+    ? structuredClone(user.cachedInsights)
+    : undefined;
+
+  return {
+    schemaVersion: 1,
+    exportedAt,
+    application: 'InterviewCoach',
+    profile: {
+      id: user.id,
+      email: user.email,
+      fullName: user.fullName,
+      joinDate: user.joinDate,
+      ...(user.authProvider ? { authProvider: user.authProvider } : {}),
+      totalInterviews: user.totalInterviews,
+      averageScore: user.averageScore,
+      scoreHistory: [...(user.scoreHistory ?? [])],
+      timeSpentSeconds: user.timeSpentSeconds ?? 0,
+      companiesInterviewed: [...(user.companiesInterviewed ?? [])],
+      ...(user.loginStreak !== undefined
+        ? { loginStreak: user.loginStreak }
+        : {}),
+      ...(user.dailyGoal !== undefined ? { dailyGoal: user.dailyGoal } : {}),
+      ...(user.themePreference
+        ? { themePreference: user.themePreference }
+        : {}),
+      ...(user.colorMode ? { colorMode: user.colorMode } : {}),
+    },
+    resumeProfile,
+    pastSessions,
+    scheduledSessions,
+    ...(cachedInsights ? { cachedInsights } : {}),
+  };
+}
+
+export async function exportVaultUserData(
+  email?: string
+): Promise<PortableUserArchive | null> {
+  return withVaultLock(async () => {
+    await initializeVaultUnlocked();
+    let targetEmail = email ? normalizeEmail(email) : '';
+    if (!targetEmail) {
+      const session = await getVaultSessionUnlocked();
+      targetEmail = session ? normalizeEmail(session.email) : '';
+    }
+    if (!targetEmail) return null;
+
+    const user = await loadIsolatedAccountProfile(targetEmail);
+    if (!user) return null;
+    return buildPortableUserArchive(user);
   });
 }
