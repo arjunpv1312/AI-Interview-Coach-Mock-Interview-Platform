@@ -8,6 +8,14 @@ import { getPrewarmSnapshot } from '../lib/interviewPrewarm';
 import { useSpeechSynthesis } from '../hooks/useSpeechSynthesis';
 import { useAudioVisualizer } from '../hooks/useAudioVisualizer';
 import { getNowMs, useLiveTurnController } from '../hooks/useLiveTurnController';
+import {
+  clampLiveScratchpad,
+  extractSpeechRecognitionDelta,
+  hasLiveSubmittableAnswer,
+  MAX_LIVE_ANSWER_CHARS,
+  mergeTranscriptSegment,
+  shouldScheduleAutoSubmit,
+} from '../lib/liveTranscript';
 import { LiveInterviewerStage } from './live/LiveInterviewerStage';
 import { LiveResumeDrawer } from './live/LiveResumeDrawer';
 import { LiveMediaTranscriptPane } from './live/LiveMediaTranscriptPane';
@@ -16,12 +24,12 @@ import { Building2, Clock } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 
 interface SpeechRecognitionAlternativeLike {
-  transcript: string;
+  transcript?: string | null;
 }
 
 interface SpeechRecognitionResultLike {
-  isFinal: boolean;
-  0: SpeechRecognitionAlternativeLike;
+  isFinal?: boolean;
+  0?: SpeechRecognitionAlternativeLike | null;
 }
 
 interface SpeechRecognitionEventLike {
@@ -115,7 +123,19 @@ export function LiveInterviewView({
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const webcamStreamRef = useRef<MediaStream | null>(null);
   const isUnmountedRef = useRef(false);
-  const hasAutoCompletedRef = useRef(false);
+  const hasTerminatedRef = useRef(false);
+
+  const stopRecognition = useCallback(() => {
+    const rec = recognitionRef.current;
+    if (rec && isRecognizingRef.current) {
+      try {
+        rec.abort();
+      } catch {
+        // ignore abort failure
+      }
+    }
+    isRecognizingRef.current = false;
+  }, []);
 
   const { isSpeaking, isSpeakingRef, speakText, stopSpeech } =
     useSpeechSynthesis({
@@ -358,43 +378,67 @@ export function LiveInterviewView({
     answerTextRef.current = answerText;
   }, [answerText]);
 
-  // Silence detection for auto-submit
+  // Silence detection for auto-submit (active typing or scratchpad edits reset countdown)
   useEffect(() => {
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+
     if (
-      autoSubmitEnabled &&
-      isMicOn &&
-      answerText.trim() &&
-      !isThinking &&
-      !isSpeaking &&
-      history.length > 0
+      shouldScheduleAutoSubmit({
+        autoSubmitEnabled,
+        isMicOn,
+        isThinking,
+        isSpeaking,
+        isSubmitting: isSubmittingRef.current,
+        hasTerminated: hasTerminatedRef.current,
+        historyLength: history.length,
+        answerText,
+      })
     ) {
-      if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = setTimeout(() => {
         if (
-          !isThinkingRef.current &&
-          !isSpeakingRef.current &&
-          !isSubmittingRef.current &&
-          answerTextRef.current.trim().length > 5
+          !isUnmountedRef.current &&
+          !hasTerminatedRef.current &&
+          shouldScheduleAutoSubmit({
+            autoSubmitEnabled,
+            isMicOn: isMicOnRef.current,
+            isThinking: isThinkingRef.current,
+            isSpeaking: isSpeakingRef.current,
+            isSubmitting: isSubmittingRef.current,
+            hasTerminated: hasTerminatedRef.current,
+            historyLength: history.length,
+            answerText: answerTextRef.current,
+          })
         ) {
           submitCandidateInteraction();
         }
       }, silencePatienceMs);
     }
+
     return () => {
-      if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+      if (silenceTimerRef.current) {
+        clearTimeout(silenceTimerRef.current);
+        silenceTimerRef.current = null;
+      }
     };
   }, [
     answerText,
-    isMicOn,
-    isThinking,
-    isSpeaking,
+    attachScratchpad,
     autoSubmitEnabled,
-    silencePatienceMs,
     history.length,
+    isMicOn,
+    isSpeaking,
+    isSubmittingRef,
+    isThinking,
+    scratchpadText,
+    silencePatienceMs,
     submitCandidateInteraction,
   ]);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
     const extWindow = window as ExtendedWindow;
     const SpeechRecognitionCtor =
       extWindow.SpeechRecognition || extWindow.webkitSpeechRecognition;
@@ -405,28 +449,28 @@ export function LiveInterviewView({
       recognition.interimResults = true;
 
       recognition.onresult = (event: SpeechRecognitionEventLike) => {
-        if (isSpeakingRef.current) return;
+        if (isSpeakingRef.current || hasTerminatedRef.current) return;
 
-        let finalStr = '';
-        let interimStr = '';
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          if (event.results[i].isFinal) {
-            finalStr += event.results[i][0].transcript;
-          } else {
-            interimStr += event.results[i][0].transcript;
-          }
-        }
+        const { finalDelta, interimDelta } = extractSpeechRecognitionDelta(
+          event.results,
+          event.resultIndex
+        );
+        if (!finalDelta && !interimDelta) return;
 
-        if (finalStr) {
-          persistedTranscriptRef.current += finalStr + ' ';
-        }
-
-        setAnswerText(persistedTranscriptRef.current + interimStr);
+        const merged = mergeTranscriptSegment(
+          persistedTranscriptRef.current,
+          finalDelta,
+          interimDelta
+        );
+        persistedTranscriptRef.current = merged.persisted;
+        setAnswerText(merged.displayText);
       };
 
       recognition.onend = () => {
         isRecognizingRef.current = false;
         if (
+          !isUnmountedRef.current &&
+          !hasTerminatedRef.current &&
           recognitionRef.current === recognition &&
           isMicOnRef.current &&
           !isThinkingRef.current &&
@@ -453,6 +497,7 @@ export function LiveInterviewView({
       };
 
       if (
+        !hasTerminatedRef.current &&
         isMicOnRef.current &&
         !isThinkingRef.current &&
         !isSpeakingRef.current
@@ -480,6 +525,10 @@ export function LiveInterviewView({
         recognitionRef.current = null;
         isRecognizingRef.current = false;
       }
+      if (silenceTimerRef.current) {
+        clearTimeout(silenceTimerRef.current);
+        silenceTimerRef.current = null;
+      }
       stopSpeech();
     };
   }, [isSpeakingRef, stopSpeech]);
@@ -491,25 +540,32 @@ export function LiveInterviewView({
     return () => clearInterval(timer);
   }, []);
 
+  const cleanupBeforeExit = useCallback(() => {
+    hasTerminatedRef.current = true;
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    abortActiveRequests();
+    stopRecognition();
+    stopSpeech();
+    stopWebcamStream();
+  }, [abortActiveRequests, stopRecognition, stopSpeech, stopWebcamStream]);
+
   useEffect(() => {
-    if (timeLeft === 0 && !isThinking && !hasAutoCompletedRef.current) {
-      hasAutoCompletedRef.current = true;
-      abortActiveRequests();
-      stopSpeech();
-      stopWebcamStream();
+    if (timeLeft === 0 && !isThinking && !hasTerminatedRef.current) {
+      cleanupBeforeExit();
       onComplete(history, { baseTier, finalTier: activeTier, peakTier });
     }
   }, [
-    abortActiveRequests,
-    timeLeft,
-    isThinking,
-    history,
-    onComplete,
-    baseTier,
     activeTier,
+    baseTier,
+    cleanupBeforeExit,
+    history,
+    isThinking,
+    onComplete,
     peakTier,
-    stopSpeech,
-    stopWebcamStream,
+    timeLeft,
   ]);
 
   const formatTime = (seconds: number) => {
@@ -526,20 +582,23 @@ export function LiveInterviewView({
       const target = e.currentTarget;
       const start = target.selectionStart;
       const end = target.selectionEnd;
-      const updated =
+      const updated = clampLiveScratchpad(
         scratchpadText.substring(0, start) +
-        '  ' +
-        scratchpadText.substring(end);
+          '  ' +
+          scratchpadText.substring(end)
+      );
       setScratchpadText(updated);
       requestAnimationFrame(() => {
-        target.selectionStart = target.selectionEnd = start + 2;
+        if (!isUnmountedRef.current) {
+          target.selectionStart = target.selectionEnd = start + 2;
+        }
       });
     } else if (
       (e.ctrlKey || e.metaKey) &&
       e.key === 'Enter' &&
       !isThinking &&
       history.length > 0 &&
-      (answerText.trim() || (attachScratchpad && scratchpadText.trim()))
+      hasLiveSubmittableAnswer(answerText, scratchpadText, attachScratchpad)
     ) {
       e.preventDefault();
       submitCandidateInteraction();
@@ -551,9 +610,11 @@ export function LiveInterviewView({
     .reverse()
     .find((msg) => msg.role === 'interviewer');
 
-  const hasSubmittableContent =
-    Boolean(answerText.trim()) ||
-    Boolean(attachScratchpad && scratchpadText.trim());
+  const hasSubmittableContent = hasLiveSubmittableAnswer(
+    answerText,
+    scratchpadText,
+    attachScratchpad
+  );
 
   return (
     <div className="w-full max-w-7xl mx-auto min-h-[calc(100vh-2rem)] flex flex-col gap-5 pb-6">
@@ -620,9 +681,8 @@ export function LiveInterviewView({
             <button
               type="button"
               onClick={() => {
-                abortActiveRequests();
-                stopSpeech();
-                stopWebcamStream();
+                if (hasTerminatedRef.current) return;
+                cleanupBeforeExit();
                 onCancel();
               }}
               className="px-3.5 py-2 rounded-xl text-xs font-semibold text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black transition-colors cursor-pointer whitespace-nowrap shrink-0"
@@ -632,9 +692,8 @@ export function LiveInterviewView({
             <button
               type="button"
               onClick={() => {
-                abortActiveRequests();
-                stopSpeech();
-                stopWebcamStream();
+                if (hasTerminatedRef.current) return;
+                cleanupBeforeExit();
                 onComplete(history, {
                   baseTier,
                   finalTier: activeTier,
@@ -723,8 +782,9 @@ export function LiveInterviewView({
             setWebcamError(false);
           }}
           onAnswerChange={(value) => {
-            setAnswerText(value);
-            persistedTranscriptRef.current = value;
+            const bounded = value.slice(0, MAX_LIVE_ANSWER_CHARS);
+            setAnswerText(bounded);
+            persistedTranscriptRef.current = bounded;
           }}
           onToggleMic={() => setIsMicOn((prev) => !prev)}
           onRequestHint={handleStuck}
@@ -746,7 +806,9 @@ export function LiveInterviewView({
           showResumeDrawer={showResumeDrawer}
           archetypeLabel={playbook.archetype.split('·')[0].trim()}
           onScratchpadModeChange={setScratchpadMode}
-          onScratchpadTextChange={setScratchpadText}
+          onScratchpadTextChange={(value) =>
+            setScratchpadText(clampLiveScratchpad(value))
+          }
           onScratchpadKeyDown={handleScratchpadKeyDown}
           onToggleAttachScratchpad={setAttachScratchpad}
           onToggleVoiceEnabled={() => setVoiceEnabled((v) => !v)}
