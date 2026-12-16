@@ -2,7 +2,7 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-import { Suspense, lazy, useState, useRef, useCallback } from 'react';
+import { Suspense, lazy, useState, useRef, useCallback, useEffect } from 'react';
 import type { ComponentType } from 'react';
 import {
   ChatMessage,
@@ -176,6 +176,14 @@ export default function App() {
     setView(nextView);
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (shortcutToastTimerRef.current) {
+        window.clearTimeout(shortcutToastTimerRef.current);
+      }
+    };
+  }, []);
+
   const announceShortcut = useCallback((message: string) => {
     setShortcutToast(message);
     if (shortcutToastTimerRef.current) {
@@ -301,7 +309,7 @@ export default function App() {
   }, [hydrateEncryptedVault, setVaultReady, user]);
 
   const handleStartInterview = (config: InterviewConfig) => {
-    if ('speechSynthesis' in window) {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       const unlockUtterance = new SpeechSynthesisUtterance('');
       unlockUtterance.volume = 0;
       window.speechSynthesis.speak(unlockUtterance);
