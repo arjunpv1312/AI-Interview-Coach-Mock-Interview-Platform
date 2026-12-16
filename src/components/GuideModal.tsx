@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   BookOpen,
@@ -33,17 +33,42 @@ export function GuideModal({
 }: GuideModalProps) {
   const [activeSection, setActiveSection] =
     useState<GuideSectionId>(initialSection);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
     setActiveSection(initialSection);
+    previousFocusRef.current =
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+
+    const rafId =
+      typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame(() => {
+            closeButtonRef.current?.focus();
+          })
+        : null;
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+      }
+      window.removeEventListener('keydown', handleKeyDown);
+      if (previousFocusRef.current && previousFocusRef.current.isConnected) {
+        previousFocusRef.current.focus();
+      }
+      previousFocusRef.current = null;
+    };
   }, [isOpen, initialSection, onClose]);
 
   if (!isOpen) return null;
@@ -98,6 +123,7 @@ export function GuideModal({
           </div>
 
           <button
+            ref={closeButtonRef}
             type="button"
             onClick={onClose}
             aria-label="Close guide"
@@ -113,7 +139,7 @@ export function GuideModal({
           role="tablist"
           aria-label="Guide topics"
         >
-          {sections.map((sec) => {
+          {sections.map((sec, idx) => {
             const active = activeSection === sec.id;
             return (
               <button
@@ -122,6 +148,17 @@ export function GuideModal({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setActiveSection(sec.id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowRight') {
+                    e.preventDefault();
+                    setActiveSection(sections[(idx + 1) % sections.length].id);
+                  } else if (e.key === 'ArrowLeft') {
+                    e.preventDefault();
+                    setActiveSection(
+                      sections[(idx - 1 + sections.length) % sections.length].id
+                    );
+                  }
+                }}
                 className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                   active
                     ? 'amoled-btn-primary text-white'
@@ -263,8 +300,9 @@ export function GuideModal({
                     Voice &amp; Auto-Send:
                   </strong>{' '}
                   Speech recognition automatically pauses while the AI interviewer
-                  is speaking to prevent echo. Disable “Auto-Send: 5s” anytime if
-                  you want unlimited time to refine written answers before pressing
+                  is speaking to prevent echo. Disable “Auto-Send” (calibrated
+                  for 3s–6s silence detection by seniority level) anytime if you
+                  want unlimited time to refine written answers before pressing
                   Send Response.
                 </p>
                 <p className="p-3.5 rounded-xl bg-[#faf8ff] dark:bg-black border border-[#e4ddf5] dark:border-[#26193f]">

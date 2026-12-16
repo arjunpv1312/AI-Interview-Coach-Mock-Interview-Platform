@@ -1,4 +1,8 @@
 import { useEffect, useRef } from 'react';
+import {
+  findMatchingShortcutBinding,
+  shouldIgnoreShortcutEvent,
+} from '../lib/keyboardShortcuts';
 
 interface UseKeyPressOptions {
   enabled?: boolean;
@@ -15,25 +19,9 @@ interface ShortcutBinding {
   shiftKey?: boolean;
 }
 
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName.toLowerCase();
-  if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-    return true;
-  }
-  if (target.isContentEditable) {
-    return true;
-  }
-  return Boolean(target.closest('[contenteditable="true"]'));
-}
-
-function hasSystemModifier(event: KeyboardEvent): boolean {
-  return event.ctrlKey || event.metaKey || event.altKey;
-}
-
 /**
  * Listens for one or more key presses globally while safely ignoring
- * text inputs, editable regions, and system modifier chords.
+ * text inputs, editable regions, IME compositions, and system modifier chords.
  */
 export function useKeyPress(
   targetKeys: string | string[],
@@ -53,18 +41,20 @@ export function useKeyPress(
   const normalizedKeys = Array.isArray(targetKeys)
     ? targetKeys.map((k) => k.toLowerCase())
     : [targetKeys.toLowerCase()];
+  const normalizedKeysRef = useRef(normalizedKeys);
+  normalizedKeysRef.current = normalizedKeys;
   const keysSignature = normalizedKeys.join('|');
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || typeof window === 'undefined') return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.repeat) return;
-      if (ignoreModifiers && hasSystemModifier(event)) return;
-      if (ignoreInputs && isEditableTarget(event.target)) return;
+      if (shouldIgnoreShortcutEvent(event, { ignoreInputs, ignoreModifiers })) {
+        return;
+      }
 
       const pressed = event.key.toLowerCase();
-      if (normalizedKeys.includes(pressed)) {
+      if (normalizedKeysRef.current.includes(pressed)) {
         if (preventDefault) {
           event.preventDefault();
         }
@@ -95,22 +85,14 @@ export function useGlobalShortcuts(
   bindingsRef.current = bindings;
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || typeof window === 'undefined') return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.repeat) return;
-      if (ignoreModifiers && hasSystemModifier(event)) return;
-      if (ignoreInputs && isEditableTarget(event.target)) return;
+      if (shouldIgnoreShortcutEvent(event, { ignoreInputs, ignoreModifiers })) {
+        return;
+      }
 
-      const pressed = event.key.toLowerCase();
-      const match = bindingsRef.current.find((binding) => {
-        if (binding.key.toLowerCase() !== pressed) return false;
-        if (binding.shiftKey !== undefined && binding.shiftKey !== event.shiftKey) {
-          return false;
-        }
-        return true;
-      });
-
+      const match = findMatchingShortcutBinding(bindingsRef.current, event);
       if (!match) return;
       if (preventDefault) {
         event.preventDefault();
