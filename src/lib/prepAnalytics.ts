@@ -722,5 +722,52 @@ export function removePastSessionsFromUser(
   };
 }
 
+export function clampDailyGoal(
+  rawInput: string | number,
+  fallback = 1
+): number {
+  const safeFallback =
+    typeof fallback === 'number' && Number.isFinite(fallback)
+      ? Math.max(1, Math.min(20, Math.round(fallback)))
+      : 1;
+  const parsed =
+    typeof rawInput === 'number'
+      ? Math.round(rawInput)
+      : parseInt(String(rawInput).trim(), 10);
+  if (!Number.isFinite(parsed)) {
+    return safeFallback;
+  }
+  return Math.max(1, Math.min(20, parsed));
+}
 
+export function getEffectivePracticeStreak(
+  user: Pick<User, 'pastSessions' | 'loginStreak'>,
+  referenceDate: Date = new Date()
+): number {
+  if (Array.isArray(user.pastSessions) && user.pastSessions.length > 0) {
+    return calculatePracticeStreak(user.pastSessions, referenceDate);
+  }
+  const stored = Number(user.loginStreak || 0);
+  return Number.isFinite(stored) && stored > 0 ? Math.floor(stored) : 0;
+}
 
+export function getEffectiveScoreHistory(
+  user: Pick<User, 'scoreHistory' | 'pastSessions'>
+): number[] {
+  if (Array.isArray(user.scoreHistory) && user.scoreHistory.length > 0) {
+    return user.scoreHistory.map((score) => clampScore(Math.round(score)));
+  }
+  if (Array.isArray(user.pastSessions) && user.pastSessions.length > 0) {
+    return [...user.pastSessions]
+      .reverse()
+      .map((s) => clampScore(Math.round(s.score)));
+  }
+  return [];
+}
+
+export function getFirstDisplayName(fullName?: string | null): string {
+  if (typeof fullName !== 'string') return 'Candidate';
+  const cleaned = fullName.trim();
+  if (!cleaned) return 'Candidate';
+  return cleaned.split(/\s+/)[0] || 'Candidate';
+}

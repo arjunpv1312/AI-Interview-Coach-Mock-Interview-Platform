@@ -19,7 +19,7 @@ import {
   ArrowRight,
   BookmarkCheck,
 } from 'lucide-react';
-import { motion } from 'motion/react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   AreaChart,
   Area,
@@ -36,6 +36,8 @@ import { DailyGoalTracker } from './DailyGoalTracker';
 import {
   buildRecommendedDrill,
   computeCompetencyAverages,
+  getEffectiveScoreHistory,
+  getFirstDisplayName,
 } from '../lib/prepAnalytics';
 
 interface DashboardViewProps {
@@ -56,6 +58,7 @@ export function DashboardView({
   onLaunchPrefill,
 }: DashboardViewProps) {
   const isDark = colorMode === 'dark';
+  const prefersReducedMotion = useReducedMotion();
 
   const formatTimeSpent = (seconds?: number) => {
     if (!seconds) return '0m';
@@ -124,6 +127,11 @@ export function DashboardView({
   const resume = user.resumeProfile;
   const savedCount = user.bookmarkedQuestionIds?.length || 0;
 
+  const effectiveScoreHistory = useMemo(
+    () => getEffectiveScoreHistory(user),
+    [user]
+  );
+
   const competencyBreakdown = useMemo(
     () => computeCompetencyAverages(user.pastSessions),
     [user.pastSessions]
@@ -150,7 +158,7 @@ export function DashboardView({
             <h1 className="text-3xl font-extrabold text-[#140f1f] dark:text-white tracking-tight [text-wrap:balance]">
               Welcome back,{' '}
               <span className="bg-clip-text text-transparent bg-gradient-to-r from-violet-700 to-purple-500 dark:from-violet-400 dark:to-purple-300">
-                {user.fullName.split(' ')[0]}
+                {getFirstDisplayName(user.fullName)}
               </span>
             </h1>
             <p className="text-[#5a5170] dark:text-[#a69cbe] mt-1 text-sm sm:text-base">
@@ -232,7 +240,7 @@ export function DashboardView({
       {/* Progress & Goals */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         <motion.div
-          initial={{ opacity: 0, y: 12 }}
+          initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
           className="amoled-surface rounded-2xl p-6"
         >
@@ -429,9 +437,7 @@ export function DashboardView({
             Score Progression
           </h2>
           <div className="flex-1 min-h-[250px] w-full relative">
-            {user.totalInterviews === 0 ||
-            !user.scoreHistory ||
-            user.scoreHistory.length === 0 ? (
+            {effectiveScoreHistory.length === 0 ? (
               <div className="absolute inset-0 flex flex-col items-center justify-center border border-dashed border-[#e4ddf5] dark:border-[#26193f] rounded-xl text-[#5a5170] dark:text-[#a69cbe] bg-[#faf8ff] dark:bg-black/50">
                 <Target
                   className="mb-2 text-violet-700 dark:text-violet-400"
@@ -448,7 +454,7 @@ export function DashboardView({
               <div className="absolute inset-0">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart
-                    data={user.scoreHistory.map((score, i) => ({
+                    data={effectiveScoreHistory.map((score, i) => ({
                       name: `#${i + 1}`,
                       score,
                     }))}
@@ -493,6 +499,7 @@ export function DashboardView({
                       domain={[0, 100]}
                     />
                     <Tooltip
+                      formatter={(value) => [`${value}%`, 'Score']}
                       contentStyle={{
                         backgroundColor: isDark ? '#08050f' : '#ffffff',
                         border: isDark

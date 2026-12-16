@@ -1,6 +1,10 @@
 import React from 'react';
 import { User, ViewState } from '../types';
 import {
+  getEffectivePracticeStreak,
+  getEffectiveScoreHistory,
+} from '../lib/prepAnalytics';
+import {
   Award,
   Star,
   Flame,
@@ -15,16 +19,11 @@ interface BadgesProps {
 }
 
 export function Badges({ user, onNavigate }: BadgesProps) {
-  const streak = user.loginStreak || 0;
-  const hasImprovementStreak = Boolean(
-    user.scoreHistory &&
-      user.scoreHistory.length >= 2 &&
-      user.scoreHistory[user.scoreHistory.length - 1] >
-        user.scoreHistory[user.scoreHistory.length - 2]
-  );
-  const isTopPerformer = Boolean(
-    user.scoreHistory && user.scoreHistory.some((score) => score >= 90)
-  );
+  const streak = getEffectivePracticeStreak(user);
+  const scores = getEffectiveScoreHistory(user);
+  const hasImprovementStreak =
+    scores.length >= 2 && scores[scores.length - 1] > scores[scores.length - 2];
+  const isTopPerformer = scores.some((score) => score >= 90);
 
   const badges = [
     {

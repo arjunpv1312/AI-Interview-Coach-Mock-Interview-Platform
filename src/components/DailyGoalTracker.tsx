@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Target, CheckCircle2 } from 'lucide-react';
 import { User } from '../types';
-import { countSessionsOnLocalDate } from '../lib/prepAnalytics';
+import { clampDailyGoal, countSessionsOnLocalDate } from '../lib/prepAnalytics';
 
 interface DailyGoalTrackerProps {
   user: User;
@@ -12,19 +12,23 @@ export function DailyGoalTracker({
   user,
   onUpdateGoal,
 }: DailyGoalTrackerProps) {
+  const goal = clampDailyGoal(user.dailyGoal ?? 1, 1);
   const [isEditing, setIsEditing] = useState(false);
-  const [goalInput, setGoalInput] = useState(user.dailyGoal || 1);
+  const [goalDraft, setGoalDraft] = useState(() => String(goal));
 
   const handleSave = () => {
-    let newGoal = parseInt(goalInput.toString(), 10);
-    if (isNaN(newGoal) || newGoal < 1) newGoal = 1;
-    if (newGoal > 20) newGoal = 20;
+    const newGoal = clampDailyGoal(goalDraft, goal);
     onUpdateGoal(newGoal);
+    setGoalDraft(String(newGoal));
+    setIsEditing(false);
+  };
+
+  const handleCancel = () => {
+    setGoalDraft(String(goal));
     setIsEditing(false);
   };
 
   const completedToday = countSessionsOnLocalDate(user.pastSessions, new Date());
-  const goal = user.dailyGoal || 1;
   const progress = Math.min((completedToday / goal) * 100, 100);
   const isGoalReached = completedToday >= goal;
 
@@ -52,15 +56,25 @@ export function DailyGoalTracker({
         </div>
 
         {isEditing ? (
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <input
-              type="number"
-              min="1"
-              max="20"
-              aria-label="Daily practice session goal"
-              value={goalInput}
-              onChange={(e) => setGoalInput(parseInt(e.target.value, 10) || 1)}
-              className="w-16 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-lg text-[#140f1f] dark:text-white text-center text-xs font-mono tabular-nums py-1.5 outline-none focus:border-violet-500"
+              type="text"
+              inputMode="numeric"
+              aria-label="Daily practice session goal (1 to 20)"
+              value={goalDraft}
+              onChange={(e) =>
+                setGoalDraft(e.target.value.replace(/[^0-9]/g, '').slice(0, 2))
+              }
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleSave();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  handleCancel();
+                }
+              }}
+              className="w-14 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-lg text-[#140f1f] dark:text-white text-center text-xs font-mono tabular-nums py-1.5 outline-none focus:border-violet-500"
             />
             <button
               type="button"
@@ -69,12 +83,19 @@ export function DailyGoalTracker({
             >
               Save
             </button>
+            <button
+              type="button"
+              onClick={handleCancel}
+              className="px-2.5 py-1.5 rounded-lg border border-[#e4ddf5] dark:border-[#26193f] text-xs font-medium text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white cursor-pointer"
+            >
+              Cancel
+            </button>
           </div>
         ) : (
           <button
             type="button"
             onClick={() => {
-              setGoalInput(goal);
+              setGoalDraft(String(goal));
               setIsEditing(true);
             }}
             className="text-xs font-medium text-violet-700 dark:text-violet-400 hover:text-purple-600 dark:hover:text-purple-300 transition-colors cursor-pointer whitespace-nowrap"
