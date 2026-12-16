@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MutableRefObject } from 'react';
+import { pickSpeechVoice, splitSpeechSentences } from '../lib/speechUtils';
 
 interface UseSpeechSynthesisOptions {
   voiceEnabled: boolean;
@@ -9,46 +10,13 @@ interface UseSpeechSynthesisOptions {
   onBeforeSpeak?: () => void;
 }
 
+function hasSpeechSynthesis(): boolean {
+  return typeof window !== 'undefined' && 'speechSynthesis' in window;
+}
+
 function getSelectedVoice(gender: 'male' | 'female'): SpeechSynthesisVoice | null {
-  if (!('speechSynthesis' in window)) return null;
-  const voices = window.speechSynthesis.getVoices();
-  if (voices.length === 0) return null;
-
-  const findVoice = (keywords: string[]) =>
-    voices.find(
-      (v) =>
-        v.lang.startsWith('en') &&
-        keywords.some((k) => v.name.toLowerCase().includes(k.toLowerCase()))
-    );
-
-  if (gender === 'male') {
-    return (
-      findVoice([
-        'Guy',
-        'David',
-        'Mark',
-        'Daniel',
-        'Alex',
-        'Google UK English Male',
-      ]) ||
-      voices.find((v) => v.lang.startsWith('en-US')) ||
-      voices[0]
-    );
-  }
-
-  return (
-    findVoice([
-      'Aria',
-      'Jenny',
-      'Samantha',
-      'Google US English',
-      'Google UK English Female',
-      'Zira',
-    ]) ||
-    voices.find((v) => v.lang.startsWith('en-US')) ||
-    voices.find((v) => v.lang.startsWith('en')) ||
-    voices[0]
-  );
+  if (!hasSpeechSynthesis()) return null;
+  return pickSpeechVoice(window.speechSynthesis.getVoices(), gender);
 }
 
 export function useSpeechSynthesis({
@@ -63,19 +31,42 @@ export function useSpeechSynthesis({
   const voiceEnabledRef = useRef(voiceEnabled);
   const speakingSessionRef = useRef(0);
   const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const activeTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   const onFinishSpeakingRef = useRef(onFinishSpeaking);
   onFinishSpeakingRef.current = onFinishSpeaking;
   const onBeforeSpeakRef = useRef(onBeforeSpeak);
   onBeforeSpeakRef.current = onBeforeSpeak;
 
+  const clearTimer = useCallback((timerId: ReturnType<typeof setTimeout> | undefined) => {
+    if (!timerId) return;
+    clearTimeout(timerId);
+    activeTimersRef.current.delete(timerId);
+  }, []);
+
+  const scheduleTimer = useCallback((callback: () => void, delayMs: number) => {
+    const timerId = setTimeout(() => {
+      activeTimersRef.current.delete(timerId);
+      callback();
+    }, delayMs);
+    activeTimersRef.current.add(timerId);
+    return timerId;
+  }, []);
+
   const stopSpeech = useCallback(() => {
     speakingSessionRef.current++;
-    if ('speechSynthesis' in window) {
+    for (const timerId of activeTimersRef.current) {
+      clearTimeout(timerId);
+    }
+    activeTimersRef.current.clear();
+    utteranceRef.current = null;
+    if (hasSpeechSynthesis()) {
       window.speechSynthesis.cancel();
     }
     setIsSpeaking(false);
     isSpeakingRef.current = false;
   }, []);
+
+  useEffect(() => stopSpeech, [stopSpeech]);
 
   useEffect(() => {
     voiceEnabledRef.current = voiceEnabled;
@@ -85,33 +76,32 @@ export function useSpeechSynthesis({
   }, [voiceEnabled, stopSpeech]);
 
   useEffect(() => {
+    if (!hasSpeechSynthesis()) return;
     const loadVoices = () => {
-      if ('speechSynthesis' in window) {
+      if (hasSpeechSynthesis()) {
         window.speechSynthesis.getVoices();
       }
     };
     loadVoices();
-    if (
-      'speechSynthesis' in window &&
-      speechSynthesis.onvoiceschanged !== undefined
-    ) {
-      speechSynthesis.onvoiceschanged = loadVoices;
+    if (window.speechSynthesis.onvoiceschanged !== undefined) {
+      window.speechSynthesis.onvoiceschanged = loadVoices;
     }
     return () => {
       if (
-        'speechSynthesis' in window &&
-        speechSynthesis.onvoiceschanged === loadVoices
+        hasSpeechSynthesis() &&
+        window.speechSynthesis.onvoiceschanged === loadVoices
       ) {
-        speechSynthesis.onvoiceschanged = null;
+        window.speechSynthesis.onvoiceschanged = null;
       }
     };
   }, []);
 
   // Chrome/Safari keepalive for long utterances
   useEffect(() => {
+    if (!hasSpeechSynthesis()) return;
     const interval = setInterval(() => {
       if (
-        window.speechSynthesis &&
+        hasSpeechSynthesis() &&
         window.speechSynthesis.speaking &&
         !window.speechSynthesis.paused
       ) {
@@ -125,9 +115,15 @@ export function useSpeechSynthesis({
   const speakText = useCallback(
     (text: string) => {
       stopSpeech();
-      if (!voiceEnabledRef.current || !('speechSynthesis' in window) || !text) {
+      if (!voiceEnabledRef.current || !hasSpeechSynthesis() || !text) {
         return;
       }
+
+      const sentences = splitSpeechSentences(text);
+      if (sentences.length === 0) {
+        return;
+      }
+
       const currentSession = speakingSessionRef.current;
 
       onBeforeSpeakRef.current?.();
@@ -138,11 +134,10 @@ export function useSpeechSynthesis({
         window.speechSynthesis.resume();
       }
 
-      setTimeout(() => {
+      scheduleTimer(() => {
         if (
           isUnmountedRef.current ||
           speakingSessionRef.current !== currentSession ||
-          !text ||
           !voiceEnabledRef.current
         ) {
           setIsSpeaking(false);
@@ -150,14 +145,11 @@ export function useSpeechSynthesis({
           return;
         }
 
-        const sentences =
-          text
-            .match(/[^.!?]+[.!?]+|[^.!?]+/g)
-            ?.filter((s) => s.trim().length > 0) || [text];
         let currentIndex = 0;
 
         const finishSpeaking = () => {
           if (speakingSessionRef.current !== currentSession) return;
+          utteranceRef.current = null;
           setIsSpeaking(false);
           isSpeakingRef.current = false;
           onFinishSpeakingRef.current?.();
@@ -180,7 +172,7 @@ export function useSpeechSynthesis({
           }
 
           const sentence = sentences[currentIndex];
-          const utterance = new SpeechSynthesisUtterance(sentence.trim());
+          const utterance = new SpeechSynthesisUtterance(sentence);
           utteranceRef.current = utterance;
           const voice = getSelectedVoice(voiceGender);
           if (voice) utterance.voice = voice;
@@ -190,25 +182,25 @@ export function useSpeechSynthesis({
           utterance.pitch = 1.0;
 
           let started = false;
-          let fallbackTimeout: ReturnType<typeof setTimeout>;
-          let startWatchdog: ReturnType<typeof setTimeout>;
+          let fallbackTimeout: ReturnType<typeof setTimeout> | undefined;
+          let startWatchdog: ReturnType<typeof setTimeout> | undefined;
 
           utterance.onstart = () => {
             started = true;
-            clearTimeout(startWatchdog);
+            clearTimer(startWatchdog);
           };
 
           utterance.onend = () => {
-            clearTimeout(fallbackTimeout);
-            clearTimeout(startWatchdog);
+            clearTimer(fallbackTimeout);
+            clearTimer(startWatchdog);
             if (speakingSessionRef.current !== currentSession) return;
             currentIndex++;
             speakNext();
           };
 
           utterance.onerror = (e: SpeechSynthesisErrorEvent) => {
-            clearTimeout(fallbackTimeout);
-            clearTimeout(startWatchdog);
+            clearTimer(fallbackTimeout);
+            clearTimer(startWatchdog);
             if (speakingSessionRef.current !== currentSession) return;
             if (e.error === 'canceled' || e.error === 'interrupted') return;
             if (e.error === 'not-allowed') {
@@ -223,17 +215,21 @@ export function useSpeechSynthesis({
           try {
             window.speechSynthesis.speak(utterance);
           } catch {
+            clearTimer(fallbackTimeout);
+            clearTimer(startWatchdog);
             finishSpeaking();
             return;
           }
 
-          startWatchdog = setTimeout(() => {
+          startWatchdog = scheduleTimer(() => {
             if (!started && speakingSessionRef.current === currentSession) {
-              clearTimeout(fallbackTimeout);
+              clearTimer(fallbackTimeout);
               console.info(
                 '[LiveInterview] TTS start watchdog released speaking lock'
               );
-              window.speechSynthesis.cancel();
+              if (hasSpeechSynthesis()) {
+                window.speechSynthesis.cancel();
+              }
               finishSpeaking();
             }
           }, 1800);
@@ -242,10 +238,12 @@ export function useSpeechSynthesis({
             5000,
             sentence.split(/\s+/).length * 800 + 5000
           );
-          fallbackTimeout = setTimeout(() => {
-            clearTimeout(startWatchdog);
+          fallbackTimeout = scheduleTimer(() => {
+            clearTimer(startWatchdog);
             if (speakingSessionRef.current !== currentSession) return;
-            window.speechSynthesis.cancel();
+            if (hasSpeechSynthesis()) {
+              window.speechSynthesis.cancel();
+            }
             currentIndex++;
             speakNext();
           }, estimatedDuration);
@@ -254,7 +252,7 @@ export function useSpeechSynthesis({
         speakNext();
       }, 50);
     },
-    [isUnmountedRef, stopSpeech, voiceGender]
+    [clearTimer, isUnmountedRef, scheduleTimer, stopSpeech, voiceGender]
   );
 
   return {
