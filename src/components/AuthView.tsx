@@ -28,6 +28,12 @@ import {
   Moon,
 } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import {
+  MIN_PASSWORD_LENGTH,
+  evaluatePasswordStrength,
+  sanitizeDisplayName,
+  validateAuthFormSubmission,
+} from '../lib/authFormRules';
 
 interface AuthViewProps {
   onLogin: (user: User, rememberMe: boolean) => void;
@@ -35,23 +41,6 @@ interface AuthViewProps {
   onDismissLockNotice?: () => void;
   colorMode: ColorMode;
   onToggleColorMode: () => void;
-}
-
-function evaluatePasswordStrength(pwd: string): {
-  score: number;
-  label: string;
-  barClass: string;
-} {
-  if (!pwd) return { score: 0, label: 'Enter at least 6 characters', barClass: 'bg-zinc-500' };
-  let score = 0;
-  if (pwd.length >= 8) score++;
-  if (/[A-Z]/.test(pwd) && /[a-z]/.test(pwd)) score++;
-  if (/\d/.test(pwd)) score++;
-  if (/[^A-Za-z0-9]/.test(pwd)) score++;
-  if (score <= 1) return { score: 1, label: 'Basic entropy', barClass: 'bg-amber-500' };
-  if (score === 2) return { score: 2, label: 'Moderate entropy', barClass: 'bg-violet-500' };
-  if (score === 3) return { score: 3, label: 'Strong entropy', barClass: 'bg-violet-400' };
-  return { score: 4, label: 'High cryptographic entropy', barClass: 'bg-emerald-500' };
 }
 
 export function AuthView({
@@ -80,10 +69,19 @@ export function AuthView({
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const forgotTimerRef = useRef<number | null>(null);
+  const activeTimersRef = useRef<Set<number>>(new Set());
   const isMountedRef = useRef(true);
+
+  const clearForgotTimer = () => {
+    if (forgotTimerRef.current !== null) {
+      window.clearTimeout(forgotTimerRef.current);
+      forgotTimerRef.current = null;
+    }
+  };
 
   useEffect(() => {
     isMountedRef.current = true;
+    const timers = activeTimersRef.current;
     void initializeVault()
       .then(() => {
         if (isMountedRef.current) {
@@ -99,30 +97,41 @@ export function AuthView({
       });
     return () => {
       isMountedRef.current = false;
-      if (forgotTimerRef.current !== null) {
-        window.clearTimeout(forgotTimerRef.current);
-      }
+      clearForgotTimer();
+      timers.forEach((id) => window.clearTimeout(id));
+      timers.clear();
     };
   }, []);
 
   const strength = evaluatePasswordStrength(password);
+
+  const waitCancellable = (ms: number) =>
+    new Promise<void>((resolve) => {
+      const id = window.setTimeout(() => {
+        activeTimersRef.current.delete(id);
+        resolve();
+      }, ms);
+      activeTimersRef.current.add(id);
+    });
 
   const completeChoreographedLogin = async (
     resolvedUser: User,
     remember: boolean
   ) => {
     if (prefersReducedMotion) {
-      onLogin(resolvedUser, remember);
+      if (isMountedRef.current) {
+        onLogin(resolvedUser, remember);
+      }
       return;
     }
     setUnlockStep('Deriving PBKDF2-SHA-256 session key...');
-    await new Promise((r) => setTimeout(r, 220));
+    await waitCancellable(220);
     if (!isMountedRef.current) return;
     setUnlockStep('Verifying AES-256-GCM encrypted vault...');
-    await new Promise((r) => setTimeout(r, 220));
+    await waitCancellable(220);
     if (!isMountedRef.current) return;
     setUnlockStep('Entering InterviewCoach studio...');
-    await new Promise((r) => setTimeout(r, 180));
+    await waitCancellable(180);
     if (!isMountedRef.current) return;
     setUnlockStep(null);
     onLogin(resolvedUser, remember);
@@ -130,15 +139,23 @@ export function AuthView({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loadingAction !== null) return;
     setError('');
     setSuccess('');
 
-    const trimmedEmail = email.trim().toLowerCase();
-    if (!trimmedEmail) {
-      setError('Please enter a valid email address.');
+    const validation = validateAuthFormSubmission({
+      mode: isForgotPassword ? 'forgot' : isLogin ? 'login' : 'register',
+      email,
+      password,
+      confirmPassword,
+      passwordlessDemo,
+    });
+    if (!validation.ok) {
+      setError(validation.error);
       return;
     }
 
+    const trimmedEmail = validation.email;
     setLoadingAction('submit');
 
     try {
@@ -147,10 +164,9 @@ export function AuthView({
         setSuccess(
           'Local encrypted vaults do not support remote password resets. Sign in with your original password or create a new local account.'
         );
-        if (forgotTimerRef.current !== null) {
-          window.clearTimeout(forgotTimerRef.current);
-        }
+        clearForgotTimer();
         forgotTimerRef.current = window.setTimeout(() => {
+          forgotTimerRef.current = null;
           if (isMountedRef.current) {
             setIsForgotPassword(false);
           }
@@ -162,7 +178,7 @@ export function AuthView({
         const quickUser: User = {
           id: generateSecureId('demo'),
           email: trimmedEmail,
-          fullName: trimmedEmail.split('@')[0] || 'Candidate',
+          fullName: sanitizeDisplayName(trimmedEmail.split('@')[0] || 'Candidate'),
           joinDate: new Date().toISOString(),
           totalInterviews: 0,
           averageScore: 0,
@@ -174,6 +190,7 @@ export function AuthView({
           quickUser,
           `demo-vault-${generateSecureId()}`
         );
+        if (!isMountedRef.current) return;
         if (!res.ok || !res.user) {
           setError(
             res.error ||
@@ -187,20 +204,17 @@ export function AuthView({
 
       if (isLogin) {
         const result = await authenticateVaultUser(trimmedEmail, password);
+        if (!isMountedRef.current) return;
         if (!result.ok || !result.user) {
           setError(result.error || 'Authentication failed.');
           return;
         }
         await completeChoreographedLogin(result.user, rememberMe);
       } else {
-        if (password !== confirmPassword) {
-          setError('Passwords do not match.');
-          return;
-        }
         const newUser: User = {
           id: generateSecureId('usr'),
           email: trimmedEmail,
-          fullName: fullName.trim() || 'Candidate',
+          fullName: sanitizeDisplayName(fullName),
           joinDate: new Date().toISOString(),
           totalInterviews: 0,
           averageScore: 0,
@@ -209,6 +223,7 @@ export function AuthView({
           authProvider: 'email',
         };
         const reg = await registerVaultUser(newUser, password);
+        if (!isMountedRef.current) return;
         if (!reg.ok) {
           setError(reg.error || 'Registration failed.');
           return;
@@ -216,15 +231,21 @@ export function AuthView({
         await completeChoreographedLogin(newUser, rememberMe);
       }
     } catch {
-      setUnlockStep(null);
-      setError('Encryption vault error while processing credentials.');
+      if (isMountedRef.current) {
+        setUnlockStep(null);
+        setError('Encryption vault error while processing credentials.');
+      }
     } finally {
-      setLoadingAction(null);
+      if (isMountedRef.current) {
+        setLoadingAction(null);
+      }
     }
   };
 
   const handleInstantGuest = async () => {
+    if (loadingAction !== null) return;
     setError('');
+    setSuccess('');
     setLoadingAction('guest');
     try {
       const guestUser: User = {
@@ -242,21 +263,28 @@ export function AuthView({
         guestUser,
         `guest-vault-${generateSecureId()}`
       );
+      if (!isMountedRef.current) return;
       if (!res.ok || !res.user) {
         setError(res.error || 'Could not initialize encrypted demo vault.');
         return;
       }
       await completeChoreographedLogin(res.user, rememberMe);
     } catch {
-      setUnlockStep(null);
-      setError('Could not initialize encrypted demo vault.');
+      if (isMountedRef.current) {
+        setUnlockStep(null);
+        setError('Could not initialize encrypted demo vault.');
+      }
     } finally {
-      setLoadingAction(null);
+      if (isMountedRef.current) {
+        setLoadingAction(null);
+      }
     }
   };
 
   const handleFederatedQuickConnect = async (provider: 'google' | 'github') => {
+    if (loadingAction !== null) return;
     setError('');
+    setSuccess('');
     setLoadingAction(provider);
     try {
       const providerEmail =
@@ -278,18 +306,29 @@ export function AuthView({
         socialUser,
         `${provider}-vault-${generateSecureId()}`
       );
+      if (!isMountedRef.current) return;
       if (!res.ok || !res.user) {
         setError(res.error || 'Could not establish encrypted quick-connect profile.');
         return;
       }
       await completeChoreographedLogin(res.user, rememberMe);
     } catch {
-      setUnlockStep(null);
-      setError('Could not establish encrypted quick-connect profile.');
+      if (isMountedRef.current) {
+        setUnlockStep(null);
+        setError('Could not establish encrypted quick-connect profile.');
+      }
     } finally {
-      setLoadingAction(null);
+      if (isMountedRef.current) {
+        setLoadingAction(null);
+      }
     }
   };
+
+  const passwordsMismatch =
+    !isLogin &&
+    !isForgotPassword &&
+    confirmPassword.length > 0 &&
+    password !== confirmPassword;
 
   return (
     <div className="min-h-screen bg-white text-[#140f1f] dark:bg-black dark:text-[#f5f3ff] flex flex-col lg:flex-row relative overflow-hidden">
@@ -668,6 +707,8 @@ export function AuthView({
                 <input
                   id="auth-fullname"
                   type="text"
+                  autoComplete="name"
+                  maxLength={80}
                   required
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
@@ -687,6 +728,7 @@ export function AuthView({
               <input
                 id="auth-email"
                 type="email"
+                autoComplete="email"
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -708,8 +750,10 @@ export function AuthView({
                     <button
                       type="button"
                       onClick={() => {
+                        clearForgotTimer();
                         setIsForgotPassword(true);
                         setError('');
+                        setSuccess('');
                       }}
                       className="text-xs text-violet-700 dark:text-violet-400 hover:text-violet-600 dark:hover:text-violet-300 transition-colors cursor-pointer"
                     >
@@ -721,8 +765,9 @@ export function AuthView({
                   <input
                     id="auth-password"
                     type={showPassword ? 'text' : 'password'}
+                    autoComplete={isLogin ? 'current-password' : 'new-password'}
                     required={!passwordlessDemo}
-                    minLength={6}
+                    minLength={MIN_PASSWORD_LENGTH}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl px-4 py-3 pr-11 text-sm text-[#140f1f] dark:text-white focus:outline-none focus:ring-2 focus:ring-violet-500 transition-all"
@@ -739,7 +784,15 @@ export function AuthView({
                 </div>
                 {!isLogin && password.length > 0 && (
                   <div className="space-y-1.5 pt-1">
-                    <div className="grid grid-cols-4 gap-1.5">
+                    <div
+                      role="progressbar"
+                      aria-label="Password strength"
+                      aria-valuemin={0}
+                      aria-valuemax={4}
+                      aria-valuenow={strength.score}
+                      aria-valuetext={strength.label}
+                      className="grid grid-cols-4 gap-1.5"
+                    >
                       {[1, 2, 3, 4].map((step) => (
                         <div
                           key={step}
@@ -760,10 +813,10 @@ export function AuthView({
             )}
 
             {!isLogin && !isForgotPassword && (
-              <div>
+              <div className="space-y-1.5">
                 <label
                   htmlFor="auth-confirm-password"
-                  className="block text-xs font-medium text-[#362f47] dark:text-[#d8d0ea] mb-1.5"
+                  className="block text-xs font-medium text-[#362f47] dark:text-[#d8d0ea]"
                 >
                   Confirm Password
                 </label>
@@ -771,11 +824,17 @@ export function AuthView({
                   <input
                     id="auth-confirm-password"
                     type={showConfirmPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
                     required
-                    minLength={6}
+                    minLength={MIN_PASSWORD_LENGTH}
+                    aria-invalid={passwordsMismatch}
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
-                    className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl px-4 py-3 pr-11 text-sm text-[#140f1f] dark:text-white focus:outline-none focus:ring-2 focus:ring-violet-500 transition-all"
+                    className={`w-full bg-white dark:bg-black border rounded-xl px-4 py-3 pr-11 text-sm text-[#140f1f] dark:text-white focus:outline-none focus:ring-2 transition-all ${
+                      passwordsMismatch
+                        ? 'border-rose-500/70 focus:ring-rose-500'
+                        : 'border-[#e4ddf5] dark:border-[#26193f] focus:ring-violet-500'
+                    }`}
                     placeholder="••••••••"
                   />
                   <button
@@ -795,6 +854,11 @@ export function AuthView({
                     )}
                   </button>
                 </div>
+                {passwordsMismatch && (
+                  <p className="text-[11px] text-rose-600 dark:text-rose-400">
+                    Passwords do not match yet.
+                  </p>
+                )}
               </div>
             )}
 
@@ -867,10 +931,14 @@ export function AuthView({
             <button
               type="button"
               onClick={() => {
+                clearForgotTimer();
                 if (isForgotPassword) {
                   setIsForgotPassword(false);
+                  setError('');
+                  setSuccess('');
                 } else {
                   setIsLogin(!isLogin);
+                  setPasswordlessDemo(false);
                   setError('');
                   setSuccess('');
                   setPassword('');
