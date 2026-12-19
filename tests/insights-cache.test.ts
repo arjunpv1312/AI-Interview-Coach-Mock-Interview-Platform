@@ -1,8 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  INSIGHTS_MAX_ADVICE_CHARS,
+  INSIGHTS_MAX_ITEM_CHARS,
+  INSIGHTS_MAX_LIST_ITEMS,
+  INSIGHTS_MAX_PLAN_ITEMS,
+  INSIGHTS_MAX_STEPS_CHARS,
+  INSIGHTS_MAX_TOPIC_CHARS,
   computeInsightsFingerprint,
   resolveValidCachedInsights,
+  sanitizeInsightsData,
 } from '../src/lib/prepAnalytics';
 import type { InsightsData, User } from '../src/types';
 
@@ -147,4 +154,55 @@ test('resolveValidCachedInsights serves matching fingerprint entries and invalid
     },
   };
   assert.equal(resolveValidCachedInsights(malformedCache), null);
+});
+
+test('sanitizeInsightsData strips malformed entries, collapses whitespace, enforces bounds, and rejects empty/error payloads', () => {
+  assert.equal(sanitizeInsightsData(null), null);
+  assert.equal(sanitizeInsightsData([]), null);
+  assert.equal(sanitizeInsightsData({ error: 'quota_exceeded' }), null);
+  assert.equal(
+    sanitizeInsightsData({
+      strengths: ['   ', 42, null],
+      weaknesses: [],
+      studyPlan: [{ topic: '   ', reason: 'Missing topic' }, 'bad'],
+      overallAdvice: '   ',
+    }),
+    null
+  );
+
+  const longText = 'x'.repeat(2000);
+  const sanitized = sanitizeInsightsData({
+    strengths: [
+      '  Strong\n\tsystem   design  ',
+      '',
+      123,
+      ...Array.from({ length: 15 }, (_, i) => `Strength ${i}: ${longText}`),
+    ],
+    weaknesses: ['  Needs\tclearer   SLOs ', null],
+    studyPlan: [
+      { topic: '   ', reason: 'Drop me', actionableSteps: 'No topic' },
+      null,
+      ...Array.from({ length: 8 }, (_, i) => ({
+        topic: `  Topic  ${i}  ${longText} `,
+        reason: `  Reason ${longText} `,
+        actionableSteps: `  Step ${longText} `,
+      })),
+    ],
+    overallAdvice: `  Focus   on   metrics ${longText} `,
+  });
+
+  assert.ok(sanitized);
+  assert.equal(sanitized.strengths.length, INSIGHTS_MAX_LIST_ITEMS);
+  assert.equal(sanitized.strengths[0], 'Strong system design');
+  assert.equal(sanitized.strengths[1].length, INSIGHTS_MAX_ITEM_CHARS);
+  assert.deepEqual(sanitized.weaknesses, ['Needs clearer SLOs']);
+  assert.equal(sanitized.studyPlan.length, INSIGHTS_MAX_PLAN_ITEMS);
+  assert.equal(sanitized.studyPlan[0].topic.length, INSIGHTS_MAX_TOPIC_CHARS);
+  assert.equal(sanitized.studyPlan[0].reason.length, INSIGHTS_MAX_ITEM_CHARS);
+  assert.equal(
+    sanitized.studyPlan[0].actionableSteps.length,
+    INSIGHTS_MAX_STEPS_CHARS
+  );
+  assert.equal(sanitized.overallAdvice.length, INSIGHTS_MAX_ADVICE_CHARS);
+  assert.ok(sanitized.overallAdvice.startsWith('Focus on metrics '));
 });

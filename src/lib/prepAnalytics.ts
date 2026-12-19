@@ -1,9 +1,11 @@
 import {
   CachedInsightsEntry,
   EvaluationResult,
+  InsightsData,
   InterviewConfig,
   PastSession,
   SkillScores,
+  StudyPlanItem,
   ThemeVariant,
   User,
 } from '../types';
@@ -574,6 +576,84 @@ export function computeInsightsFingerprint(user: User): string {
   return `ins_${stableFnv1aHash(canonical)}_${canonical.length}`;
 }
 
+export const INSIGHTS_MAX_LIST_ITEMS = 10;
+export const INSIGHTS_MAX_PLAN_ITEMS = 6;
+export const INSIGHTS_MAX_ITEM_CHARS = 400;
+export const INSIGHTS_MAX_TOPIC_CHARS = 160;
+export const INSIGHTS_MAX_STEPS_CHARS = 600;
+export const INSIGHTS_MAX_ADVICE_CHARS = 1200;
+
+function cleanInsightsText(value: unknown, maxChars: number): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(/\s+/g, ' ').trim().slice(0, maxChars);
+}
+
+export function sanitizeInsightsData(raw: unknown): InsightsData | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const source = raw as Record<string, unknown>;
+  if ('error' in source && source.error) {
+    return null;
+  }
+
+  const strengths: string[] = [];
+  if (Array.isArray(source.strengths)) {
+    for (const item of source.strengths) {
+      const cleaned = cleanInsightsText(item, INSIGHTS_MAX_ITEM_CHARS);
+      if (cleaned) strengths.push(cleaned);
+      if (strengths.length >= INSIGHTS_MAX_LIST_ITEMS) break;
+    }
+  }
+
+  const weaknesses: string[] = [];
+  if (Array.isArray(source.weaknesses)) {
+    for (const item of source.weaknesses) {
+      const cleaned = cleanInsightsText(item, INSIGHTS_MAX_ITEM_CHARS);
+      if (cleaned) weaknesses.push(cleaned);
+      if (weaknesses.length >= INSIGHTS_MAX_LIST_ITEMS) break;
+    }
+  }
+
+  const studyPlan: StudyPlanItem[] = [];
+  if (Array.isArray(source.studyPlan)) {
+    for (const item of source.studyPlan) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const plan = item as Record<string, unknown>;
+      const topic = cleanInsightsText(plan.topic, INSIGHTS_MAX_TOPIC_CHARS);
+      if (!topic) continue;
+      const reason = cleanInsightsText(plan.reason, INSIGHTS_MAX_ITEM_CHARS);
+      const actionableSteps = cleanInsightsText(
+        plan.actionableSteps,
+        INSIGHTS_MAX_STEPS_CHARS
+      );
+      studyPlan.push({ topic, reason, actionableSteps });
+      if (studyPlan.length >= INSIGHTS_MAX_PLAN_ITEMS) break;
+    }
+  }
+
+  const overallAdvice = cleanInsightsText(
+    source.overallAdvice,
+    INSIGHTS_MAX_ADVICE_CHARS
+  );
+
+  if (
+    strengths.length === 0 &&
+    weaknesses.length === 0 &&
+    studyPlan.length === 0 &&
+    !overallAdvice
+  ) {
+    return null;
+  }
+
+  return {
+    strengths,
+    weaknesses,
+    studyPlan,
+    overallAdvice,
+  };
+}
+
 export function resolveValidCachedInsights(
   user: User
 ): CachedInsightsEntry | null {
@@ -585,15 +665,16 @@ export function resolveValidCachedInsights(
   ) {
     return null;
   }
-  const d = cached.data;
-  if (
-    !d ||
-    typeof d !== 'object' ||
-    (!Array.isArray(d.strengths) && typeof d.overallAdvice !== 'string')
-  ) {
+  const sanitized = sanitizeInsightsData(cached.data);
+  if (!sanitized) {
     return null;
   }
-  return cached;
+  return {
+    fingerprint: cached.fingerprint,
+    generatedAt:
+      typeof cached.generatedAt === 'string' ? cached.generatedAt : '',
+    data: sanitized,
+  };
 }
 
 export type HistorySortMode = 'newest' | 'oldest' | 'highest' | 'lowest';

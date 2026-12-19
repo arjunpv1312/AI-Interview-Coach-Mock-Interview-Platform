@@ -1,5 +1,5 @@
-import { EvaluationResult } from '../types';
-import { isValidEvaluationScore } from './prepAnalytics';
+import { EvaluationResult, QuestionReview, SkillScores } from '../types';
+import { clampScore, isValidEvaluationScore } from './prepAnalytics';
 import { parseSimulationRetryAfterSeconds } from './simulationCache';
 
 export interface CachedEvaluationEntry {
@@ -57,6 +57,64 @@ export function sleepWithAbort(
   });
 }
 
+export function normalizeEvaluationResult(
+  raw: EvaluationResult & { fallback?: boolean }
+): EvaluationResult {
+  const overallScore = clampScore(Math.round(raw.overallScore));
+
+  const skillScores: SkillScores | undefined = raw.skillScores
+    ? {
+        technicalDepth: clampScore(Math.round(raw.skillScores.technicalDepth)),
+        resumeAlignment: clampScore(Math.round(raw.skillScores.resumeAlignment)),
+        systemArchitecture: clampScore(
+          Math.round(raw.skillScores.systemArchitecture)
+        ),
+        communication: clampScore(Math.round(raw.skillScores.communication)),
+        problemSolving: clampScore(Math.round(raw.skillScores.problemSolving)),
+      }
+    : undefined;
+
+  const cleanStringList = (list: unknown): string[] => {
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((item): item is string => typeof item === 'string')
+      .map((item) => item.trim())
+      .filter(Boolean);
+  };
+
+  const questionReviews: QuestionReview[] | undefined = Array.isArray(
+    raw.questionReviews
+  )
+    ? raw.questionReviews
+        .filter(
+          (item): item is QuestionReview =>
+            Boolean(item) &&
+            typeof item === 'object' &&
+            typeof item.question === 'string' &&
+            item.question.trim().length > 0
+        )
+        .map((item) => ({
+          ...item,
+          question: item.question.trim(),
+          candidateAnswer:
+            typeof item.candidateAnswer === 'string' ? item.candidateAnswer : '',
+          rating: clampScore(Math.round(Number(item.rating))),
+          feedback: typeof item.feedback === 'string' ? item.feedback : '',
+          idealAnswer:
+            typeof item.idealAnswer === 'string' ? item.idealAnswer : '',
+        }))
+    : undefined;
+
+  return {
+    ...raw,
+    overallScore,
+    ...(skillScores ? { skillScores } : {}),
+    ...(questionReviews ? { questionReviews } : {}),
+    improvements: cleanStringList(raw.improvements),
+    studyTopics: cleanStringList(raw.studyTopics),
+  };
+}
+
 function cloneEvaluationResult(evalResult: EvaluationResult): EvaluationResult {
   return structuredClone(evalResult);
 }
@@ -110,7 +168,7 @@ export function createEvaluationCacheStore(options?: {
       }
 
       cache.set(key, {
-        evaluation: cloneEvaluationResult(evaluation),
+        evaluation: cloneEvaluationResult(normalizeEvaluationResult(evaluation)),
         cachedAtMs: nowMs,
       });
       return true;

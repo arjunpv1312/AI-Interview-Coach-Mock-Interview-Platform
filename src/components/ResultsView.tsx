@@ -6,13 +6,14 @@ import {
   SkillScores,
 } from '../types';
 import { DifficultyOrchestrator } from '../lib/DifficultyOrchestrator';
-import { isValidEvaluationScore } from '../lib/prepAnalytics';
+import { clampScore, isValidEvaluationScore } from '../lib/prepAnalytics';
 import { apiFetch } from '../lib/sessionToken';
 import {
   buildEvaluationCacheKey,
   engageEvaluationCooldown,
   getCachedEvaluation,
   getEvaluationCooldownRemainingSeconds,
+  normalizeEvaluationResult,
   parseEvaluationRetryAfterSeconds,
   setCachedEvaluation,
   sleepWithAbort,
@@ -34,16 +35,36 @@ import {
   ArrowLeft,
   Loader2,
 } from 'lucide-react';
-import { motion, useMotionValue, useTransform, animate } from 'motion/react';
+import {
+  motion,
+  useMotionValue,
+  useTransform,
+  animate,
+  useReducedMotion,
+} from 'motion/react';
 
-function AnimatedScoreNumber({ score }: { score: number }) {
-  const count = useMotionValue(0);
+function AnimatedScoreNumber({
+  score,
+  reducedMotion,
+}: {
+  score: number;
+  reducedMotion: boolean;
+}) {
+  const target = clampScore(Math.round(score));
+  const count = useMotionValue(reducedMotion ? target : 0);
   const rounded = useTransform(count, Math.round);
 
   useEffect(() => {
-    const animation = animate(count, score, { duration: 1.2, ease: 'easeOut' });
+    if (reducedMotion) {
+      count.set(target);
+      return;
+    }
+    const animation = animate(count, target, {
+      duration: 1.2,
+      ease: 'easeOut',
+    });
     return animation.stop;
-  }, [score, count]);
+  }, [target, count, reducedMotion]);
 
   const colorClass =
     score >= 80
@@ -68,12 +89,13 @@ const CircularCompetencyRing: React.FC<{
   label: string;
   value: number;
   index: number;
-}> = ({ label, value, index }) => {
-  const clamped = Math.max(0, Math.min(100, Math.round(value)));
+  reducedMotion: boolean;
+}> = ({ label, value, index, reducedMotion }) => {
+  const clamped = clampScore(Math.round(value));
   const radius = 36;
   const circumference = 2 * Math.PI * radius;
   const targetOffset = circumference - (clamped / 100) * circumference;
-  const staggerDelay = index * 0.09;
+  const staggerDelay = reducedMotion ? 0 : index * 0.09;
 
   const strokeClass =
     clamped >= 80
@@ -94,13 +116,17 @@ const CircularCompetencyRing: React.FC<{
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 12, scale: 0.94 }}
+      initial={reducedMotion ? false : { opacity: 0, y: 12, scale: 0.94 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
-      transition={{
-        duration: 0.45,
-        delay: staggerDelay,
-        ease: [0.16, 1, 0.3, 1],
-      }}
+      transition={
+        reducedMotion
+          ? { duration: 0 }
+          : {
+              duration: 0.45,
+              delay: staggerDelay,
+              ease: [0.16, 1, 0.3, 1],
+            }
+      }
       role="progressbar"
       aria-label={`${label}: ${clamped} percent`}
       aria-valuenow={clamped}
@@ -127,13 +153,19 @@ const CircularCompetencyRing: React.FC<{
             className={strokeClass}
             strokeLinecap="round"
             strokeDasharray={circumference}
-            initial={{ strokeDashoffset: circumference }}
+            initial={
+              reducedMotion ? false : { strokeDashoffset: circumference }
+            }
             animate={{ strokeDashoffset: targetOffset }}
-            transition={{
-              duration: 0.85,
-              delay: staggerDelay + 0.08,
-              ease: [0.16, 1, 0.3, 1],
-            }}
+            transition={
+              reducedMotion
+                ? { duration: 0 }
+                : {
+                    duration: 0.85,
+                    delay: staggerDelay + 0.08,
+                    ease: [0.16, 1, 0.3, 1],
+                  }
+            }
           />
         </svg>
         <div className="absolute inset-0 flex flex-col items-center justify-center">
@@ -170,6 +202,7 @@ export function ResultsView({
   onDashboard,
   onSaveScore,
 }: ResultsViewProps) {
+  const prefersReducedMotion = Boolean(useReducedMotion());
   const [loading, setLoading] = useState(true);
   const [evaluation, setEvaluation] = useState<EvaluationResult | null>(null);
   const [evaluationError, setEvaluationError] = useState<string | null>(null);
@@ -187,8 +220,10 @@ export function ResultsView({
   evaluationRef.current = evaluation;
   const exportResetTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
+  const isCooldownErrorRef = useRef(false);
 
   const cacheKey = buildEvaluationCacheKey(session.id, session.history.length);
+  const lastCacheKeyRef = useRef(cacheKey);
 
   const hasCandidateAnswers = session.history.some(
     (msg) =>
@@ -210,12 +245,25 @@ export function ResultsView({
     const timerId = window.setInterval(() => {
       const remaining = getEvaluationCooldownRemainingSeconds();
       setCooldownSeconds(remaining);
-      if (remaining === 0) {
+      if (remaining === 0 && isCooldownErrorRef.current) {
+        isCooldownErrorRef.current = false;
         setEvaluationError(null);
       }
     }, 1000);
     return () => window.clearInterval(timerId);
   }, [cooldownSeconds]);
+
+  useEffect(() => {
+    if (lastCacheKeyRef.current === cacheKey) return;
+    lastCacheKeyRef.current = cacheKey;
+    savedModeRef.current = 'none';
+    isCooldownErrorRef.current = false;
+    setEvaluation(null);
+    setEvaluationError(null);
+    setActiveTab('scorecard');
+    setExpandedReviewIdx(0);
+    setExportStatus('idle');
+  }, [cacheKey]);
 
   const fetchEvaluation = useCallback(
     async (forceRefresh = false) => {
@@ -223,18 +271,21 @@ export function ResultsView({
         const cached = getCachedEvaluation(cacheKey);
         if (cached) {
           activeAbortRef.current?.abort();
+          activeAbortRef.current = null;
           requestIdRef.current += 1;
-          setEvaluation(cached.evaluation);
+          const normalizedCached = normalizeEvaluationResult(cached.evaluation);
+          setEvaluation(normalizedCached);
+          isCooldownErrorRef.current = false;
           setEvaluationError(null);
           setLoading(false);
           if (
             onSaveScore &&
             hasCandidateAnswers &&
-            isValidEvaluationScore(cached.evaluation) &&
+            isValidEvaluationScore(normalizedCached) &&
             savedModeRef.current !== 'live'
           ) {
             savedModeRef.current = 'live';
-            onSaveScore(cached.evaluation);
+            onSaveScore(normalizedCached);
           }
           return;
         }
@@ -243,6 +294,7 @@ export function ResultsView({
       const activeCooldown = getEvaluationCooldownRemainingSeconds();
       if (activeCooldown > 0) {
         setCooldownSeconds(activeCooldown);
+        isCooldownErrorRef.current = true;
         setEvaluationError(
           `AI quota cooldown active. Retry available in ${activeCooldown}s.`
         );
@@ -253,6 +305,7 @@ export function ResultsView({
       activeAbortRef.current?.abort();
       const myRequestId = ++requestIdRef.current;
       setLoading(true);
+      isCooldownErrorRef.current = false;
       setEvaluationError(null);
 
       const defaultFailureMessage =
@@ -351,6 +404,7 @@ export function ResultsView({
             )
           );
           setCooldownSeconds(retrySeconds);
+          isCooldownErrorRef.current = true;
           setEvaluationError(
             `AI quota cooldown active. Retry available in ${retrySeconds}s.`
           );
@@ -367,21 +421,28 @@ export function ResultsView({
           if (!evaluationRef.current) {
             setEvaluation(null);
           }
+          isCooldownErrorRef.current = false;
           setEvaluationError(failureMsg);
           return;
         }
 
-        setCachedEvaluation(cacheKey, data);
-        setEvaluation(data);
+        const normalizedData = normalizeEvaluationResult(data);
+        setCachedEvaluation(cacheKey, normalizedData);
+        setEvaluation(normalizedData);
+        isCooldownErrorRef.current = false;
         setEvaluationError(null);
-        const isFallbackResponse = Boolean(data.fallback);
-        if (onSaveScore && hasCandidateAnswers && isValidEvaluationScore(data)) {
+        const isFallbackResponse = Boolean(normalizedData.fallback);
+        if (
+          onSaveScore &&
+          hasCandidateAnswers &&
+          isValidEvaluationScore(normalizedData)
+        ) {
           if (!isFallbackResponse && savedModeRef.current !== 'live') {
             savedModeRef.current = 'live';
-            onSaveScore(data);
+            onSaveScore(normalizedData);
           } else if (isFallbackResponse && savedModeRef.current === 'none') {
             savedModeRef.current = 'fallback';
-            onSaveScore(data);
+            onSaveScore(normalizedData);
           }
         }
       } catch (e: unknown) {
@@ -395,8 +456,12 @@ export function ResultsView({
         if (!evaluationRef.current) {
           setEvaluation(null);
         }
+        isCooldownErrorRef.current = false;
         setEvaluationError(defaultFailureMessage);
       } finally {
+        if (requestIdRef.current === myRequestId) {
+          activeAbortRef.current = null;
+        }
         if (isMountedRef.current && requestIdRef.current === myRequestId) {
           setLoading(false);
         }
@@ -411,6 +476,7 @@ export function ResultsView({
     return () => {
       isMountedRef.current = false;
       activeAbortRef.current?.abort();
+      activeAbortRef.current = null;
     };
   }, [fetchEvaluation]);
 
@@ -482,7 +548,7 @@ export function ResultsView({
     );
   }
 
-  const overallScore = evaluation.overallScore ?? 0;
+  const overallScore = clampScore(Math.round(evaluation.overallScore ?? 0));
   const skillScores: SkillScores = evaluation.skillScores || {
     technicalDepth: overallScore,
     resumeAlignment: session.resumeProfile ? overallScore : 70,
@@ -492,11 +558,11 @@ export function ResultsView({
   };
 
   const skillRows = [
-    { label: 'Technical Depth', value: skillScores.technicalDepth ?? 0 },
-    { label: 'Resume Alignment', value: skillScores.resumeAlignment ?? 0 },
-    { label: 'System Architecture', value: skillScores.systemArchitecture ?? 0 },
-    { label: 'Communication Clarity', value: skillScores.communication ?? 0 },
-    { label: 'Problem Solving', value: skillScores.problemSolving ?? 0 },
+    { label: 'Technical Depth', value: clampScore(Math.round(skillScores.technicalDepth ?? 0)) },
+    { label: 'Resume Alignment', value: clampScore(Math.round(skillScores.resumeAlignment ?? 0)) },
+    { label: 'System Architecture', value: clampScore(Math.round(skillScores.systemArchitecture ?? 0)) },
+    { label: 'Communication Clarity', value: clampScore(Math.round(skillScores.communication ?? 0)) },
+    { label: 'Problem Solving', value: clampScore(Math.round(skillScores.problemSolving ?? 0)) },
   ];
 
   const questionReviews: QuestionReview[] =
@@ -678,7 +744,10 @@ export function ResultsView({
               <div className="text-xs text-[#5a5170] dark:text-[#a69cbe] font-medium mb-1">
                 Overall Score
               </div>
-              <AnimatedScoreNumber score={overallScore} />
+              <AnimatedScoreNumber
+                score={overallScore}
+                reducedMotion={prefersReducedMotion}
+              />
             </div>
           </div>
         </div>
@@ -689,12 +758,31 @@ export function ResultsView({
           <div
             role="tablist"
             aria-label="Interview summary views"
+            onKeyDown={(e) => {
+              const order: SummaryTab[] = ['scorecard', 'qa', 'roadmap'];
+              const currentIdx = order.indexOf(activeTab);
+              let nextIdx = -1;
+              if (e.key === 'ArrowRight') nextIdx = (currentIdx + 1) % order.length;
+              else if (e.key === 'ArrowLeft')
+                nextIdx = (currentIdx - 1 + order.length) % order.length;
+              else if (e.key === 'Home') nextIdx = 0;
+              else if (e.key === 'End') nextIdx = order.length - 1;
+              if (nextIdx !== -1) {
+                e.preventDefault();
+                setActiveTab(order[nextIdx]);
+                const tabs = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+                tabs[nextIdx]?.focus();
+              }
+            }}
             className="flex flex-wrap items-center gap-1.5 p-1 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl"
           >
             <button
+              id="results-tab-scorecard"
               type="button"
               role="tab"
               aria-selected={activeTab === 'scorecard'}
+              aria-controls="results-panel-scorecard"
+              tabIndex={activeTab === 'scorecard' ? 0 : -1}
               onClick={() => setActiveTab('scorecard')}
               className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                 activeTab === 'scorecard'
@@ -707,9 +795,12 @@ export function ResultsView({
             </button>
 
             <button
+              id="results-tab-qa"
               type="button"
               role="tab"
               aria-selected={activeTab === 'qa'}
+              aria-controls="results-panel-qa"
+              tabIndex={activeTab === 'qa' ? 0 : -1}
               onClick={() => setActiveTab('qa')}
               className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                 activeTab === 'qa'
@@ -722,9 +813,12 @@ export function ResultsView({
             </button>
 
             <button
+              id="results-tab-roadmap"
               type="button"
               role="tab"
               aria-selected={activeTab === 'roadmap'}
+              aria-controls="results-panel-roadmap"
+              tabIndex={activeTab === 'roadmap' ? 0 : -1}
               onClick={() => setActiveTab('roadmap')}
               className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                 activeTab === 'roadmap'
@@ -793,7 +887,12 @@ export function ResultsView({
 
       {/* Tab 1: Executive Scorecard with Staggered Circular Rings */}
       {activeTab === 'scorecard' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div
+          id="results-panel-scorecard"
+          role="tabpanel"
+          aria-labelledby="results-tab-scorecard"
+          className="grid grid-cols-1 lg:grid-cols-12 gap-6"
+        >
           <div className="lg:col-span-7 amoled-surface rounded-2xl p-6 space-y-5">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-[#140f1f] dark:text-white">
@@ -811,6 +910,7 @@ export function ResultsView({
                   label={skill.label}
                   value={skill.value}
                   index={idx}
+                  reducedMotion={prefersReducedMotion}
                 />
               ))}
             </div>
@@ -855,7 +955,12 @@ export function ResultsView({
 
       {/* Tab 2: Question-by-Question Review */}
       {activeTab === 'qa' && (
-        <div className="space-y-4">
+        <div
+          id="results-panel-qa"
+          role="tabpanel"
+          aria-labelledby="results-tab-qa"
+          className="space-y-4"
+        >
           {questionReviews.length === 0 ? (
             <div className="amoled-surface rounded-2xl p-10 text-center space-y-4">
               <p className="text-sm text-[#5a5170] dark:text-[#a69cbe]">
@@ -904,7 +1009,7 @@ export function ResultsView({
                         </span>
                         <span aria-hidden="true">·</span>
                         <span className="font-mono tabular-nums text-[#140f1f] dark:text-white font-semibold">
-                          {item.rating ?? 0}/100
+                          {clampScore(Math.round(Number(item.rating ?? 0)))}/100
                         </span>
                       </div>
                       <h3 className="text-sm sm:text-base font-semibold text-[#140f1f] dark:text-white leading-snug">
@@ -963,26 +1068,37 @@ export function ResultsView({
 
       {/* Tab 3: Action Plan & Deep Dive */}
       {activeTab === 'roadmap' && (
-        <div className="space-y-6">
+        <div
+          id="results-panel-roadmap"
+          role="tabpanel"
+          aria-labelledby="results-tab-roadmap"
+          className="space-y-6"
+        >
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="amoled-surface rounded-2xl p-6 space-y-4">
               <h2 className="text-base font-bold text-[#140f1f] dark:text-white flex items-center gap-2">
                 <AlertTriangle size={17} className="text-amber-700 dark:text-amber-400" />
                 <span>Priority Improvements</span>
               </h2>
-              <ul className="space-y-3">
-                {(evaluation.improvements || []).map((imp: string, i: number) => (
-                  <li
-                    key={i}
-                    className="flex gap-3 text-sm text-[#362f47] dark:text-[#d8d0ea] bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl p-3.5"
-                  >
-                    <span className="font-mono text-xs font-bold text-violet-700 dark:text-violet-400 pt-0.5 tabular-nums">
-                      0{i + 1}
-                    </span>
-                    <span className="leading-relaxed">{imp}</span>
-                  </li>
-                ))}
-              </ul>
+              {(evaluation.improvements || []).length > 0 ? (
+                <ul className="space-y-3">
+                  {(evaluation.improvements || []).map((imp: string, i: number) => (
+                    <li
+                      key={i}
+                      className="flex gap-3 text-sm text-[#362f47] dark:text-[#d8d0ea] bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl p-3.5"
+                    >
+                      <span className="font-mono text-xs font-bold text-violet-700 dark:text-violet-400 pt-0.5 tabular-nums">
+                        {String(i + 1).padStart(2, '0')}
+                      </span>
+                      <span className="leading-relaxed">{imp}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-sm text-[#5a5170] dark:text-[#a69cbe]">
+                  No specific improvement items were returned for this session.
+                </p>
+              )}
             </div>
 
             <div className="amoled-surface rounded-2xl p-6 space-y-4">
@@ -990,19 +1106,25 @@ export function ResultsView({
                 <BookOpen size={17} className="text-violet-700 dark:text-violet-400" />
                 <span>Targeted Study Topics</span>
               </h2>
-              <ul className="space-y-3">
-                {(evaluation.studyTopics || []).map((topic: string, i: number) => (
-                  <li
-                    key={i}
-                    className="flex gap-3 text-sm text-[#362f47] dark:text-[#d8d0ea] bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl p-3.5"
-                  >
-                    <span className="font-mono text-xs font-bold text-purple-700 dark:text-purple-400 pt-0.5 tabular-nums">
-                      0{i + 1}
-                    </span>
-                    <span className="leading-relaxed">{topic}</span>
-                  </li>
-                ))}
-              </ul>
+              {(evaluation.studyTopics || []).length > 0 ? (
+                <ul className="space-y-3">
+                  {(evaluation.studyTopics || []).map((topic: string, i: number) => (
+                    <li
+                      key={i}
+                      className="flex gap-3 text-sm text-[#362f47] dark:text-[#d8d0ea] bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl p-3.5"
+                    >
+                      <span className="font-mono text-xs font-bold text-purple-700 dark:text-purple-400 pt-0.5 tabular-nums">
+                        {String(i + 1).padStart(2, '0')}
+                      </span>
+                      <span className="leading-relaxed">{topic}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-sm text-[#5a5170] dark:text-[#a69cbe]">
+                  No follow-up study topics were recorded for this session.
+                </p>
+              )}
             </div>
           </div>
 

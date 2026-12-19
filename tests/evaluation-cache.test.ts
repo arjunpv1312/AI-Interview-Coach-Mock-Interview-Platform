@@ -7,6 +7,7 @@ import {
   engageEvaluationCooldown,
   getCachedEvaluation,
   getEvaluationCooldownRemainingSeconds,
+  normalizeEvaluationResult,
   parseEvaluationRetryAfterSeconds,
   setCachedEvaluation,
   sleepWithAbort,
@@ -102,4 +103,56 @@ test('evaluation cooldown and sleepWithAbort honor Retry-After bounds, immediate
   clearEvaluationCache();
   assert.equal(getCachedEvaluation('sess-live:4', now + 50), null);
   assert.equal(getEvaluationCooldownRemainingSeconds(now + 50), 0);
+});
+
+test('normalizeEvaluationResult clamps scores and ratings and strips blank or malformed entries', () => {
+  const normalized = normalizeEvaluationResult({
+    overallScore: 127.6,
+    crackProbability: 'Highly Likely',
+    skillScores: {
+      technicalDepth: 112,
+      resumeAlignment: -8,
+      systemArchitecture: Number.NaN,
+      communication: 84.4,
+      problemSolving: 99.7,
+    },
+    questionReviews: [
+      {
+        question: '   ',
+        candidateAnswer: 'ignored',
+        rating: 50,
+        verdict: 'Partial',
+        feedback: 'drop blank question',
+        idealAnswer: 'none',
+      },
+      {
+        question: '  Explain Raft leader election.  ',
+        candidateAnswer: 'Randomized timeout and term increments.',
+        rating: 108,
+        verdict: 'Strong',
+        feedback: 'Concise.',
+        idealAnswer: 'Also mention split votes.',
+      },
+    ],
+    overallSummary: 'Solid systems depth.',
+    speakingSkills: 'Clear.',
+    technicalSkills: 'Strong.',
+    deepDive: 'Consistent trade-offs.',
+    improvements: ['  Add SLO math  ', '', '   '],
+    studyTopics: ['  Leader Leases ', ''],
+  });
+
+  assert.equal(normalized.overallScore, 100);
+  assert.deepEqual(normalized.skillScores, {
+    technicalDepth: 100,
+    resumeAlignment: 0,
+    systemArchitecture: 0,
+    communication: 84,
+    problemSolving: 100,
+  });
+  assert.equal(normalized.questionReviews?.length, 1);
+  assert.equal(normalized.questionReviews?.[0].question, 'Explain Raft leader election.');
+  assert.equal(normalized.questionReviews?.[0].rating, 100);
+  assert.deepEqual(normalized.improvements, ['Add SLO math']);
+  assert.deepEqual(normalized.studyTopics, ['Leader Leases']);
 });

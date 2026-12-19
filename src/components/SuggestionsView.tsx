@@ -3,7 +3,9 @@ import { InsightsData, InterviewConfig, User, ViewState } from '../types';
 import {
   computeInsightsFingerprint,
   resolveValidCachedInsights,
+  sanitizeInsightsData,
 } from '../lib/prepAnalytics';
+import { normalizeFocusTopics } from '../lib/setupConfig';
 import { apiFetch } from '../lib/sessionToken';
 import {
   engageInsightsCooldown,
@@ -21,7 +23,7 @@ import {
   FileText,
   PlayCircle,
 } from 'lucide-react';
-import { motion } from 'motion/react';
+import { motion, useReducedMotion } from 'motion/react';
 
 interface SuggestionsViewProps {
   user: User;
@@ -36,6 +38,7 @@ export function SuggestionsView({
   onUpdateUser,
   onLaunchTopic,
 }: SuggestionsViewProps) {
+  const prefersReducedMotion = useReducedMotion();
   const fingerprint = useMemo(() => computeInsightsFingerprint(user), [user]);
   const initialCached = resolveValidCachedInsights(user);
 
@@ -50,6 +53,8 @@ export function SuggestionsView({
   const abortRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef(0);
   const isMountedRef = useRef(true);
+  const isCooldownErrorRef = useRef(false);
+  const lastUserIdRef = useRef(user.id);
   const userRef = useRef(user);
   userRef.current = user;
 
@@ -58,7 +63,8 @@ export function SuggestionsView({
     const timerId = window.setInterval(() => {
       const remaining = getInsightsCooldownRemainingSeconds();
       setCooldownSeconds(remaining);
-      if (remaining === 0) {
+      if (remaining === 0 && isCooldownErrorRef.current) {
+        isCooldownErrorRef.current = false;
         setErrorMessage(null);
       }
     }, 1000);
@@ -69,6 +75,7 @@ export function SuggestionsView({
     const activeCooldown = getInsightsCooldownRemainingSeconds();
     if (activeCooldown > 0) {
       setCooldownSeconds(activeCooldown);
+      isCooldownErrorRef.current = true;
       setErrorMessage(
         `AI quota cooldown active. Please retry in ${activeCooldown}s.`
       );
@@ -87,10 +94,12 @@ export function SuggestionsView({
     }, 25000);
 
     setLoading(true);
+    isCooldownErrorRef.current = false;
     setErrorMessage(null);
 
     try {
       const currentUser = userRef.current;
+      const startedUserId = currentUser.id;
       const activeFingerprint = computeInsightsFingerprint(currentUser);
       const userDetails = `
         Name: ${currentUser.fullName}
@@ -123,7 +132,11 @@ export function SuggestionsView({
       });
 
       const result = await res.json().catch(() => null);
-      if (!isMountedRef.current || requestIdRef.current !== myRequestId) {
+      if (
+        !isMountedRef.current ||
+        requestIdRef.current !== myRequestId ||
+        userRef.current.id !== startedUserId
+      ) {
         return;
       }
 
@@ -139,18 +152,13 @@ export function SuggestionsView({
           )
         );
         setCooldownSeconds(retrySeconds);
+        isCooldownErrorRef.current = true;
         throw new Error(
           `AI quota cooldown active. Retry available in ${retrySeconds}s.`
         );
       }
 
-      if (
-        !res.ok ||
-        !result ||
-        result.error ||
-        (!Array.isArray(result.strengths) &&
-          typeof result.overallAdvice !== 'string')
-      ) {
+      if (!res.ok || !result || result.error) {
         const msg =
           typeof result?.message === 'string' && result.message.trim()
             ? result.message
@@ -160,14 +168,24 @@ export function SuggestionsView({
         throw new Error(msg);
       }
 
-      if (isMountedRef.current && requestIdRef.current === myRequestId) {
-        setData(result);
+      const sanitized = sanitizeInsightsData(result);
+      if (!sanitized) {
+        throw new Error('Could not generate coaching insights right now.');
+      }
+
+      if (
+        isMountedRef.current &&
+        requestIdRef.current === myRequestId &&
+        userRef.current.id === startedUserId
+      ) {
+        setData(sanitized);
+        isCooldownErrorRef.current = false;
         setErrorMessage(null);
         void onUpdateUser?.({
           cachedInsights: {
             fingerprint: activeFingerprint,
             generatedAt: new Date().toISOString(),
-            data: result,
+            data: sanitized,
           },
         });
       }
@@ -184,6 +202,9 @@ export function SuggestionsView({
       }
     } finally {
       window.clearTimeout(timeoutId);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
       if (isMountedRef.current && requestIdRef.current === myRequestId) {
         setLoading(false);
       }
@@ -192,21 +213,31 @@ export function SuggestionsView({
 
   useEffect(() => {
     isMountedRef.current = true;
+    const accountChanged = lastUserIdRef.current !== user.id;
+    lastUserIdRef.current = user.id;
     const validCached = resolveValidCachedInsights(userRef.current);
     if (validCached && validCached.fingerprint === fingerprint) {
       abortRef.current?.abort();
+      abortRef.current = null;
       requestIdRef.current += 1;
       setData(validCached.data);
+      isCooldownErrorRef.current = false;
       setErrorMessage(null);
       setLoading(false);
     } else {
+      if (accountChanged) {
+        setData(null);
+        isCooldownErrorRef.current = false;
+        setErrorMessage(null);
+      }
       void fetchInsights();
     }
     return () => {
       isMountedRef.current = false;
       abortRef.current?.abort();
+      abortRef.current = null;
     };
-  }, [fingerprint, fetchInsights]);
+  }, [user.id, fingerprint, fetchInsights]);
 
   return (
     <div className="max-w-5xl mx-auto space-y-6 pb-12">
@@ -262,9 +293,12 @@ export function SuggestionsView({
           <span>
             Resume-grounded coaching active for{' '}
             <strong className="text-[#140f1f] dark:text-white">
-              {user.resumeProfile.candidateName}
-            </strong>{' '}
-            · {user.resumeProfile.skills.slice(0, 6).join(', ')}
+              {user.resumeProfile.candidateName || user.fullName || 'Candidate'}
+            </strong>
+            {Array.isArray(user.resumeProfile.skills) &&
+            user.resumeProfile.skills.length > 0
+              ? ` · ${user.resumeProfile.skills.slice(0, 6).join(', ')}`
+              : ''}
           </span>
         </div>
       )}
@@ -322,9 +356,11 @@ export function SuggestionsView({
             </div>
           )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          {data.strengths.length > 0 && (
           <motion.div
-            initial={{ y: 12, opacity: 0 }}
+            initial={prefersReducedMotion ? false : { y: 12, opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
+            transition={prefersReducedMotion ? { duration: 0 } : undefined}
             className="amoled-surface rounded-2xl p-6 space-y-4"
           >
             <h2 className="text-base font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-2">
@@ -332,7 +368,7 @@ export function SuggestionsView({
               <span>Core Strengths</span>
             </h2>
             <ul className="space-y-3 text-sm text-[#362f47] dark:text-[#d8d0ea]">
-              {data.strengths?.map((str: string, i: number) => (
+              {data.strengths.map((str: string, i: number) => (
                 <li key={i} className="flex gap-2.5 leading-relaxed">
                   <span className="text-emerald-700 dark:text-emerald-400 font-bold">
                     •
@@ -342,11 +378,15 @@ export function SuggestionsView({
               ))}
             </ul>
           </motion.div>
+          )}
 
+          {data.weaknesses.length > 0 && (
           <motion.div
-            initial={{ y: 12, opacity: 0 }}
+            initial={prefersReducedMotion ? false : { y: 12, opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
-            transition={{ delay: 0.05 }}
+            transition={
+              prefersReducedMotion ? { duration: 0 } : { delay: 0.05 }
+            }
             className="amoled-surface rounded-2xl p-6 space-y-4"
           >
             <h2 className="text-base font-bold text-rose-700 dark:text-rose-400 flex items-center gap-2">
@@ -354,7 +394,7 @@ export function SuggestionsView({
               <span>Priority Growth Areas</span>
             </h2>
             <ul className="space-y-3 text-sm text-[#362f47] dark:text-[#d8d0ea]">
-              {data.weaknesses?.map((wk: string, i: number) => (
+              {data.weaknesses.map((wk: string, i: number) => (
                 <li key={i} className="flex gap-2.5 leading-relaxed">
                   <span className="text-rose-700 dark:text-rose-400 font-bold">
                     •
@@ -364,11 +404,15 @@ export function SuggestionsView({
               ))}
             </ul>
           </motion.div>
+          )}
 
+          {data.studyPlan.length > 0 && (
           <motion.div
-            initial={{ y: 12, opacity: 0 }}
+            initial={prefersReducedMotion ? false : { y: 12, opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
-            transition={{ delay: 0.1 }}
+            transition={
+              prefersReducedMotion ? { duration: 0 } : { delay: 0.1 }
+            }
             className="md:col-span-2 amoled-surface rounded-2xl p-6 space-y-5"
           >
             <h2 className="text-base font-bold text-violet-700 dark:text-violet-400 flex items-center gap-2">
@@ -376,7 +420,9 @@ export function SuggestionsView({
               <span>Targeted Study Plan</span>
             </h2>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {data.studyPlan?.map((plan, i: number) => (
+              {data.studyPlan.map((plan, i: number) => {
+                const normalizedTopic = normalizeFocusTopics(plan.topic);
+                return (
                 <div
                   key={i}
                   className="bg-white dark:bg-black p-5 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] flex flex-col justify-between gap-4"
@@ -388,21 +434,29 @@ export function SuggestionsView({
                     <h3 className="font-bold text-[#140f1f] dark:text-white text-base">
                       {plan.topic}
                     </h3>
-                    <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] leading-relaxed">
-                      {plan.reason}
-                    </p>
-                    <div className="pt-2 border-t border-[#e4ddf5] dark:border-[#26193f] text-xs text-violet-700 dark:text-purple-300 leading-relaxed">
-                      <span className="block text-[11px] font-semibold text-[#5a5170] dark:text-[#a69cbe] mb-1">
-                        Recommended Action
-                      </span>
-                      {plan.actionableSteps}
-                    </div>
+                    {plan.reason && (
+                      <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] leading-relaxed">
+                        {plan.reason}
+                      </p>
+                    )}
+                    {plan.actionableSteps && (
+                      <div className="pt-2 border-t border-[#e4ddf5] dark:border-[#26193f] text-xs text-violet-700 dark:text-purple-300 leading-relaxed">
+                        <span className="block text-[11px] font-semibold text-[#5a5170] dark:text-[#a69cbe] mb-1">
+                          Recommended Action
+                        </span>
+                        {plan.actionableSteps}
+                      </div>
+                    )}
                   </div>
                   <button
                     type="button"
                     onClick={() =>
                       onLaunchTopic
-                        ? onLaunchTopic({ focusTopics: plan.topic })
+                        ? onLaunchTopic(
+                            normalizedTopic
+                              ? { focusTopics: normalizedTopic }
+                              : {}
+                          )
                         : onNavigate('setup')
                     }
                     className="w-full py-2 rounded-lg bg-[#f6f3fd] dark:bg-[#0c0717] hover:bg-[#ece4fb] dark:hover:bg-[#170d2e] border border-violet-500/35 text-xs font-semibold text-violet-700 dark:text-violet-300 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
@@ -411,14 +465,19 @@ export function SuggestionsView({
                     <span>Practice This Focus</span>
                   </button>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </motion.div>
+          )}
 
+          {data.overallAdvice && (
           <motion.div
-            initial={{ y: 12, opacity: 0 }}
+            initial={prefersReducedMotion ? false : { y: 12, opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
-            transition={{ delay: 0.15 }}
+            transition={
+              prefersReducedMotion ? { duration: 0 } : { delay: 0.15 }
+            }
             className="md:col-span-2 amoled-surface rounded-2xl p-6 bg-gradient-to-r from-[#f6f1ff] via-white to-[#f9f5ff] dark:from-[#0e071c] dark:via-black dark:to-[#120724] border-violet-500/30"
           >
             <h2 className="text-sm font-bold text-violet-700 dark:text-violet-400 mb-2">
@@ -428,6 +487,7 @@ export function SuggestionsView({
               {data.overallAdvice}
             </p>
           </motion.div>
+          )}
           </div>
         </div>
       ) : null}
