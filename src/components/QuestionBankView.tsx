@@ -1,8 +1,14 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { mockQuestions, COMPANIES, ROLES } from '../data';
 import { User, InterviewConfig, ExperienceTier, ViewState } from '../types';
 import { normalizeQuestionNotes } from '../lib/CryptoVault';
 import { getCompanyPlaybook } from '../lib/interviewPlaybooks';
+import {
+  buildQuestionLaunchPrefill,
+  filterBankQuestions,
+  getBookmarkedCountInBank,
+  pickNextRandomQuestion,
+} from '../lib/questionBank';
 import {
   Search,
   BookmarkPlus,
@@ -40,23 +46,37 @@ export function QuestionBankView({
   const [outlineNotes, setOutlineNotes] = useState<Record<string, string>>(
     () => user?.questionNotes ?? {}
   );
-  const [notesSaving, setNotesSaving] = useState(false);
+  const [savingQuestionId, setSavingQuestionId] = useState<string | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const latestNotesRef = useRef<Record<string, string>>(outlineNotes);
   latestNotesRef.current = outlineNotes;
   const onUpdateUserRef = useRef(onUpdateUser);
   onUpdateUserRef.current = onUpdateUser;
   const userIdRef = useRef<string | undefined>(user?.id);
+  const lastDrillIdRef = useRef<string | null>(null);
 
   useEffect(() => {
+    const incomingNotes = user?.questionNotes ?? {};
     if (userIdRef.current !== user?.id) {
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
       userIdRef.current = user?.id;
-      setOutlineNotes(user?.questionNotes ?? {});
-      setNotesSaving(false);
+      latestNotesRef.current = incomingNotes;
+      setOutlineNotes(incomingNotes);
+      setSavingQuestionId(null);
+      return;
+    }
+
+    // Resync external updates (e.g. vault backup import) when no local debounce edit is pending.
+    if (saveTimerRef.current === null) {
+      const currentNorm = normalizeQuestionNotes(latestNotesRef.current) ?? {};
+      const incomingNorm = normalizeQuestionNotes(incomingNotes) ?? {};
+      if (JSON.stringify(currentNorm) !== JSON.stringify(incomingNorm)) {
+        latestNotesRef.current = incomingNotes;
+        setOutlineNotes(incomingNotes);
+      }
     }
   }, [user?.id, user?.questionNotes]);
 
@@ -75,10 +95,10 @@ export function QuestionBankView({
   }, []);
 
   const persistOutlineNotes = (nextNotes: Record<string, string>) => {
-    if (!onUpdateUser) return;
+    if (!onUpdateUserRef.current) return;
     const normalized = normalizeQuestionNotes(nextNotes) ?? {};
-    onUpdateUser({ questionNotes: normalized });
-    setNotesSaving(false);
+    onUpdateUserRef.current({ questionNotes: normalized });
+    setSavingQuestionId(null);
   };
 
   const handleOutlineChange = (questionId: string, value: string) => {
@@ -86,15 +106,16 @@ export function QuestionBankView({
       ...latestNotesRef.current,
       [questionId]: value.slice(0, 1500),
     };
+    latestNotesRef.current = nextNotes;
     setOutlineNotes(nextNotes);
-    if (!onUpdateUser) return;
-    setNotesSaving(true);
+    if (!onUpdateUserRef.current) return;
+    setSavingQuestionId(questionId);
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
     }
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
-      persistOutlineNotes(nextNotes);
+      persistOutlineNotes(latestNotesRef.current);
     }, 450);
   };
 
@@ -106,7 +127,14 @@ export function QuestionBankView({
     }
   };
 
-  const bookmarkedIds = user?.bookmarkedQuestionIds || [];
+  const bookmarkedIds = useMemo(
+    () => user?.bookmarkedQuestionIds || [],
+    [user?.bookmarkedQuestionIds]
+  );
+  const savedInBankCount = useMemo(
+    () => getBookmarkedCountInBank(mockQuestions, bookmarkedIds),
+    [bookmarkedIds]
+  );
 
   const toggleBookmark = (id: string) => {
     if (!onUpdateUser) return;
@@ -117,43 +145,29 @@ export function QuestionBankView({
     onUpdateUser({ bookmarkedQuestionIds: updated });
   };
 
-  const levelToExperience = (level?: ExperienceTier): number => {
-    switch (level) {
-      case 'Entry':
-        return 0;
-      case 'Mid-Level':
-        return 3;
-      case 'Senior':
-        return 7;
-      case 'Staff':
-        return 12;
-      case 'Principal':
-        return 20;
-      default:
-        return 3;
-    }
-  };
-
-  const filtered = mockQuestions.filter((q) => {
-    if (activeTab === 'saved' && !bookmarkedIds.includes(q.id)) return false;
-    if (searchTerm.trim()) {
-      const needle = searchTerm.trim().toLowerCase();
-      const inText = q.text.toLowerCase().includes(needle);
-      const inCompany = q.company.toLowerCase().includes(needle);
-      const inRole = q.role.toLowerCase().includes(needle);
-      const inCulture = (q.cultureFocus || '').toLowerCase().includes(needle);
-      const inTips = (q.tips || []).some((t) => t.toLowerCase().includes(needle));
-      if (!inText && !inCompany && !inRole && !inCulture && !inTips) {
-        return false;
-      }
-    }
-    if (filterCompany && q.company !== filterCompany) return false;
-    if (filterRole && q.role !== filterRole) return false;
-    if (filterCategory && q.category !== filterCategory) return false;
-    if (filterDiff && q.difficulty !== filterDiff) return false;
-    if (filterLevel && q.level !== filterLevel) return false;
-    return true;
-  });
+  const filtered = useMemo(
+    () =>
+      filterBankQuestions(mockQuestions, {
+        tab: activeTab,
+        bookmarkedIds,
+        searchTerm,
+        company: filterCompany,
+        role: filterRole,
+        category: filterCategory,
+        difficulty: filterDiff,
+        level: filterLevel,
+      }),
+    [
+      activeTab,
+      bookmarkedIds,
+      searchTerm,
+      filterCompany,
+      filterRole,
+      filterCategory,
+      filterDiff,
+      filterLevel,
+    ]
+  );
 
   const hasActiveFilters = Boolean(
     searchTerm ||
@@ -174,16 +188,8 @@ export function QuestionBankView({
   };
 
   const launchQuestion = (q: (typeof mockQuestions)[number]) => {
-    const draft = (outlineNotes[q.id] || '').trim();
     if (onPracticeQuestion) {
-      onPracticeQuestion({
-        company: q.company,
-        role: q.role,
-        type: q.category,
-        difficulty: q.difficulty,
-        experience: levelToExperience(q.level),
-        focusTopics: draft ? `${q.text} — Outline: ${draft}` : q.text,
-      });
+      onPracticeQuestion(buildQuestionLaunchPrefill(q, latestNotesRef.current[q.id]));
     } else {
       onNavigate('setup');
     }
@@ -191,8 +197,9 @@ export function QuestionBankView({
 
   const handleRandomDrill = () => {
     const pool = filtered.length > 0 ? filtered : mockQuestions;
-    const chosen = pool[Math.floor(Math.random() * pool.length)];
+    const chosen = pickNextRandomQuestion(pool, lastDrillIdRef.current);
     if (chosen) {
+      lastDrillIdRef.current = chosen.id;
       launchQuestion(chosen);
     }
   };
@@ -277,7 +284,7 @@ export function QuestionBankView({
                   : 'text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white'
               }`}
             >
-              Saved Bookmarks ({bookmarkedIds.length})
+              Saved Bookmarks ({savedInBankCount})
             </button>
           </div>
           <div className="flex items-center gap-3">
@@ -464,8 +471,12 @@ export function QuestionBankView({
                           Draft Your Approach Outline (carried into Practice)
                         </label>
                         {onUpdateUser && (
-                          <span className="text-[11px] text-[#5a5170] dark:text-[#a69cbe]">
-                            {notesSaving
+                          <span
+                            role="status"
+                            aria-live="polite"
+                            className="text-[11px] text-[#5a5170] dark:text-[#a69cbe]"
+                          >
+                            {savingQuestionId === q.id
                               ? 'Saving draft...'
                               : (outlineNotes[q.id] || '').trim()
                                 ? 'Saved to encrypted profile'
