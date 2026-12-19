@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildHistoryCsv,
   filterAndSortPastSessions,
+  formatSafeSessionDate,
   removePastSessionsFromUser,
 } from '../src/lib/prepAnalytics';
 import type { PastSession, User } from '../src/types';
@@ -151,4 +152,24 @@ test('removePastSessionsFromUser atomically updates totalInterviews, averageScor
   assert.equal(afterAllDeleted.averageScore, 0);
   assert.deepEqual(afterAllDeleted.scoreHistory, []);
   assert.deepEqual(afterAllDeleted.companiesInterviewed, []);
+});
+
+test('formatSafeSessionDate formats valid ISO dates and falls back safely on malformed or missing dates', () => {
+  assert.match(
+    formatSafeSessionDate('2026-12-12T10:00:00.000Z'),
+    /Dec 12, 2026/
+  );
+  assert.match(
+    formatSafeSessionDate('2026-12-12T10:00:00.000Z', { includeTime: true }),
+    /Dec 12, 2026.*:/
+  );
+  assert.equal(formatSafeSessionDate('not-a-real-date'), 'Unknown Date');
+  assert.equal(
+    formatSafeSessionDate('', { fallback: 'Unknown' }),
+    'Unknown'
+  );
+  assert.equal(
+    formatSafeSessionDate(null, { fallback: 'N/A' }),
+    'N/A'
+  );
 });

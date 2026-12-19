@@ -1,16 +1,18 @@
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useMemo, useRef, useState, useEffect } from 'react';
 import { InterviewConfig, PastSession, User, ViewState } from '../types';
 import {
   HistoryReadinessFilter,
   HistorySortMode,
   buildHistoryCsv,
   buildMarkdownSessionReport,
+  clampScore,
   computeCompetencyAverages,
   filterAndSortPastSessions,
+  formatSafeSessionDate,
   removePastSessionsFromUser,
 } from '../lib/prepAnalytics';
 import { sanitizeDownloadFilename } from '../lib/shareCodec';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import {
   Building2,
   Calendar,
@@ -24,7 +26,6 @@ import {
   PlayCircle,
   Trash2,
 } from 'lucide-react';
-import { format, parseISO } from 'date-fns';
 
 interface HistoryViewProps {
   user: User;
@@ -39,6 +40,7 @@ export function HistoryView({
   onUpdateUser,
   onPracticeSession,
 }: HistoryViewProps) {
+  const prefersReducedMotion = useReducedMotion();
   const [selectedSession, setSelectedSession] = useState<PastSession | null>(
     null
   );
@@ -49,6 +51,9 @@ export function HistoryView({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [confirmModalDelete, setConfirmModalDelete] = useState(false);
+  const closeModalButtonRef = useRef<HTMLButtonElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const revokeTimersRef = useRef<Map<number, string>>(new Map());
 
   const pastSessions = useMemo(
     () => user.pastSessions || [],
@@ -56,16 +61,55 @@ export function HistoryView({
   );
 
   useEffect(() => {
+    const timers = revokeTimersRef.current;
+    return () => {
+      timers.forEach((url, id) => {
+        window.clearTimeout(id);
+        URL.revokeObjectURL(url);
+      });
+      timers.clear();
+    };
+  }, []);
+
+  const isModalOpen = selectedSession !== null;
+  useEffect(() => {
     setConfirmModalDelete(false);
-    if (!selectedSession) return;
+  }, [selectedSession?.id]);
+
+  useEffect(() => {
+    if (!isModalOpen) return;
+
+    previousFocusRef.current =
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+
+    const rafId =
+      typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame(() => {
+            closeModalButtonRef.current?.focus();
+          })
+        : null;
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         setSelectedSession(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedSession]);
+    return () => {
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+      }
+      window.removeEventListener('keydown', onKeyDown);
+      if (previousFocusRef.current && previousFocusRef.current.isConnected) {
+        previousFocusRef.current.focus();
+      }
+      previousFocusRef.current = null;
+    };
+  }, [isModalOpen]);
 
   // Prune stale selections if sessions list shrinks
   useEffect(() => {
@@ -121,20 +165,29 @@ export function HistoryView({
     return 'text-rose-700 dark:text-rose-400';
   };
 
-  const handleExportCSV = () => {
-    if (!filteredSessions.length) return;
-
-    const csvContent = buildHistoryCsv(filteredSessions);
-
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const triggerBlobDownload = (content: string, mimeType: string, filename: string) => {
+    const blob = new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', url);
-    link.setAttribute('download', 'interview_history.csv');
+    link.href = url;
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    const timerId = window.setTimeout(() => {
+      revokeTimersRef.current.delete(timerId);
+      URL.revokeObjectURL(url);
+    }, 1000);
+    revokeTimersRef.current.set(timerId, url);
+  };
+
+  const handleExportCSV = () => {
+    if (!filteredSessions.length) return;
+    triggerBlobDownload(
+      buildHistoryCsv(filteredSessions),
+      'text/csv;charset=utf-8;',
+      'interview_history.csv'
+    );
   };
 
   const toggleSelectSession = (id: string) => {
@@ -175,16 +228,11 @@ export function HistoryView({
   };
 
   const handleExportMarkdown = (session: PastSession) => {
-    const markdown = buildMarkdownSessionReport(session);
-    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${sanitizeDownloadFilename(session.company, 'session')}-${sanitizeDownloadFilename(session.role, 'brief')}.md`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(
+      buildMarkdownSessionReport(session),
+      'text/markdown;charset=utf-8;',
+      `${sanitizeDownloadFilename(session.company, 'session')}-${sanitizeDownloadFilename(session.role, 'brief')}.md`
+    );
   };
 
   const handlePracticeWeakestFromSession = (session: PastSession) => {
@@ -398,9 +446,9 @@ export function HistoryView({
           {filteredSessions.map((session, i) => (
             <motion.div
               key={session.id || i}
-              initial={{ opacity: 0, y: 10 }}
+              initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: i * 0.03 }}
+              transition={prefersReducedMotion ? { duration: 0 } : { delay: Math.min(i, 8) * 0.03 }}
               className={`amoled-surface rounded-2xl p-5 flex items-center gap-4 hover:border-violet-500/50 transition-colors ${
                 selectedIds.has(session.id)
                   ? 'border-violet-500/60 bg-violet-500/5'
@@ -451,9 +499,9 @@ export function HistoryView({
                         className="text-[#5a5170] dark:text-[#a69cbe]"
                       />
                       <span>
-                        {session.date
-                          ? format(parseISO(session.date), 'MMM d, yyyy')
-                          : 'Unknown Date'}
+                        {formatSafeSessionDate(session.date, {
+                          fallback: 'Unknown Date',
+                        })}
                       </span>
                     </div>
                     <div
@@ -485,9 +533,23 @@ export function HistoryView({
           ))}
 
           {filteredSessions.length === 0 && (
-            <div className="amoled-surface rounded-2xl p-8 text-center text-sm text-[#5a5170] dark:text-[#a69cbe]">
-              No sessions match your current filter
-              {query ? ` ("${query}")` : ''}.
+            <div className="amoled-surface rounded-2xl p-8 text-center space-y-3">
+              <p className="text-sm text-[#5a5170] dark:text-[#a69cbe]">
+                No sessions match your current filter
+                {query ? ` ("${query}")` : ''}.
+              </p>
+              {(query || readinessFilter !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery('');
+                    setReadinessFilter('all');
+                  }}
+                  className="px-4 py-2 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-violet-700 dark:text-violet-300 hover:border-violet-500/50 cursor-pointer"
+                >
+                  Clear filters
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -507,13 +569,14 @@ export function HistoryView({
               role="dialog"
               aria-modal="true"
               aria-labelledby="history-modal-title"
-              initial={{ opacity: 0, scale: 0.97, y: 16 }}
+              initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.97, y: 16 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.97, y: 16 }}
+              exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.97, y: 16 }}
               onClick={(e) => e.stopPropagation()}
               className="amoled-surface rounded-2xl p-6 md:p-8 max-w-2xl w-full shadow-2xl overflow-y-auto max-h-[90vh] relative custom-scrollbar"
             >
               <button
+                ref={closeModalButtonRef}
                 type="button"
                 aria-label="Close session summary"
                 onClick={() => setSelectedSession(null)}
@@ -572,12 +635,10 @@ export function HistoryView({
                     Completed
                   </div>
                   <div className="text-sm text-[#140f1f] dark:text-[#d8d0ea] font-mono tabular-nums">
-                    {selectedSession.date
-                      ? format(
-                          parseISO(selectedSession.date),
-                          'MMM d, yyyy h:mm a'
-                        )
-                      : 'Unknown'}
+                    {formatSafeSessionDate(selectedSession.date, {
+                      includeTime: true,
+                      fallback: 'Unknown',
+                    })}
                   </div>
                 </div>
               </div>
@@ -609,24 +670,27 @@ export function HistoryView({
                         label: 'Problem Solving',
                         val: selectedSession.skillScores.problemSolving,
                       },
-                    ].map((s) => (
-                      <div key={s.label} className="space-y-1">
-                        <div className="flex justify-between text-xs">
-                          <span className="text-[#362f47] dark:text-[#d8d0ea]">
-                            {s.label}
-                          </span>
-                          <span className="font-mono tabular-nums text-violet-700 dark:text-violet-300">
-                            {s.val}%
-                          </span>
+                    ].map((s) => {
+                      const pct = clampScore(Math.round(Number(s.val) || 0));
+                      return (
+                        <div key={s.label} className="space-y-1">
+                          <div className="flex justify-between text-xs">
+                            <span className="text-[#362f47] dark:text-[#d8d0ea]">
+                              {s.label}
+                            </span>
+                            <span className="font-mono tabular-nums text-violet-700 dark:text-violet-300">
+                              {pct}%
+                            </span>
+                          </div>
+                          <div className="h-1.5 bg-[#f2ecfc] dark:bg-[#140e24] rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-gradient-to-r from-violet-600 to-purple-500 rounded-full"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
                         </div>
-                        <div className="h-1.5 bg-[#f2ecfc] dark:bg-[#140e24] rounded-full overflow-hidden">
-                          <div
-                            className="h-full bg-gradient-to-r from-violet-600 to-purple-500 rounded-full"
-                            style={{ width: `${Math.min(100, s.val)}%` }}
-                          />
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}

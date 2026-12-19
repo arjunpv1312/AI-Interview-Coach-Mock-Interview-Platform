@@ -771,3 +771,35 @@ export function getFirstDisplayName(fullName?: string | null): string {
   if (!cleaned) return 'Candidate';
   return cleaned.split(/\s+/)[0] || 'Candidate';
 }
+
+export function formatSafeSessionDate(
+  rawDate?: string | null,
+  options: { includeTime?: boolean; fallback?: string } = {}
+): string {
+  const { includeTime = false, fallback = 'Unknown Date' } = options;
+  if (typeof rawDate !== 'string') return fallback;
+  const trimmed = rawDate.trim();
+  if (!trimmed) return fallback;
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return fallback;
+  try {
+    return new Intl.DateTimeFormat(
+      'en-US',
+      includeTime
+        ? {
+            month: 'short',
+            day: 'numeric',
+            year: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit',
+          }
+        : {
+            month: 'short',
+            day: 'numeric',
+            year: 'numeric',
+          }
+    ).format(parsed);
+  } catch {
+    return fallback;
+  }
+}
