@@ -20,16 +20,12 @@ import {
   copyTextWithFallback,
   sanitizeDownloadFilename,
 } from '../lib/shareCodec';
-
-interface CertificateMilestone {
-  id: string;
-  title: string;
-  subtitle: string;
-  description: string;
-  isUnlocked: boolean;
-  progress: string;
-  progressPercent: number;
-}
+import {
+  buildCertificateMilestones,
+  CertificateMilestone,
+  formatCertificateIssueDate,
+  resolveCertificateRecipientName,
+} from '../lib/certificates';
 
 interface CertificateViewProps {
   user: User;
@@ -47,77 +43,54 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
   const [manualShareUrl, setManualShareUrl] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
 
-  const issueDate = useMemo(
-    () =>
-      new Date().toLocaleDateString('en-US', {
-        year: 'numeric',
-        month: 'long',
-        day: 'numeric',
-      }),
-    []
+  const issueDate = useMemo(() => formatCertificateIssueDate(), []);
+  const recipientName = useMemo(
+    () => resolveCertificateRecipientName(user.fullName),
+    [user.fullName]
   );
+
+  const clearCopyTimer = () => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  };
 
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
+      clearCopyTimer();
     };
   }, []);
 
-  const highestScore =
-    user.scoreHistory && user.scoreHistory.length > 0
-      ? Math.max(...user.scoreHistory)
-      : 0;
-  const streak = user.loginStreak || 0;
+  const certificates = useMemo(
+    () => buildCertificateMilestones(user),
+    [user]
+  );
 
-  const certificates = [
-    {
-      id: 'dedicated-13',
-      title: 'Dedicated Candidate',
-      subtitle: 'Completed 13 Interviews',
-      description:
-        'Awarded for sustained commitment to mastering technical and architectural interviews through consistent mock practice.',
-      isUnlocked: user.totalInterviews >= 13,
-      progress: `${user.totalInterviews}/13`,
-      progressPercent: Math.min(100, (user.totalInterviews / 13) * 100),
-    },
-    {
-      id: 'master-20',
-      title: 'Master Interviewee',
-      subtitle: 'Completed 20 Interviews',
-      description:
-        'An executive milestone recognizing deep readiness across system design, coding depth, and structured communication.',
-      isUnlocked: user.totalInterviews >= 20,
-      progress: `${user.totalInterviews}/20`,
-      progressPercent: Math.min(100, (user.totalInterviews / 20) * 100),
-    },
-    {
-      id: 'top-performer',
-      title: 'Top Performer',
-      subtitle: 'Achieved a Score of 90+',
-      description:
-        'Recognizes outstanding technical proficiency, resume storytelling clarity, and bar-raiser readiness in a scored round.',
-      isUnlocked: highestScore >= 90,
-      progress: `High Score: ${highestScore}`,
-      progressPercent: Math.min(100, (highestScore / 90) * 100),
-    },
-    {
-      id: 'streak-7',
-      title: 'Consistency Champion',
-      subtitle: '7-Day Practice Streak',
-      description:
-        'Awarded for disciplined daily execution across seven consecutive calendar days.',
-      isUnlocked: streak >= 7,
-      progress: `${streak}/7`,
-      progressPercent: Math.min(100, (streak / 7) * 100),
-    },
-  ];
+  useEffect(() => {
+    clearCopyTimer();
+    setSelectedCert(null);
+    setManualShareUrl(null);
+    setActionError('');
+    setCopiedUrl(false);
+  }, [user.id]);
+
+  useEffect(() => {
+    if (!selectedCert) return;
+    const latest = certificates.find((c) => c.id === selectedCert.id);
+    if (!latest || !latest.isUnlocked) {
+      clearCopyTimer();
+      setSelectedCert(null);
+      setManualShareUrl(null);
+      setActionError('');
+      setCopiedUrl(false);
+    }
+  }, [certificates, selectedCert]);
 
   const getCertPayload = (cert: CertificateMilestone) => ({
-    name: user.fullName,
+    name: recipientName,
     title: cert.title,
     date: issueDate,
   });
@@ -130,7 +103,7 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
     : '';
 
   const handleDownload = async () => {
-    if (!certificateRef.current || !selectedCert) return;
+    if (!certificateRef.current || !selectedCert || downloading) return;
     setActionError('');
     try {
       setDownloading(true);
@@ -141,7 +114,7 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
       });
       if (!isMountedRef.current) return;
       const link = document.createElement('a');
-      link.download = `Certificate_${sanitizeDownloadFilename(selectedCert.title)}_${sanitizeDownloadFilename(user.fullName, 'Candidate')}.png`;
+      link.download = `Certificate_${sanitizeDownloadFilename(selectedCert.title)}_${sanitizeDownloadFilename(recipientName, 'Candidate')}.png`;
       link.href = dataUrl;
       document.body.appendChild(link);
       link.click();
@@ -194,6 +167,7 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
             aria-label={selectedCert ? 'Back to Certificates' : 'Back to Dashboard'}
             onClick={() => {
               if (selectedCert) {
+                clearCopyTimer();
                 setSelectedCert(null);
                 setManualShareUrl(null);
                 setActionError('');
@@ -333,7 +307,14 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
                       <span>Progress</span>
                       <span>{cert.progress}</span>
                     </div>
-                    <div className="h-2 w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-full overflow-hidden">
+                    <div
+                      role="progressbar"
+                      aria-label={`${cert.title} progress`}
+                      aria-valuenow={cert.progressPercent}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      className="h-2 w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-full overflow-hidden"
+                    >
                       <div
                         className={`h-full rounded-full transition-all duration-700 ${
                           cert.isUnlocked
@@ -349,7 +330,13 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
                 {cert.isUnlocked ? (
                   <button
                     type="button"
-                    onClick={() => setSelectedCert(cert)}
+                    onClick={() => {
+                      clearCopyTimer();
+                      setManualShareUrl(null);
+                      setActionError('');
+                      setCopiedUrl(false);
+                      setSelectedCert(cert);
+                    }}
                     className="w-full py-3.5 px-6 flex items-center justify-between text-xs font-bold bg-violet-600/10 hover:bg-violet-600/20 text-violet-700 dark:text-violet-300 border-t border-[#e4ddf5] dark:border-[#26193f] transition-colors cursor-pointer"
                   >
                     <span>Preview &amp; Export Certificate</span>
@@ -420,7 +407,7 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
                   </p>
                   <div className="border-b border-violet-500/35 pb-2 inline-block px-10">
                     <h3 className="text-2xl md:text-3xl font-bold text-[#140f1f] dark:text-white capitalize">
-                      {user.fullName}
+                      {recipientName}
                     </h3>
                   </div>
                 </div>
