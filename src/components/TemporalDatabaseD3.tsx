@@ -8,6 +8,12 @@ import {
   TemporalDomainId,
 } from '../data/horizon5026';
 import {
+  computeTemporalLineage,
+  filterTemporalNodes,
+  getDefaultTemporalNodeId,
+  resolveSelectedTemporalNode,
+} from '../lib/temporalGraph';
+import {
   ArrowRight,
   Database,
   GitBranch,
@@ -35,12 +41,18 @@ export function TemporalDatabaseD3({
     'all'
   );
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedId, setSelectedId] = useState<string>(
-    activeEraMode === '5026'
-      ? 'ephemeral-semantic-app-5026'
-      : 'hnsw-raft-2026'
+  const [selectedId, setSelectedId] = useState<string>(() =>
+    getDefaultTemporalNodeId(activeEraMode)
   );
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const prevEraModeRef = useRef(activeEraMode);
+
+  useEffect(() => {
+    if (prevEraModeRef.current !== activeEraMode) {
+      prevEraModeRef.current = activeEraMode;
+      setSelectedId(getDefaultTemporalNodeId(activeEraMode));
+    }
+  }, [activeEraMode]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -56,89 +68,47 @@ export function TemporalDatabaseD3({
     return () => observer.disconnect();
   }, []);
 
-  const filteredNodes = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return TEMPORAL_DISCOVERY_NODES.filter((node) => {
-      const matchesDomain =
-        domainFilter === 'all' || node.domain === domainFilter;
-      if (!matchesDomain) return false;
-      if (!q) return true;
-      return (
-        node.name.toLowerCase().includes(q) ||
-        node.summary.toLowerCase().includes(q) ||
-        node.domainLabel.toLowerCase().includes(q) ||
-        String(node.eraYear).includes(q) ||
-        node.complexityOrMetric.toLowerCase().includes(q)
-      );
-    });
-  }, [domainFilter, searchQuery]);
+  const filteredNodes = useMemo(
+    () =>
+      filterTemporalNodes(
+        TEMPORAL_DISCOVERY_NODES,
+        domainFilter,
+        searchQuery
+      ),
+    [domainFilter, searchQuery]
+  );
 
-  const selectedNode = useMemo<TemporalDiscoveryNode>(() => {
-    const found = filteredNodes.find((n) => n.id === selectedId);
-    if (found) return found;
-    return (
-      TEMPORAL_DISCOVERY_NODES.find((n) => n.id === selectedId) ||
-      filteredNodes[0] ||
-      TEMPORAL_DISCOVERY_NODES[0]
-    );
-  }, [filteredNodes, selectedId]);
+  const selectedNode = useMemo<TemporalDiscoveryNode>(
+    () =>
+      resolveSelectedTemporalNode(
+        TEMPORAL_DISCOVERY_NODES,
+        filteredNodes,
+        selectedId
+      ) || TEMPORAL_DISCOVERY_NODES[0],
+    [filteredNodes, selectedId]
+  );
 
   const focusNodeId = hoveredId || selectedNode.id;
 
-  const { relatedNodeIds, relatedEdgeKeys } = useMemo(() => {
-    const nodeSet = new Set<string>([focusNodeId]);
-    const edgeSet = new Set<string>();
-    const nodeById = new Map(TEMPORAL_DISCOVERY_NODES.map((n) => [n.id, n]));
-
-    // Walk ancestors
-    const walkUp = (id: string) => {
-      const current = nodeById.get(id);
-      if (!current) return;
-      for (const pid of current.prerequisiteIds) {
-        edgeSet.add(`${pid}->${id}`);
-        if (!nodeSet.has(pid)) {
-          nodeSet.add(pid);
-          walkUp(pid);
-        }
-      }
-    };
-
-    // Walk descendants
-    const walkDown = (id: string) => {
-      for (const candidate of TEMPORAL_DISCOVERY_NODES) {
-        if (candidate.prerequisiteIds.includes(id)) {
-          edgeSet.add(`${id}->${candidate.id}`);
-          if (!nodeSet.has(candidate.id)) {
-            nodeSet.add(candidate.id);
-            walkDown(candidate.id);
-          }
-        }
-      }
-    };
-
-    walkUp(focusNodeId);
-    walkDown(focusNodeId);
-
-    return { relatedNodeIds: nodeSet, relatedEdgeKeys: edgeSet };
-  }, [focusNodeId]);
-
-  const predecessors = useMemo(
-    () =>
-      selectedNode.prerequisiteIds
-        .map((id) => TEMPORAL_DISCOVERY_NODES.find((n) => n.id === id))
-        .filter((n): n is TemporalDiscoveryNode => Boolean(n)),
-    [selectedNode]
+  const { relatedNodeIds, relatedEdgeKeys } = useMemo(
+    () => computeTemporalLineage(TEMPORAL_DISCOVERY_NODES, focusNodeId),
+    [focusNodeId]
   );
 
-  const descendants = useMemo(
-    () =>
-      TEMPORAL_DISCOVERY_NODES.filter((n) =>
-        n.prerequisiteIds.includes(selectedNode.id)
-      ),
-    [selectedNode]
+  const { predecessors, descendants } = useMemo(
+    () => computeTemporalLineage(TEMPORAL_DISCOVERY_NODES, selectedNode.id),
+    [selectedNode.id]
   );
 
-  // D3 SVG Evolutionary Timeline Rendering
+  const visibleIdSet = useMemo(
+    () => new Set(filteredNodes.map((n) => n.id)),
+    [filteredNodes]
+  );
+  const visibleIdSetRef = useRef(visibleIdSet);
+  visibleIdSetRef.current = visibleIdSet;
+
+  // Effect 1: Build D3 SVG geometry once per layout/era/domain change so hover & selection
+  // never destroy the DOM or drop keyboard focus.
   useEffect(() => {
     const svgEl = svgRef.current;
     if (!svgEl) return;
@@ -174,8 +144,6 @@ export function TemporalDatabaseD3({
         node,
       });
     }
-
-    const visibleIdSet = new Set(filteredNodes.map((n) => n.id));
 
     // Epoch vertical guides & labels
     const epochGroup = svg.append('g').attr('class', 'epoch-guides');
@@ -251,9 +219,6 @@ export function TemporalDatabaseD3({
         if (!sourcePos) continue;
 
         const key = `${pid}->${node.id}`;
-        const isHighlighted = relatedEdgeKeys.has(key);
-        const bothVisible = visibleIdSet.has(pid) && visibleIdSet.has(node.id);
-
         const pathD = linkGenerator({
           source: [sourcePos.x, sourcePos.y],
           target: [targetPos.x, targetPos.y],
@@ -261,14 +226,15 @@ export function TemporalDatabaseD3({
 
         edgesGroup
           .append('path')
+          .attr('class', 'lineage-edge')
+          .attr('data-source-id', pid)
+          .attr('data-target-id', node.id)
+          .attr('data-edge-key', key)
           .attr('d', pathD || '')
           .attr('fill', 'none')
-          .attr('stroke', isHighlighted ? '#8b5cf6' : 'currentColor')
-          .attr(
-            'stroke-opacity',
-            !bothVisible ? 0.06 : isHighlighted ? 0.92 : 0.2
-          )
-          .attr('stroke-width', isHighlighted ? 2.4 : 1.3);
+          .attr('stroke', 'currentColor')
+          .attr('stroke-opacity', 0.2)
+          .attr('stroke-width', 1.3);
       }
     }
 
@@ -278,45 +244,49 @@ export function TemporalDatabaseD3({
       const pos = nodePositions.get(node.id);
       if (!pos) continue;
 
-      const isVisible = visibleIdSet.has(node.id);
-      const isSelected = node.id === selectedNode.id;
-      const isRelated = relatedNodeIds.has(node.id);
-
       const g = nodesGroup
         .append('g')
+        .attr('class', 'discovery-node')
+        .attr('data-node-id', node.id)
         .attr('transform', `translate(${pos.x}, ${pos.y})`)
-        .attr('tabindex', isVisible ? 0 : -1)
         .attr('role', 'button')
         .attr(
           'aria-label',
           `${node.name}, Year ${node.eraYear}, ${node.domainLabel}`
         )
-        .style('cursor', isVisible ? 'pointer' : 'default')
-        .style('opacity', isVisible ? (isRelated ? 1 : 0.55) : 0.16)
         .on('click', () => {
-          if (isVisible) setSelectedId(node.id);
+          if (visibleIdSetRef.current.has(node.id)) setSelectedId(node.id);
         })
         .on('mouseenter', () => {
-          if (isVisible) setHoveredId(node.id);
+          if (visibleIdSetRef.current.has(node.id)) setHoveredId(node.id);
         })
         .on('mouseleave', () => {
           setHoveredId(null);
         })
+        .on('focus', () => {
+          if (visibleIdSetRef.current.has(node.id)) setHoveredId(node.id);
+        })
+        .on('blur', () => {
+          setHoveredId((curr) => (curr === node.id ? null : curr));
+        })
         .on('keydown', (event: KeyboardEvent) => {
-          if (isVisible && (event.key === 'Enter' || event.key === ' ')) {
+          if (
+            visibleIdSetRef.current.has(node.id) &&
+            (event.key === 'Enter' || event.key === ' ')
+          ) {
             event.preventDefault();
             setSelectedId(node.id);
           }
         });
 
-      if (isSelected) {
-        g.append('circle')
-          .attr('r', 15)
-          .attr('fill', '#8b5cf6')
-          .attr('fill-opacity', 0.18)
-          .attr('stroke', '#a78bfa')
-          .attr('stroke-width', 1.5);
-      }
+      g.append('circle')
+        .attr('class', 'node-halo')
+        .attr('r', 15)
+        .attr('fill', '#8b5cf6')
+        .attr('fill-opacity', 0)
+        .attr('stroke', '#a78bfa')
+        .attr('stroke-width', 1.5)
+        .attr('stroke-opacity', 0);
 
       const fillTone =
         node.maturity === 'Production'
@@ -328,36 +298,86 @@ export function TemporalDatabaseD3({
               : '#c026d3';
 
       g.append('circle')
-        .attr('r', isSelected ? 8.5 : isRelated ? 7 : 5.5)
+        .attr('class', 'node-core')
+        .attr('r', 5.5)
         .attr('fill', fillTone)
-        .attr('stroke', isSelected ? '#ffffff' : '#090512')
-        .attr('stroke-width', isSelected ? 2.2 : 1.2);
+        .attr('stroke', '#090512')
+        .attr('stroke-width', 1.2);
 
-      // Compact title label tucked neatly above/beside node
       const labelAnchor = node.eraYear === 5026 ? 'end' : 'start';
       const labelDx = node.eraYear === 5026 ? -13 : 12;
       const truncatedName =
         node.name.length > 26 ? `${node.name.slice(0, 24)}…` : node.name;
 
       g.append('text')
+        .attr('class', 'node-label')
         .attr('x', labelDx)
         .attr('y', -9)
         .attr('text-anchor', labelAnchor)
         .attr('fill', 'currentColor')
-        .attr('opacity', isSelected || isRelated ? 0.96 : 0.72)
+        .attr('opacity', 0.72)
         .style('font-family', 'Plus Jakarta Sans, sans-serif')
-        .style('font-size', isSelected ? '11.5px' : '10.5px')
-        .style('font-weight', isSelected ? '700' : '500')
+        .style('font-size', '10.5px')
+        .style('font-weight', '500')
         .text(truncatedName);
     }
+  }, [activeEraMode, containerWidth, domainFilter]);
+
+  // Effect 2: Update visibility, hover lineage, and selection styling in place.
+  useEffect(() => {
+    const svgEl = svgRef.current;
+    if (!svgEl) return;
+    const svg = d3.select(svgEl);
+
+    svg.selectAll<SVGPathElement, unknown>('path.lineage-edge').each(function () {
+      const el = d3.select(this);
+      const key = el.attr('data-edge-key') || '';
+      const sourceId = el.attr('data-source-id') || '';
+      const targetId = el.attr('data-target-id') || '';
+      const isHighlighted = relatedEdgeKeys.has(key);
+      const bothVisible = visibleIdSet.has(sourceId) && visibleIdSet.has(targetId);
+
+      el.attr('stroke', isHighlighted ? '#8b5cf6' : 'currentColor')
+        .attr(
+          'stroke-opacity',
+          !bothVisible ? 0.06 : isHighlighted ? 0.92 : 0.2
+        )
+        .attr('stroke-width', isHighlighted ? 2.4 : 1.3);
+    });
+
+    svg.selectAll<SVGGElement, unknown>('g.discovery-node').each(function () {
+      const g = d3.select(this);
+      const nodeId = g.attr('data-node-id') || '';
+      const isVisible = visibleIdSet.has(nodeId);
+      const isSelected = nodeId === selectedNode.id;
+      const isRelated = relatedNodeIds.has(nodeId);
+
+      g.attr('tabindex', isVisible ? 0 : -1)
+        .style('cursor', isVisible ? 'pointer' : 'default')
+        .style('opacity', isVisible ? (isRelated ? 1 : 0.55) : 0.16);
+
+      g.select<SVGCircleElement>('circle.node-halo')
+        .attr('fill-opacity', isSelected ? 0.18 : 0)
+        .attr('stroke-opacity', isSelected ? 1 : 0);
+
+      g.select<SVGCircleElement>('circle.node-core')
+        .attr('r', isSelected ? 8.5 : isRelated ? 7 : 5.5)
+        .attr('stroke', isSelected ? '#ffffff' : '#090512')
+        .attr('stroke-width', isSelected ? 2.2 : 1.2);
+
+      g.select<SVGTextElement>('text.node-label')
+        .attr('opacity', isSelected || isRelated ? 0.96 : 0.72)
+        .style('font-size', isSelected ? '11.5px' : '10.5px')
+        .style('font-weight', isSelected ? '700' : '500');
+    });
   }, [
     activeEraMode,
     containerWidth,
     domainFilter,
-    filteredNodes,
     relatedEdgeKeys,
     relatedNodeIds,
     selectedNode.id,
+    visibleIdSet,
   ]);
 
   const discoveredCount = filteredNodes.filter(
@@ -469,9 +489,21 @@ export function TemporalDatabaseD3({
           </div>
 
           {filteredNodes.length === 0 && (
-            <div className="p-4 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] text-center text-xs text-[#5a5170] dark:text-[#a69cbe]">
-              No discoveries match “{searchQuery}”. Clear the search filter to
-              inspect the full 3,000-year timeline.
+            <div className="p-4 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] text-center space-y-2.5 text-xs text-[#5a5170] dark:text-[#a69cbe]">
+              <p>
+                No discoveries match “{searchQuery}”. Clear the search filter to
+                inspect the full 3,000-year timeline.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setDomainFilter('all');
+                }}
+                className="px-3.5 py-1.5 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500/60 text-xs font-semibold text-violet-700 dark:text-violet-300 cursor-pointer"
+              >
+                Clear filters
+              </button>
             </div>
           )}
         </div>

@@ -15,6 +15,13 @@ import {
   setCachedLearnerModule,
 } from '../lib/learnerCache';
 import {
+  MAX_LEARNER_TOPIC_LENGTH,
+  buildLearnerPracticeFocusTopics,
+  buildLearnerQuickTopics,
+  normalizeLearnerTopic,
+  resolveSafeLearnerResourceUrl,
+} from '../lib/learnerUtils';
+import {
   ArrowLeft,
   BookOpen,
   Search,
@@ -25,7 +32,7 @@ import {
   Cpu,
   PlayCircle,
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 
 interface LearnerViewProps {
   user?: User | null;
@@ -50,7 +57,9 @@ export function LearnerView({
   onNavigate,
   onPracticeConcept,
 }: LearnerViewProps) {
+  const prefersReducedMotion = useReducedMotion();
   const [topic, setTopic] = useState('System Design');
+  const [loadedTopic, setLoadedTopic] = useState('System Design');
   const [loading, setLoading] = useState(false);
   const [fromCache, setFromCache] = useState(false);
   const [cooldownSeconds, setCooldownSeconds] = useState(() =>
@@ -60,30 +69,46 @@ export function LearnerView({
   const abortRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef(0);
   const isMountedRef = useRef(true);
+  const isCooldownErrorRef = useRef(false);
+  const userIdRef = useRef<string | undefined>(user?.id);
+  const loadedTopicRef = useRef('System Design');
 
-  const resumeSkills = (user?.resumeProfile?.skills || []).slice(0, 4);
-  const quickTopics = Array.from(
-    new Set([...resumeSkills, ...DEFAULT_TOPICS])
-  ).slice(0, 6);
+  const quickTopics = buildLearnerQuickTopics(
+    user?.resumeProfile?.skills,
+    DEFAULT_TOPICS,
+    6
+  );
 
   useEffect(() => {
     if (cooldownSeconds <= 0) return;
     const timerId = window.setInterval(() => {
       const remaining = getLearnerCooldownRemainingSeconds();
       setCooldownSeconds(remaining);
+      if (remaining === 0 && isCooldownErrorRef.current) {
+        isCooldownErrorRef.current = false;
+        setData(null);
+      }
     }, 1000);
     return () => window.clearInterval(timerId);
   }, [cooldownSeconds]);
 
   const fetchModule = useCallback(
-    async (searchTopic: string, forceRefresh = false) => {
-      const cacheKey = buildLearnerCacheKey(user?.id, searchTopic);
+    async (rawTopic: string, forceRefresh = false) => {
+      const cleanTopic = normalizeLearnerTopic(rawTopic);
+      if (!cleanTopic) {
+        return;
+      }
+
+      const cacheKey = buildLearnerCacheKey(user?.id, cleanTopic);
+      isCooldownErrorRef.current = false;
 
       if (!forceRefresh) {
         const cached = getCachedLearnerModule(cacheKey);
         if (cached) {
           abortRef.current?.abort();
           requestIdRef.current += 1;
+          loadedTopicRef.current = cleanTopic;
+          setLoadedTopic(cleanTopic);
           setLoading(false);
           setData(cached.module);
           setFromCache(true);
@@ -95,6 +120,7 @@ export function LearnerView({
       if (activeCooldown > 0) {
         setCooldownSeconds(activeCooldown);
         setFromCache(false);
+        isCooldownErrorRef.current = true;
         setData({
           error: `AI quota cooldown active. Please retry in ${activeCooldown}s.`,
         });
@@ -111,13 +137,15 @@ export function LearnerView({
         controller.abort();
       }, 25000);
 
+      loadedTopicRef.current = cleanTopic;
+      setLoadedTopic(cleanTopic);
       setLoading(true);
       setFromCache(false);
       try {
         const res = await apiFetch('/api/learner', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ topic: searchTopic }),
+          body: JSON.stringify({ topic: cleanTopic }),
           signal: controller.signal,
         });
         if (!isMountedRef.current || requestIdRef.current !== myRequestId) {
@@ -125,6 +153,9 @@ export function LearnerView({
         }
         if (!res.ok) {
           const errPayload = await res.json().catch(() => null);
+          if (!isMountedRef.current || requestIdRef.current !== myRequestId) {
+            return;
+          }
           if (
             res.status === 429 ||
             (res.status === 503 && Boolean(errPayload?.quotaExceeded))
@@ -136,6 +167,7 @@ export function LearnerView({
                 30
               )
             );
+            isCooldownErrorRef.current = true;
             setCooldownSeconds(retrySeconds);
             setData({
               error: `AI quota cooldown active. Retry available in ${retrySeconds}s.`,
@@ -179,24 +211,21 @@ export function LearnerView({
 
   useEffect(() => {
     isMountedRef.current = true;
-    fetchModule(topic, false);
+    const accountChanged = userIdRef.current !== user?.id;
+    if (accountChanged) {
+      userIdRef.current = user?.id;
+      abortRef.current?.abort();
+      setData(null);
+      setFromCache(false);
+    }
+    void fetchModule(loadedTopicRef.current, false);
     return () => {
       isMountedRef.current = false;
       abortRef.current?.abort();
     };
-  }, []);
+  }, [fetchModule, user?.id]);
 
-  const resolveSafeResourceUrl = (
-    rawUrl: string | undefined,
-    name: string
-  ) => {
-    if (rawUrl && /^https:\/\//i.test(rawUrl.trim())) {
-      return rawUrl.trim();
-    }
-    return `https://www.google.com/search?q=${encodeURIComponent(
-      `${name} ${topic} engineering documentation`
-    )}`;
-  };
+  const normalizedDraftTopic = normalizeLearnerTopic(topic);
 
   return (
     <div className="max-w-6xl mx-auto space-y-6 pb-12">
@@ -241,17 +270,28 @@ export function LearnerView({
             <input
               type="text"
               aria-label="Search curriculum concept"
+              maxLength={MAX_LEARNER_TOPIC_LENGTH}
               value={topic}
               onChange={(e) => setTopic(e.target.value)}
               placeholder="Search any concept (e.g. Distributed Locks, GraphQL Federation, Kafka)..."
               className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl py-3 pl-11 pr-4 text-sm text-[#140f1f] dark:text-white placeholder:text-[#5a5170] dark:placeholder:text-[#a69cbe] focus:outline-none focus:border-violet-500 transition-colors"
-              onKeyDown={(e) => e.key === 'Enter' && fetchModule(topic, false)}
+              onKeyDown={(e) => {
+                if (
+                  e.key === 'Enter' &&
+                  !e.nativeEvent.isComposing &&
+                  !loading &&
+                  cooldownSeconds <= 0 &&
+                  normalizedDraftTopic
+                ) {
+                  void fetchModule(normalizedDraftTopic, false);
+                }
+              }}
             />
           </div>
           <button
             type="button"
-            onClick={() => fetchModule(topic, false)}
-            disabled={loading || cooldownSeconds > 0}
+            onClick={() => fetchModule(normalizedDraftTopic, false)}
+            disabled={loading || cooldownSeconds > 0 || !normalizedDraftTopic}
             className="flex items-center justify-center gap-2 amoled-btn-primary text-white px-6 py-3 rounded-xl text-sm font-bold transition-colors disabled:opacity-50 shrink-0 cursor-pointer whitespace-nowrap"
           >
             {loading ? (
@@ -298,7 +338,7 @@ export function LearnerView({
         {loading ? (
           <motion.div
             key="loading"
-            initial={{ opacity: 0 }}
+            initial={prefersReducedMotion ? false : { opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             aria-live="polite"
@@ -306,13 +346,13 @@ export function LearnerView({
           >
             <div className="w-10 h-10 border-2 border-violet-500/25 border-t-violet-600 dark:border-t-violet-400 rounded-full animate-spin" />
             <p className="text-xs font-medium text-violet-700 dark:text-violet-300">
-              Synthesizing industry curriculum for {topic}...
+              Synthesizing industry curriculum for {loadedTopic}...
             </p>
           </motion.div>
         ) : data && 'error' in data && data.error !== undefined ? (
           <motion.div
             key="error"
-            initial={{ opacity: 0 }}
+            initial={prefersReducedMotion ? false : { opacity: 0 }}
             animate={{ opacity: 1 }}
             role="alert"
             className="bg-rose-500/10 border border-rose-500/30 p-6 rounded-2xl text-center"
@@ -324,7 +364,7 @@ export function LearnerView({
         ) : data && !('error' in data) ? (
           <motion.div
             key="content"
-            initial={{ opacity: 0, y: 12 }}
+            initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
             className="space-y-6"
           >
@@ -340,7 +380,7 @@ export function LearnerView({
               </div>
               <button
                 type="button"
-                onClick={() => fetchModule(topic, true)}
+                onClick={() => fetchModule(loadedTopic, true)}
                 disabled={loading || cooldownSeconds > 0}
                 className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-700 dark:text-violet-300 hover:text-violet-900 dark:hover:text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               >
@@ -378,7 +418,11 @@ export function LearnerView({
                 </h3>
                 <ul className="space-y-3">
                   {data.resources?.map((r, i: number) => {
-                    const href = resolveSafeResourceUrl(r.url, r.name);
+                    const href = resolveSafeLearnerResourceUrl(
+                      r.url,
+                      r.name,
+                      loadedTopic
+                    );
                     return (
                       <li key={i}>
                         <a
@@ -424,7 +468,10 @@ export function LearnerView({
                       onClick={() =>
                         onPracticeConcept
                           ? onPracticeConcept({
-                              focusTopics: `${topic}: ${q.question}`,
+                              focusTopics: buildLearnerPracticeFocusTopics(
+                                loadedTopic,
+                                q.question
+                              ),
                             })
                           : onNavigate('setup')
                       }
