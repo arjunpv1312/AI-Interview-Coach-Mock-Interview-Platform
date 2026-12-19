@@ -8,6 +8,7 @@ import {
   getCachedSimulation,
   getSimulationCooldownRemainingSeconds,
   parseSimulationRetryAfterSeconds,
+  sanitizeSimulationQuestions,
   setCachedSimulation,
 } from '../src/lib/simulationCache';
 
@@ -162,4 +163,29 @@ test('parseSimulationRetryAfterSeconds and shared cooldown track Retry-After bou
   clearSimulationCache();
   assert.equal(getCachedSimulation('shared-k', now + 100), null);
   assert.equal(getSimulationCooldownRemainingSeconds(now + 100), 0);
+});
+
+test('sanitizeSimulationQuestions drops non-string/blank items, collapses whitespace, and caps count and length', () => {
+  assert.deepEqual(sanitizeSimulationQuestions(null), []);
+  assert.deepEqual(
+    sanitizeSimulationQuestions([
+      '  Design   a  rate limiter\nwith Redis ',
+      '',
+      '   ',
+      42,
+      null,
+      'x'.repeat(700),
+      ...Array.from({ length: 12 }, (_, idx) => `Question ${idx}`),
+    ]).length,
+    10
+  );
+
+  const sanitized = sanitizeSimulationQuestions([
+    '  Design   a  rate limiter\nwith Redis ',
+    '   ',
+    'x'.repeat(700),
+  ]);
+  assert.equal(sanitized[0], 'Design a rate limiter with Redis');
+  assert.equal(sanitized[1].length, 600);
+  assert.ok(sanitized[1].endsWith('…'));
 });

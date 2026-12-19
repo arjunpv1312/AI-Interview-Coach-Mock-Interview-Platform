@@ -19,8 +19,27 @@ export interface CachedSimulationSet {
 
 export const SIMULATION_CACHE_MAX_ENTRIES = 12;
 export const SIMULATION_CACHE_TTL_MS = 15 * 60 * 1000;
+export const SIMULATION_MAX_QUESTIONS = 10;
+export const SIMULATION_MAX_QUESTION_CHARS = 600;
 const MIN_RETRY_AFTER_SECONDS = 1;
 const MAX_RETRY_AFTER_SECONDS = 300;
+
+export function sanitizeSimulationQuestions(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const cleaned: string[] = [];
+  for (const item of raw) {
+    if (cleaned.length >= SIMULATION_MAX_QUESTIONS) break;
+    if (typeof item !== 'string') continue;
+    const text = item.replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    cleaned.push(
+      text.length > SIMULATION_MAX_QUESTION_CHARS
+        ? `${text.slice(0, SIMULATION_MAX_QUESTION_CHARS - 1).trimEnd()}…`
+        : text
+    );
+  }
+  return cleaned;
+}
 
 export function buildResumeCacheToken(
   useResume: boolean,
@@ -123,9 +142,7 @@ export function createSimulationCacheStore(options?: {
       nowMs = Date.now()
     ): boolean {
       if (value.fallback) return false;
-      const cleanQuestions = value.questions
-        .map((q) => q.trim())
-        .filter((q) => q.length > 0);
+      const cleanQuestions = sanitizeSimulationQuestions(value.questions);
       if (cleanQuestions.length === 0) return false;
 
       if (cache.has(key)) {

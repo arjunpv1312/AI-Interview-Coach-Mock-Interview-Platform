@@ -19,11 +19,16 @@ import {
 import { DifficultyOrchestrator } from '../lib/DifficultyOrchestrator';
 import { apiFetch } from '../lib/sessionToken';
 import {
+  clampExperienceYears,
+  normalizeFocusTopics,
+} from '../lib/setupConfig';
+import {
   buildSimulationCacheKey,
   engageSimulationCooldown,
   getCachedSimulation,
   getSimulationCooldownRemainingSeconds,
   parseSimulationRetryAfterSeconds,
+  sanitizeSimulationQuestions,
   setCachedSimulation,
 } from '../lib/simulationCache';
 
@@ -41,7 +46,7 @@ export function SimulationView({
   const [config, setConfig] = useState({
     company: 'Google',
     role: 'Software Engineer',
-    experience: Math.min(25, user?.resumeProfile?.yearsExperience ?? 3),
+    experience: clampExperienceYears(user?.resumeProfile?.yearsExperience, 3),
     difficulty: 'Medium' as 'Easy' | 'Medium' | 'Hard',
     useResume: Boolean(user?.resumeProfile),
   });
@@ -56,6 +61,26 @@ export function SimulationView({
   const abortRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef(0);
   const isMountedRef = useRef(true);
+  const isCooldownErrorRef = useRef(false);
+  const userIdRef = useRef<string | undefined>(user?.id);
+
+  const hasResume = Boolean(user?.resumeProfile);
+
+  useEffect(() => {
+    const accountChanged = userIdRef.current !== user?.id;
+    if (accountChanged) {
+      userIdRef.current = user?.id;
+      setConfig((prev) => ({
+        ...prev,
+        experience: clampExperienceYears(user?.resumeProfile?.yearsExperience, prev.experience),
+        useResume: hasResume,
+      }));
+      return;
+    }
+    if (!hasResume) {
+      setConfig((prev) => (prev.useResume ? { ...prev, useResume: false } : prev));
+    }
+  }, [hasResume, user?.id, user?.resumeProfile?.yearsExperience]);
 
   const cacheKey = buildSimulationCacheKey({
     userId: user?.id,
@@ -71,12 +96,18 @@ export function SimulationView({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      requestIdRef.current += 1;
       abortRef.current?.abort();
     };
   }, []);
 
   useEffect(() => {
+    requestIdRef.current += 1;
     abortRef.current?.abort();
+    abortRef.current = null;
+    setLoading(false);
+    isCooldownErrorRef.current = false;
+
     const cached = getCachedSimulation(cacheKey);
     if (cached) {
       setQuestions(cached.questions);
@@ -95,7 +126,8 @@ export function SimulationView({
     const timerId = window.setInterval(() => {
       const remaining = getSimulationCooldownRemainingSeconds();
       setCooldownSeconds(remaining);
-      if (remaining === 0) {
+      if (remaining === 0 && isCooldownErrorRef.current) {
+        isCooldownErrorRef.current = false;
         setError('');
       }
     }, 1000);
@@ -129,6 +161,7 @@ export function SimulationView({
 
     const activeCooldown = getSimulationCooldownRemainingSeconds();
     if (activeCooldown > 0) {
+      isCooldownErrorRef.current = true;
       setCooldownSeconds(activeCooldown);
       setError(
         `Rate limit cooldown active. Please wait ${activeCooldown}s before generating again.`
@@ -146,6 +179,7 @@ export function SimulationView({
       controller.abort();
     }, 25000);
 
+    isCooldownErrorRef.current = false;
     setLoading(true);
     setError('');
     try {
@@ -164,12 +198,17 @@ export function SimulationView({
       const data = await response.json().catch(() => null);
       if (!isMountedRef.current || requestIdRef.current !== myRequestId) return;
       if (response.ok && Array.isArray(data?.questions)) {
+        const sanitized = sanitizeSimulationQuestions(data.questions);
+        if (sanitized.length === 0) {
+          setError('The generator returned an empty prompt set. Please retry.');
+          return;
+        }
         const isFallback = Boolean(data?.fallback);
-        setQuestions(data.questions);
+        setQuestions(sanitized);
         setFromCache(false);
         setUsedFallback(isFallback);
         setCachedSimulation(cacheKey, {
-          questions: data.questions,
+          questions: sanitized,
           difficultyTier:
             typeof data?.difficultyTier === 'number'
               ? data.difficultyTier
@@ -189,6 +228,7 @@ export function SimulationView({
             30
           )
         );
+        isCooldownErrorRef.current = true;
         setCooldownSeconds(retrySeconds);
         setError(
           `AI quota cooldown active. Retry available in ${retrySeconds}s.`
@@ -319,7 +359,7 @@ export function SimulationView({
               onChange={(e) =>
                 setConfig({
                   ...config,
-                  experience: parseInt(e.target.value, 10),
+                  experience: clampExperienceYears(e.target.value, config.experience),
                 })
               }
               className="w-full accent-violet-600 h-2 bg-[#ece5fb] dark:bg-[#1a112d] rounded-lg cursor-pointer"
@@ -516,7 +556,7 @@ export function SimulationView({
                                 role: config.role,
                                 experience: config.experience,
                                 difficulty: config.difficulty,
-                                focusTopics: q,
+                                focusTopics: normalizeFocusTopics(q),
                               })
                             : onNavigate('setup')
                         }
