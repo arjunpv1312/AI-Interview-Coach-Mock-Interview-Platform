@@ -297,6 +297,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/lib/certificates.ts`, `src/components/Badges.tsx`, `tests/certificates.test.ts`
 - **What Changed**: Added `buildAchievementBadgesSummary` in `src/lib/certificates.ts` reusing `safeNonNegativeCount`, `getEffectivePracticeStreak`, `getEffectiveScoreHistory`, `clampScore(Math.round(...))`, and `buildCertificateMilestones`. Fixed `src/components/Badges.tsx` to eliminate invalid/negative/`NaN`/fractional interview count displays (e.g., `-2/10`, `NaN/10`) and fixed the certificate CTA mismatch where users with 10–12 interviews were shown "View Unlocked Certificates" despite certificates unlocking at 13 interviews.
 - **Verification**: Covered by expanded `tests/certificates.test.ts` alongside `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-46` — Daily Goal Tracker Account-Switch Reset, Focus Flow & IME Guard (`DailyGoalTracker.tsx`)
+- **Files Modified**: `src/components/DailyGoalTracker.tsx`
+- **What Changed**: Reset edit state and draft value when `user.id` or `goal` changes, moved focus to the numeric input on edit and restored focus to "Edit Goal" on Save/Cancel, guarded `Enter`/`Escape` with `isComposingShortcutEvent` (plus `stopPropagation()` on `Escape`), skipped redundant `onUpdateGoal` saves when the clamped goal is unchanged, and added accessible `role="progressbar"` attributes.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
 
 
 

@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Target, CheckCircle2 } from 'lucide-react';
 import { User } from '../types';
+import { isComposingShortcutEvent } from '../lib/keyboardShortcuts';
 import { clampDailyGoal, countSessionsOnLocalDate } from '../lib/prepAnalytics';
 
 interface DailyGoalTrackerProps {
@@ -15,16 +16,42 @@ export function DailyGoalTracker({
   const goal = clampDailyGoal(user.dailyGoal ?? 1, 1);
   const [isEditing, setIsEditing] = useState(false);
   const [goalDraft, setGoalDraft] = useState(() => String(goal));
+  const inputRef = useRef<HTMLInputElement>(null);
+  const editButtonRef = useRef<HTMLButtonElement>(null);
+  const shouldRestoreFocusRef = useRef(false);
+
+  useEffect(() => {
+    setIsEditing(false);
+    setGoalDraft(String(goal));
+  }, [user.id, goal]);
+
+  useEffect(() => {
+    shouldRestoreFocusRef.current = false;
+  }, [user.id]);
+
+  useEffect(() => {
+    if (isEditing) {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    } else if (shouldRestoreFocusRef.current) {
+      shouldRestoreFocusRef.current = false;
+      editButtonRef.current?.focus();
+    }
+  }, [isEditing]);
 
   const handleSave = () => {
     const newGoal = clampDailyGoal(goalDraft, goal);
-    onUpdateGoal(newGoal);
+    if (newGoal !== goal) {
+      onUpdateGoal(newGoal);
+    }
     setGoalDraft(String(newGoal));
+    shouldRestoreFocusRef.current = true;
     setIsEditing(false);
   };
 
   const handleCancel = () => {
     setGoalDraft(String(goal));
+    shouldRestoreFocusRef.current = true;
     setIsEditing(false);
   };
 
@@ -58,6 +85,7 @@ export function DailyGoalTracker({
         {isEditing ? (
           <div className="flex items-center gap-1.5 shrink-0">
             <input
+              ref={inputRef}
               type="text"
               inputMode="numeric"
               aria-label="Daily practice session goal (1 to 20)"
@@ -66,11 +94,13 @@ export function DailyGoalTracker({
                 setGoalDraft(e.target.value.replace(/[^0-9]/g, '').slice(0, 2))
               }
               onKeyDown={(e) => {
+                if (isComposingShortcutEvent(e.nativeEvent)) return;
                 if (e.key === 'Enter') {
                   e.preventDefault();
                   handleSave();
                 } else if (e.key === 'Escape') {
                   e.preventDefault();
+                  e.stopPropagation();
                   handleCancel();
                 }
               }}
@@ -93,6 +123,7 @@ export function DailyGoalTracker({
           </div>
         ) : (
           <button
+            ref={editButtonRef}
             type="button"
             onClick={() => {
               setGoalDraft(String(goal));
@@ -134,7 +165,14 @@ export function DailyGoalTracker({
           </span>
         </div>
 
-        <div className="w-full h-2.5 bg-[#f3effb] dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-full overflow-hidden">
+        <div
+          role="progressbar"
+          aria-label="Daily practice goal progress"
+          aria-valuemin={0}
+          aria-valuemax={goal}
+          aria-valuenow={Math.min(completedToday, goal)}
+          className="w-full h-2.5 bg-[#f3effb] dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-full overflow-hidden"
+        >
           <div
             className={`h-full rounded-full transition-all duration-700 ${
               isGoalReached
