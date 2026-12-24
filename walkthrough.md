@@ -301,6 +301,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/DailyGoalTracker.tsx`
 - **What Changed**: Reset edit state and draft value when `user.id` or `goal` changes, moved focus to the numeric input on edit and restored focus to "Edit Goal" on Save/Cancel, guarded `Enter`/`Escape` with `isComposingShortcutEvent` (plus `stopPropagation()` on `Escape`), skipped redundant `onUpdateGoal` saves when the clamped goal is unchanged, and added accessible `role="progressbar"` attributes.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-47` — Diagnostic Logs Safe Copy, Timer Cleanup & Accessible Filtering (`ResumeDiagnosticLogs.tsx`)
+- **Files Modified**: `src/components/ResumeDiagnosticLogs.tsx`
+- **What Changed**: Replaced direct `navigator.clipboard.writeText` with `copyTextWithFallback` and inline copy-failed feedback, cleared copy timeout handles on unmount or log reset, changed Copy Trace to copy the currently visible filtered entries (disabled when empty), reset `filterMode` and copy state when logs are cleared, added `ArrowLeft`/`ArrowRight`/`Home`/`End` keyboard navigation plus `aria-controls`/`tabpanel` roles on filter tabs and collapse toggle, disabled Clear during active parsing, and scoped auto-scrolling to `visibleLogs.length`.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
 
 
 

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { copyTextWithFallback } from '../lib/shareCodec';
 import {
   AlertCircle,
   AlertTriangle,
@@ -34,8 +35,11 @@ export function ResumeDiagnosticLogs({
 }: ResumeDiagnosticLogsProps) {
   const [expanded, setExpanded] = useState(true);
   const [filterMode, setFilterMode] = useState<'all' | 'issues'>('all');
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle');
   const scrollRef = useRef<HTMLDivElement>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const isMountedRef = useRef(true);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const issueLogs = logs.filter(
     (entry) => entry.level === 'error' || entry.level === 'warn'
@@ -53,27 +57,68 @@ export function ResumeDiagnosticLogs({
           ? 'Completed with Notice'
           : 'Ready';
 
+  const clearCopyTimer = () => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      clearCopyTimer();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (logs.length === 0) {
+      clearCopyTimer();
+      setCopyState('idle');
+      setFilterMode('all');
+    }
+  }, [logs.length]);
+
   useEffect(() => {
     if (expanded && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [logs.length, expanded]);
+  }, [visibleLogs.length, expanded]);
 
   const handleCopy = async () => {
-    if (logs.length === 0) return;
-    const text = logs
+    if (visibleLogs.length === 0) return;
+    const text = visibleLogs
       .map(
         (l) =>
           `[${l.timestamp}] [${l.level.toUpperCase()}] [${l.stage}] ${l.message}${l.detail ? ` — ${l.detail}` : ''}`
       )
       .join('\n');
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Clipboard write unavailable in restricted context
-    }
+    clearCopyTimer();
+    const result = await copyTextWithFallback(text);
+    if (!isMountedRef.current) return;
+    setCopyState(result.ok ? 'copied' : 'error');
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      if (isMountedRef.current) {
+        setCopyState('idle');
+      }
+    }, 2200);
+  };
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const order: Array<'all' | 'issues'> = ['all', 'issues'];
+    const currentIndex = order.indexOf(filterMode);
+    let nextIndex: number | null = null;
+    if (e.key === 'ArrowRight') nextIndex = (currentIndex + 1) % order.length;
+    else if (e.key === 'ArrowLeft')
+      nextIndex = (currentIndex - 1 + order.length) % order.length;
+    else if (e.key === 'Home') nextIndex = 0;
+    else if (e.key === 'End') nextIndex = order.length - 1;
+    if (nextIndex === null) return;
+    e.preventDefault();
+    setFilterMode(order[nextIndex]);
+    tabRefs.current[nextIndex]?.focus();
   };
 
   return (
@@ -103,6 +148,7 @@ export function ResumeDiagnosticLogs({
           type="button"
           onClick={() => setExpanded((prev) => !prev)}
           aria-expanded={expanded}
+          aria-controls="resume-diagnostic-logs-panel"
           className="text-xs font-medium text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
         >
           <span>{expanded ? 'Collapse' : 'Expand'}</span>
@@ -111,18 +157,24 @@ export function ResumeDiagnosticLogs({
       </div>
 
       {expanded && (
-        <>
+        <div id="resume-diagnostic-logs-panel" className="space-y-4">
           {logs.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div
                 role="tablist"
                 aria-label="Filter diagnostic logs"
+                onKeyDown={handleTabKeyDown}
                 className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#f3effb] dark:bg-[#120b1f] border border-[#e4ddf5] dark:border-[#26193f]"
               >
                 <button
+                  ref={(el) => {
+                    tabRefs.current[0] = el;
+                  }}
                   type="button"
                   role="tab"
                   aria-selected={filterMode === 'all'}
+                  aria-controls="resume-diagnostic-logs-feed"
+                  tabIndex={filterMode === 'all' ? 0 : -1}
                   onClick={() => setFilterMode('all')}
                   className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer tabular-nums whitespace-nowrap ${
                     filterMode === 'all'
@@ -133,9 +185,14 @@ export function ResumeDiagnosticLogs({
                   All ({logs.length})
                 </button>
                 <button
+                  ref={(el) => {
+                    tabRefs.current[1] = el;
+                  }}
                   type="button"
                   role="tab"
                   aria-selected={filterMode === 'issues'}
+                  aria-controls="resume-diagnostic-logs-feed"
+                  tabIndex={filterMode === 'issues' ? 0 : -1}
                   onClick={() => setFilterMode('issues')}
                   className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer tabular-nums whitespace-nowrap ${
                     filterMode === 'issues'
@@ -151,17 +208,25 @@ export function ResumeDiagnosticLogs({
                 <button
                   type="button"
                   onClick={handleCopy}
-                  className="text-xs font-medium text-violet-700 dark:text-violet-300 hover:text-violet-900 dark:hover:text-white flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  disabled={visibleLogs.length === 0}
+                  className="text-xs font-medium text-violet-700 dark:text-violet-300 hover:text-violet-900 dark:hover:text-white disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer whitespace-nowrap"
                 >
-                  <Copy size={13} />
-                  <span>{copied ? 'Copied' : 'Copy Trace'}</span>
+                  <Copy size={13} aria-hidden="true" />
+                  <span>
+                    {copyState === 'copied'
+                      ? 'Copied'
+                      : copyState === 'error'
+                        ? 'Copy failed'
+                        : 'Copy Trace'}
+                  </span>
                 </button>
                 <button
                   type="button"
                   onClick={onClear}
-                  className="text-xs font-medium text-[#5a5170] dark:text-[#a69cbe] hover:text-rose-600 dark:hover:text-rose-400 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  disabled={parsing}
+                  className="text-xs font-medium text-[#5a5170] dark:text-[#a69cbe] hover:text-rose-600 dark:hover:text-rose-400 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer whitespace-nowrap"
                 >
-                  <Trash2 size={13} />
+                  <Trash2 size={13} aria-hidden="true" />
                   <span>Clear</span>
                 </button>
               </div>
@@ -169,7 +234,9 @@ export function ResumeDiagnosticLogs({
           )}
 
           <div
+            id="resume-diagnostic-logs-feed"
             ref={scrollRef}
+            role={logs.length > 0 ? 'tabpanel' : undefined}
             aria-live="polite"
             className="max-h-60 overflow-y-auto rounded-xl bg-white dark:bg-black/80 border border-[#e4ddf5] dark:border-[#26193f] divide-y divide-[#e4ddf5]/70 dark:divide-[#26193f]/70"
           >
@@ -234,7 +301,7 @@ export function ResumeDiagnosticLogs({
             codes are logged locally—raw resume contents and API secrets are
             never recorded.
           </p>
-        </>
+        </div>
       )}
     </section>
   );
