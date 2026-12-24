@@ -87,3 +87,28 @@ export function findMatchingShortcutBinding<T extends ShortcutBindingCandidate>(
     return true;
   });
 }
+
+export function getNextMenuFocusIndex(
+  currentIndex: number,
+  key: string,
+  total: number
+): number | null {
+  if (!Number.isFinite(total) || total <= 0) return null;
+  const count = Math.floor(total);
+  if (count <= 0) return null;
+
+  if (key === 'Home') return 0;
+  if (key === 'End') return count - 1;
+
+  if (key === 'ArrowDown') {
+    if (currentIndex < 0 || currentIndex >= count) return 0;
+    return (currentIndex + 1) % count;
+  }
+  if (key === 'ArrowUp') {
+    if (currentIndex < 0 || currentIndex >= count) return count - 1;
+    return (currentIndex - 1 + count) % count;
+  }
+
+  return null;
+}
+

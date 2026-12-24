@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   findMatchingShortcutBinding,
+  getNextMenuFocusIndex,
   isEditableEventTarget,
   shouldIgnoreShortcutEvent,
 } from '../src/lib/keyboardShortcuts';
@@ -112,3 +113,22 @@ test('findMatchingShortcutBinding matches case-insensitively and enforces option
   );
   assert.equal(findMatchingShortcutBinding(bindings, { key: '' }), undefined);
 });
+
+test('getNextMenuFocusIndex handles roving menu keys, wrap-around, bounds, and invalid inputs', () => {
+  assert.equal(getNextMenuFocusIndex(0, 'ArrowDown', 6), 1);
+  assert.equal(getNextMenuFocusIndex(5, 'ArrowDown', 6), 0);
+  assert.equal(getNextMenuFocusIndex(0, 'ArrowUp', 6), 5);
+  assert.equal(getNextMenuFocusIndex(2, 'ArrowUp', 6), 1);
+  assert.equal(getNextMenuFocusIndex(3, 'Home', 6), 0);
+  assert.equal(getNextMenuFocusIndex(1, 'End', 6), 5);
+  assert.equal(getNextMenuFocusIndex(-1, 'ArrowDown', 4), 0);
+  assert.equal(getNextMenuFocusIndex(99, 'ArrowDown', 4), 0);
+  assert.equal(getNextMenuFocusIndex(-1, 'ArrowUp', 4), 3);
+  assert.equal(getNextMenuFocusIndex(99, 'ArrowUp', 4), 3);
+  assert.equal(getNextMenuFocusIndex(0, 'ArrowDown', 0), null);
+  assert.equal(getNextMenuFocusIndex(0, 'ArrowDown', -3), null);
+  assert.equal(getNextMenuFocusIndex(0, 'ArrowDown', Number.NaN), null);
+  assert.equal(getNextMenuFocusIndex(1, 'Enter', 6), null);
+  assert.equal(getNextMenuFocusIndex(1, 'Tab', 6), null);
+});
+
