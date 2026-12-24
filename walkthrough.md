@@ -273,6 +273,11 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified / Created**: `src/lib/certificates.ts`, `src/components/CertificateView.tsx`, `tests/certificates.test.ts`
 - **What Changed**: Created `src/lib/certificates.ts` (`resolveCertificateRecipientName`, `formatCertificateIssueDate`, `buildCertificateMilestones`) reusing `getEffectivePracticeStreak`, `getEffectiveScoreHistory`, and `clampScore` so certificate unlocks reflect live calendar-day streaks and fallback `pastSessions` scores rather than stale stored `loginStreak` or unguarded `scoreHistory`. Refactored `src/components/CertificateView.tsx` to clear selected previews and copy timers on `user.id` changes or when a milestone locks again, guard duplicate PNG exports, sanitize recipient names, and add accessible `role="progressbar"` attributes.
 - **Verification**: Covered by `tests/certificates.test.ts` alongside `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-40` — Security Audit Race Protection, Rotation Error Handling & Deferred Export Cleanup (`SecurityView.tsx` + `securityStatus.ts`)
+- **Files Modified / Created**: `src/lib/securityStatus.ts`, `src/components/SecurityView.tsx`, `tests/security-status.test.ts`
+- **What Changed**: Created `src/lib/securityStatus.ts` (`MAX_BACKUP_FILE_BYTES`, `evaluateSecurityPosture`, `validateBackupFileSize`, `formatBackupImportSummary`) to centralize posture checks, reject empty/oversized backups, and format pluralized restore summaries. Hardened `src/components/SecurityView.tsx` with `auditRequestIdRef` to eliminate stale audit overwrites, caught `rotateVaultKey` failures into a visible `role="alert"` banner, deferred and unmount-cleaned `URL.revokeObjectURL` timers on JSON export, serialized all vault mutation actions via `anyMutationActive`, guarded export/import callbacks across `currentUserEmail` changes, and reset confirmations/status banners on account switch.
+- **Verification**: Covered by `tests/security-status.test.ts` alongside `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+
 
 
 

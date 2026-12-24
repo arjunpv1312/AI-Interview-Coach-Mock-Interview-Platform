@@ -26,6 +26,11 @@ import {
 } from '../lib/CryptoVault';
 import { sanitizeDownloadFilename } from '../lib/shareCodec';
 import { apiFetch } from '../lib/sessionToken';
+import {
+  evaluateSecurityPosture,
+  formatBackupImportSummary,
+  validateBackupFileSize,
+} from '../lib/securityStatus';
 import { User } from '../types';
 
 interface ServerSecurityStatus {
@@ -87,7 +92,10 @@ export function SecurityView({
   );
   const [serverError, setServerError] = useState('');
   const [rotating, setRotating] = useState(false);
-  const [rotateMessage, setRotateMessage] = useState('');
+  const [rotateStatus, setRotateStatus] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
   const [exporting, setExporting] = useState(false);
   const [importing, setImporting] = useState(false);
   const [exportStatus, setExportStatus] = useState<{
@@ -99,13 +107,21 @@ export function SecurityView({
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [wiping, setWiping] = useState(false);
   const auditAbortRef = useRef<AbortController | null>(null);
+  const auditRequestIdRef = useRef(0);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const rotateTimerRef = useRef<number | null>(null);
   const exportTimerRef = useRef<number | null>(null);
+  const revokeTimersRef = useRef<number[]>([]);
   const isMountedRef = useRef(true);
+  const currentUserEmailRef = useRef(currentUserEmail);
+  currentUserEmailRef.current = currentUserEmail;
+
+  const anyMutationActive =
+    rotating || wiping || deletingAccount || exporting || importing;
 
   const runLiveAudit = useCallback(async () => {
     auditAbortRef.current?.abort();
+    const myRequestId = ++auditRequestIdRef.current;
     const controller = new AbortController();
     auditAbortRef.current = controller;
     let timedOut = false;
@@ -124,18 +140,20 @@ export function SecurityView({
           signal: controller.signal,
         }),
       ]);
-      if (!isMountedRef.current) return;
+      if (!isMountedRef.current || auditRequestIdRef.current !== myRequestId) {
+        return;
+      }
       setClientAudit(clientResult);
       if (!serverRes.ok) {
         throw new Error('Could not query server security diagnostics.');
       }
       const serverData = (await serverRes.json()) as ServerSecurityStatus;
-      if (isMountedRef.current) {
+      if (isMountedRef.current && auditRequestIdRef.current === myRequestId) {
         setServerAudit(serverData);
       }
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError' && !timedOut) return;
-      if (isMountedRef.current) {
+      if (isMountedRef.current && auditRequestIdRef.current === myRequestId) {
         setServerError(
           timedOut
             ? 'Server security check timed out.'
@@ -146,7 +164,10 @@ export function SecurityView({
       }
     } finally {
       window.clearTimeout(timeoutId);
-      if (isMountedRef.current) {
+      if (auditAbortRef.current === controller) {
+        auditAbortRef.current = null;
+      }
+      if (isMountedRef.current && auditRequestIdRef.current === myRequestId) {
         setAuditing(false);
       }
     }
@@ -154,35 +175,59 @@ export function SecurityView({
 
   useEffect(() => {
     isMountedRef.current = true;
-    runLiveAudit();
+    void runLiveAudit();
     return () => {
       isMountedRef.current = false;
+      auditRequestIdRef.current += 1;
       auditAbortRef.current?.abort();
+      auditAbortRef.current = null;
       if (rotateTimerRef.current !== null) {
         window.clearTimeout(rotateTimerRef.current);
       }
       if (exportTimerRef.current !== null) {
         window.clearTimeout(exportTimerRef.current);
       }
+      for (const timerId of revokeTimersRef.current) {
+        window.clearTimeout(timerId);
+      }
+      revokeTimersRef.current = [];
     };
   }, [runLiveAudit]);
 
+  useEffect(() => {
+    setConfirmDeleteAccount(false);
+    setConfirmWipe(false);
+    setExportStatus(null);
+    setRotateStatus(null);
+  }, [currentUserEmail]);
+
   const handleRotateKey = async () => {
+    if (anyMutationActive) return;
     setRotating(true);
-    setRotateMessage('');
+    setRotateStatus(null);
     try {
       await rotateVaultKey();
       await runLiveAudit();
       if (!isMountedRef.current) return;
-      setRotateMessage(
-        'Master AES-256-GCM key rotated and all stored records re-encrypted with fresh random IVs.'
-      );
+      setRotateStatus({
+        ok: true,
+        message:
+          'Master AES-256-GCM key rotated and all stored records re-encrypted with fresh random IVs.',
+      });
       if (rotateTimerRef.current !== null) {
         window.clearTimeout(rotateTimerRef.current);
       }
       rotateTimerRef.current = window.setTimeout(() => {
-        if (isMountedRef.current) setRotateMessage('');
+        if (isMountedRef.current) setRotateStatus(null);
       }, 5000);
+    } catch {
+      if (isMountedRef.current) {
+        setRotateStatus({
+          ok: false,
+          message:
+            'Could not rotate the vault encryption key. Your existing encrypted records remain unchanged.',
+        });
+      }
     } finally {
       if (isMountedRef.current) {
         setRotating(false);
@@ -191,11 +236,15 @@ export function SecurityView({
   };
 
   const handleExportMyData = async () => {
+    if (anyMutationActive) return;
+    const startedEmail = currentUserEmail;
     setExporting(true);
     setExportStatus(null);
     try {
-      const archive = await exportVaultUserData(currentUserEmail);
-      if (!isMountedRef.current) return;
+      const archive = await exportVaultUserData(startedEmail);
+      if (!isMountedRef.current || currentUserEmailRef.current !== startedEmail) {
+        return;
+      }
       if (!archive) {
         setExportStatus({
           ok: false,
@@ -210,7 +259,10 @@ export function SecurityView({
         type: 'application/json;charset=utf-8',
       });
       const url = URL.createObjectURL(blob);
-      const dateStamp = archive.exportedAt.slice(0, 10);
+      const dateStamp =
+        typeof archive.exportedAt === 'string' && archive.exportedAt.length >= 10
+          ? archive.exportedAt.slice(0, 10)
+          : 'backup';
       const safeUser = sanitizeDownloadFilename(
         archive.profile.fullName || archive.profile.email.split('@')[0] || 'profile',
         'profile',
@@ -222,7 +274,13 @@ export function SecurityView({
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      URL.revokeObjectURL(url);
+      const revokeTimer = window.setTimeout(() => {
+        URL.revokeObjectURL(url);
+        revokeTimersRef.current = revokeTimersRef.current.filter(
+          (id) => id !== revokeTimer
+        );
+      }, 1000);
+      revokeTimersRef.current.push(revokeTimer);
 
       setExportStatus({
         ok: true,
@@ -250,17 +308,20 @@ export function SecurityView({
   };
 
   const handleImportBackup = async (file: File) => {
-    if (!currentUserEmail) {
+    if (anyMutationActive) return;
+    const startedEmail = currentUserEmail;
+    if (!startedEmail) {
       setExportStatus({
         ok: false,
         message: 'Sign in to restore a portable backup into your vault.',
       });
       return;
     }
-    if (file.size > 5 * 1024 * 1024) {
+    const sizeCheck = validateBackupFileSize(file.size);
+    if (!sizeCheck.ok) {
       setExportStatus({
         ok: false,
-        message: 'Backup file exceeds the 5 MB safety limit.',
+        message: sizeCheck.error || 'Selected backup file cannot be imported.',
       });
       return;
     }
@@ -269,6 +330,9 @@ export function SecurityView({
     setExportStatus(null);
     try {
       const text = await file.text();
+      if (!isMountedRef.current || currentUserEmailRef.current !== startedEmail) {
+        return;
+      }
       let parsed: unknown;
       try {
         parsed = JSON.parse(text);
@@ -282,8 +346,10 @@ export function SecurityView({
         return;
       }
 
-      const result = await importVaultUserData(currentUserEmail, parsed);
-      if (!isMountedRef.current) return;
+      const result = await importVaultUserData(startedEmail, parsed);
+      if (!isMountedRef.current || currentUserEmailRef.current !== startedEmail) {
+        return;
+      }
       if (!result.ok) {
         setExportStatus({ ok: false, message: result.error });
         return;
@@ -291,30 +357,13 @@ export function SecurityView({
 
       onUserUpdated?.(result.user);
       await runLiveAudit();
-      if (!isMountedRef.current) return;
-
-      const summaryParts = [
-        result.importedSessions > 0
-          ? `${result.importedSessions} session${result.importedSessions === 1 ? '' : 's'}`
-          : null,
-        result.importedScheduled > 0
-          ? `${result.importedScheduled} scheduled slot${result.importedScheduled === 1 ? '' : 's'}`
-          : null,
-        result.importedBookmarks > 0
-          ? `${result.importedBookmarks} bookmark${result.importedBookmarks === 1 ? '' : 's'}`
-          : null,
-        result.importedNotes > 0
-          ? `${result.importedNotes} note${result.importedNotes === 1 ? '' : 's'}`
-          : null,
-        result.restoredResume ? '1 resume profile' : null,
-      ].filter(Boolean);
+      if (!isMountedRef.current || currentUserEmailRef.current !== startedEmail) {
+        return;
+      }
 
       setExportStatus({
         ok: true,
-        message:
-          summaryParts.length > 0
-            ? `Encrypted backup merged: ${summaryParts.join(', ')} restored.`
-            : 'Backup verified against your encrypted vault (all items were already up to date).',
+        message: formatBackupImportSummary(result),
       });
       if (exportTimerRef.current !== null) {
         window.clearTimeout(exportTimerRef.current);
@@ -337,7 +386,7 @@ export function SecurityView({
   };
 
   const handleDeleteCurrentAccount = async () => {
-    if (!onDeleteAccount) return;
+    if (!onDeleteAccount || anyMutationActive) return;
     setDeletingAccount(true);
     try {
       await onDeleteAccount();
@@ -350,6 +399,7 @@ export function SecurityView({
   };
 
   const handleWipeVault = async () => {
+    if (anyMutationActive) return;
     setWiping(true);
     try {
       await wipeAllVaultData();
@@ -366,20 +416,10 @@ export function SecurityView({
     }
   };
 
-  const transportSecureOrLocal = Boolean(
-    serverAudit &&
-      serverAudit.cspEnabled &&
-      (!serverAudit.tlsEncrypted || serverAudit.hstsEnabled)
-  );
-  const allChecksHealthy =
-    clientAudit &&
-    clientAudit.webCryptoAvailable &&
-    clientAudit.keyIsolatedInIndexedDB &&
-    !clientAudit.ephemeralKeyFallbackActive &&
-    clientAudit.plaintextLeaksDetected === 0 &&
-    serverAudit &&
-    transportSecureOrLocal &&
-    serverAudit.zeroRetentionResumeProcessing;
+  const { allChecksHealthy } = evaluateSecurityPosture({
+    clientAudit,
+    serverAudit,
+  });
 
   return (
     <div className="max-w-5xl mx-auto space-y-8 pb-12">
@@ -485,13 +525,21 @@ export function SecurityView({
         </div>
       )}
 
-      {rotateMessage && (
+      {rotateStatus && (
         <div
-          aria-live="polite"
-          className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-xs flex items-center gap-2"
+          role={rotateStatus.ok ? 'status' : 'alert'}
+          className={`p-4 rounded-xl text-xs flex items-center gap-2 border ${
+            rotateStatus.ok
+              ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+              : 'bg-rose-500/10 border-rose-500/40 text-rose-700 dark:text-rose-300'
+          }`}
         >
-          <CheckCircle2 size={16} />
-          <span>{rotateMessage}</span>
+          {rotateStatus.ok ? (
+            <CheckCircle2 size={16} />
+          ) : (
+            <AlertTriangle size={16} />
+          )}
+          <span>{rotateStatus.message}</span>
         </div>
       )}
 
@@ -737,7 +785,7 @@ export function SecurityView({
             <button
               type="button"
               onClick={handleRotateKey}
-              disabled={rotating || wiping || deletingAccount}
+              disabled={anyMutationActive}
               className="px-4 py-2.5 rounded-xl amoled-btn-primary text-white text-xs font-semibold flex items-center gap-2 transition-all disabled:opacity-50 cursor-pointer"
             >
               {rotating ? (
@@ -754,7 +802,7 @@ export function SecurityView({
             <button
               type="button"
               onClick={handleExportMyData}
-              disabled={rotating || wiping || deletingAccount || exporting || importing}
+              disabled={anyMutationActive}
               className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
             >
               {exporting ? (
@@ -784,7 +832,7 @@ export function SecurityView({
             <button
               type="button"
               onClick={() => importInputRef.current?.click()}
-              disabled={rotating || wiping || deletingAccount || exporting || importing}
+              disabled={anyMutationActive}
               className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
             >
               {importing ? (
@@ -800,7 +848,7 @@ export function SecurityView({
               <button
                 type="button"
                 onClick={onLockNow}
-                disabled={rotating || wiping || deletingAccount}
+                disabled={anyMutationActive}
                 className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
               >
                 <Lock size={14} />
@@ -814,7 +862,7 @@ export function SecurityView({
               !confirmDeleteAccount ? (
                 <button
                   type="button"
-                  disabled={rotating || wiping || deletingAccount}
+                  disabled={anyMutationActive}
                   onClick={() => {
                     setConfirmWipe(false);
                     setConfirmDeleteAccount(true);
@@ -851,7 +899,7 @@ export function SecurityView({
             {!confirmWipe ? (
               <button
                 type="button"
-                disabled={rotating || wiping || deletingAccount}
+                disabled={anyMutationActive}
                 onClick={() => {
                   setConfirmDeleteAccount(false);
                   setConfirmWipe(true);
