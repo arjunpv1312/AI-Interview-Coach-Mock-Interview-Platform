@@ -289,6 +289,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/lib/keyboardShortcuts.ts`, `src/components/live/LiveMediaTranscriptPane.tsx`, `src/components/LiveInterviewView.tsx`, `tests/keyboard-shortcuts.test.ts`
 - **What Changed**: Extracted `isComposingShortcutEvent` (`isComposing || keyCode === 229`) and added `isSubmitShortcutEvent` in `src/lib/keyboardShortcuts.ts` (blocking IME composition, key-repeat floods, and `Alt` modifier chords on `Ctrl/Cmd+Enter`), reusing `isComposingShortcutEvent` inside `shouldIgnoreShortcutEvent`. Applied `isSubmitShortcutEvent` to both live interview submission shortcuts (`LiveMediaTranscriptPane.tsx` response textarea and `LiveInterviewView.tsx` scratchpad editor) and guarded scratchpad `Tab` indentation against active IME composition.
 - **Verification**: Covered by expanded `tests/keyboard-shortcuts.test.ts` alongside `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-44` — Public Certificate Download Deduplication & Busy-State Polish (`PublicCertificateView.tsx`)
+- **Files Modified**: `src/components/PublicCertificateView.tsx`
+- **What Changed**: Added synchronous `isDownloadingRef` deduplication in `handleDownload` to prevent rapid double-clicks from spawning overlapping PNG renders, rejected empty image output into the inline `role="alert"` error banner, disabled the color-mode toggle mid-capture so the rendered PNG matches its captured background, added `aria-busy` and disabled visual states on the Download PNG button, and labeled the initial loading spinner with `role="status"` and `aria-label`.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
 
 
 

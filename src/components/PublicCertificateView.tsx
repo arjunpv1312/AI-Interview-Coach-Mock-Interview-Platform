@@ -30,6 +30,7 @@ export function PublicCertificateView({ onExit }: { onExit?: () => void }) {
   });
   const certificateRef = useRef<HTMLDivElement>(null);
   const isMountedRef = useRef(true);
+  const isDownloadingRef = useRef(false);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -67,7 +68,8 @@ export function PublicCertificateView({ onExit }: { onExit?: () => void }) {
   }, []);
 
   const handleDownload = async () => {
-    if (!certificateRef.current || !certData) return;
+    if (!certificateRef.current || !certData || isDownloadingRef.current) return;
+    isDownloadingRef.current = true;
     setDownloadError('');
     try {
       setDownloading(true);
@@ -76,6 +78,9 @@ export function PublicCertificateView({ onExit }: { onExit?: () => void }) {
         backgroundColor: isDark ? '#000000' : '#ffffff',
       });
       if (!isMountedRef.current) return;
+      if (!dataUrl) {
+        throw new Error('Empty certificate image');
+      }
       const link = document.createElement('a');
       link.download = `Certificate_${sanitizeDownloadFilename(certData.title)}_${sanitizeDownloadFilename(certData.name, 'Candidate')}.png`;
       link.href = dataUrl;
@@ -87,6 +92,7 @@ export function PublicCertificateView({ onExit }: { onExit?: () => void }) {
         setDownloadError('Could not generate the certificate PNG. Please try again.');
       }
     } finally {
+      isDownloadingRef.current = false;
       if (isMountedRef.current) {
         setDownloading(false);
       }
@@ -124,8 +130,15 @@ export function PublicCertificateView({ onExit }: { onExit?: () => void }) {
 
   if (!certData) {
     return (
-      <div className="min-h-screen bg-white dark:bg-black flex items-center justify-center">
-        <div className="w-9 h-9 border-2 border-violet-500/25 rounded-full border-t-violet-600 dark:border-t-violet-400 animate-spin" />
+      <div
+        role="status"
+        aria-label="Loading certificate"
+        className="min-h-screen bg-white dark:bg-black flex items-center justify-center"
+      >
+        <div
+          aria-hidden="true"
+          className="w-9 h-9 border-2 border-violet-500/25 rounded-full border-t-violet-600 dark:border-t-violet-400 animate-spin"
+        />
       </div>
     );
   }
@@ -136,8 +149,9 @@ export function PublicCertificateView({ onExit }: { onExit?: () => void }) {
         <button
           type="button"
           onClick={() => setIsDark((prev) => !prev)}
+          disabled={downloading}
           aria-label={`Switch to ${isDark ? 'White' : 'Black'} Mode`}
-          className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-[#faf8ff] dark:bg-[#08050f] border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#140f1f] dark:text-[#f5f3ff] cursor-pointer"
+          className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-[#faf8ff] dark:bg-[#08050f] border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#140f1f] dark:text-[#f5f3ff] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {isDark ? (
             <>
@@ -261,12 +275,16 @@ export function PublicCertificateView({ onExit }: { onExit?: () => void }) {
               type="button"
               onClick={handleDownload}
               disabled={downloading}
-              className="px-5 py-3 rounded-xl amoled-btn-primary text-white text-xs font-bold transition-all flex gap-2 items-center cursor-pointer"
+              aria-busy={downloading}
+              className="px-5 py-3 rounded-xl amoled-btn-primary text-white text-xs font-bold transition-all flex gap-2 items-center cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {downloading ? (
-                <div className="w-4 h-4 border-2 border-white/50 border-t-white rounded-full animate-spin" />
+                <div
+                  aria-hidden="true"
+                  className="w-4 h-4 border-2 border-white/50 border-t-white rounded-full animate-spin"
+                />
               ) : (
-                <DownloadCloud size={16} />
+                <DownloadCloud size={16} aria-hidden="true" />
               )}
               <span>{downloading ? 'Downloading...' : 'Download PNG'}</span>
             </button>
