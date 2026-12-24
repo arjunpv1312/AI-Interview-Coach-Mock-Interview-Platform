@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -16,7 +16,7 @@ import {
 import { User, ScheduledSession, ViewState } from '../types';
 import { COMPANIES, ROLES } from '../data';
 import { generateSecureId } from '../lib/CryptoVault';
-import { toLocalDateKey } from '../lib/prepAnalytics';
+import { clampScore, toLocalDateKey } from '../lib/prepAnalytics';
 import { sanitizeDownloadFilename } from '../lib/shareCodec';
 import {
   MAX_SCHEDULED_SESSIONS,
@@ -52,6 +52,22 @@ export function CalendarWidget({
   const [newRole, setNewRole] = useState('Software Engineer');
   const [newType, setNewType] = useState('Technical');
   const [newTime, setNewTime] = useState('18:00');
+  const [formError, setFormError] = useState('');
+  const revokeTimersRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    return () => {
+      for (const timerId of revokeTimersRef.current) {
+        window.clearTimeout(timerId);
+      }
+      revokeTimersRef.current = [];
+    };
+  }, []);
+
+  useEffect(() => {
+    setShowScheduleForm(false);
+    setFormError('');
+  }, [user.id]);
 
   const daysInMonth = (year: number, month: number) =>
     new Date(year, month + 1, 0).getDate();
@@ -59,18 +75,17 @@ export function CalendarWidget({
     new Date(year, month, 1).getDay();
 
   const prevMonth = () => {
-    setCurrentDate(
-      new Date(currentDate.getFullYear(), currentDate.getMonth() - 1, 1)
-    );
+    setCurrentDate((prev) => new Date(prev.getFullYear(), prev.getMonth() - 1, 1));
   };
 
   const nextMonth = () => {
-    setCurrentDate(
-      new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 1)
-    );
+    setCurrentDate((prev) => new Date(prev.getFullYear(), prev.getMonth() + 1, 1));
   };
 
-  const scheduledSessions = normalizeScheduledSessions(user.scheduledSessions);
+  const scheduledSessions = useMemo(
+    () => normalizeScheduledSessions(user.scheduledSessions),
+    [user.scheduledSessions]
+  );
   const selectedDateStr = toLocalDateKey(selectedDate) || '';
   const isAtScheduleCap = scheduledSessions.length >= MAX_SCHEDULED_SESSIONS;
 
@@ -78,7 +93,11 @@ export function CalendarWidget({
     e.preventDefault();
     if (isAtScheduleCap) return;
     const isoDate = buildLocalScheduleTimestamp(selectedDateStr, newTime);
-    if (!isoDate) return;
+    if (!isoDate) {
+      setFormError('Please select a valid date and time (HH:MM) before saving.');
+      return;
+    }
+    setFormError('');
     const newSession: ScheduledSession = {
       id: generateSecureId('sched'),
       date: isoDate,
@@ -113,7 +132,13 @@ export function CalendarWidget({
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const timerId = window.setTimeout(() => {
+      URL.revokeObjectURL(url);
+      revokeTimersRef.current = revokeTimersRef.current.filter(
+        (id) => id !== timerId
+      );
+    }, 1000);
+    revokeTimersRef.current.push(timerId);
   };
 
   const renderCalendar = () => {
@@ -152,6 +177,7 @@ export function CalendarWidget({
           onClick={() => {
             setSelectedDate(dateObj);
             setShowScheduleForm(false);
+            setFormError('');
           }}
           className={`h-9 w-9 flex items-center justify-center rounded-xl text-xs font-mono tabular-nums transition-all relative mx-auto cursor-pointer ${
             isSelected
@@ -258,7 +284,10 @@ export function CalendarWidget({
           </div>
           <button
             type="button"
-            onClick={() => setShowScheduleForm(!showScheduleForm)}
+            onClick={() => {
+              setShowScheduleForm((prev) => !prev);
+              setFormError('');
+            }}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border border-violet-400/50 text-xs font-semibold text-violet-700 dark:text-violet-300 transition-colors cursor-pointer whitespace-nowrap"
           >
             {showScheduleForm ? <X size={14} /> : <Plus size={14} />}
@@ -313,10 +342,21 @@ export function CalendarWidget({
                 aria-label="Scheduled time"
                 type="time"
                 value={newTime}
-                onChange={(e) => setNewTime(e.target.value)}
+                onChange={(e) => {
+                  setNewTime(e.target.value);
+                  if (formError) setFormError('');
+                }}
                 className="bg-[#faf8ff] dark:bg-[#08050f] border border-[#e4ddf5] dark:border-[#26193f] rounded-lg px-3 py-2 text-xs text-[#140f1f] dark:text-white font-mono outline-none focus:border-violet-500"
               />
             </div>
+            {formError && (
+              <p
+                role="alert"
+                className="text-xs text-rose-700 dark:text-rose-400"
+              >
+                {formError}
+              </p>
+            )}
             <button
               type="submit"
               disabled={isAtScheduleCap}
@@ -451,7 +491,7 @@ export function CalendarWidget({
                       </div>
                       <div className="text-sm font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
                         <Target size={13} />
-                        <span>{session.score}%</span>
+                        <span>{clampScore(Math.round(session.score))}%</span>
                       </div>
                     </div>
                     {session.overallSummary && (

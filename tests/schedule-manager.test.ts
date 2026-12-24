@@ -58,8 +58,25 @@ test('normalizeScheduledSessions rejects corrupt items, deduplicates by id, sort
 
 test('schedule builders, mutations, and time labels handle valid and invalid inputs safely', () => {
   assert.equal(buildLocalScheduleTimestamp('2026-12-22', '09:45'), '2026-12-22T09:45:00');
+  assert.equal(buildLocalScheduleTimestamp('2024-02-29', '08:00'), '2024-02-29T08:00:00');
+  assert.equal(buildLocalScheduleTimestamp('2026-02-29', '08:00'), null);
+  assert.equal(buildLocalScheduleTimestamp('2026-02-31', '09:45'), null);
+  assert.equal(buildLocalScheduleTimestamp('2026-04-31', '09:45'), null);
   assert.equal(buildLocalScheduleTimestamp('bad', '09:45'), null);
   assert.equal(buildLocalScheduleTimestamp('2026-12-22', '25:99'), null);
+
+  assert.equal(
+    normalizeScheduledSessions([
+      {
+        id: 'rollover',
+        date: '2026-02-31T10:00:00',
+        company: 'Google',
+        role: 'SWE',
+        type: 'Technical',
+      },
+    ]).length,
+    0
+  );
 
   assert.equal(formatScheduledTimeLabel('2026-12-22'), 'All day');
   assert.equal(formatScheduledTimeLabel('invalid-date'), 'Scheduled');

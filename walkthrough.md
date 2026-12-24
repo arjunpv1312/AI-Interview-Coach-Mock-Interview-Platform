@@ -277,6 +277,11 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified / Created**: `src/lib/securityStatus.ts`, `src/components/SecurityView.tsx`, `tests/security-status.test.ts`
 - **What Changed**: Created `src/lib/securityStatus.ts` (`MAX_BACKUP_FILE_BYTES`, `evaluateSecurityPosture`, `validateBackupFileSize`, `formatBackupImportSummary`) to centralize posture checks, reject empty/oversized backups, and format pluralized restore summaries. Hardened `src/components/SecurityView.tsx` with `auditRequestIdRef` to eliminate stale audit overwrites, caught `rotateVaultKey` failures into a visible `role="alert"` banner, deferred and unmount-cleaned `URL.revokeObjectURL` timers on JSON export, serialized all vault mutation actions via `anyMutationActive`, guarded export/import callbacks across `currentUserEmail` changes, and reset confirmations/status banners on account switch.
 - **Verification**: Covered by `tests/security-status.test.ts` alongside `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-41` — Strict Calendar Date Validation & Scheduler Hardening (`CalendarWidget.tsx` + `scheduleManager.ts`)
+- **Files Modified**: `src/lib/scheduleManager.ts`, `src/components/CalendarWidget.tsx`, `tests/schedule-manager.test.ts`
+- **What Changed**: Added strict UTC calendar round-trip validation (`isValidCalendarDateParts`) in `src/lib/scheduleManager.ts` so impossible rollover dates (e.g., `2026-02-29`, `2026-02-31`, `2026-04-31`) are rejected while valid leap-year dates (`2024-02-29`) pass. Hardened `src/components/CalendarWidget.tsx` to display inline `role="alert"` feedback when time validation fails, switch month buttons to functional state updates, memoize normalized scheduled sessions, reset the schedule form across `user.id` account switches, track and clean up `URL.revokeObjectURL` timers on unmount for `.ics` downloads, and clamp displayed completed session scores with `clampScore`.
+- **Verification**: Covered by expanded `tests/schedule-manager.test.ts` alongside `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+
 
 
 

@@ -12,10 +12,33 @@ function cleanSingleLineText(value: unknown, maxLen: number): string {
     .slice(0, maxLen);
 }
 
+function isValidCalendarDateParts(
+  year: number,
+  month: number,
+  day: number
+): boolean {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() + 1 === month &&
+    check.getUTCDate() === day
+  );
+}
+
 export function isValidScheduleDateString(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > 64) return false;
+  const datePrefix = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/.exec(trimmed);
+  if (datePrefix) {
+    const year = Number(datePrefix[1]);
+    const month = Number(datePrefix[2]);
+    const day = Number(datePrefix[3]);
+    if (!isValidCalendarDateParts(year, month, day)) {
+      return false;
+    }
+  }
   return !Number.isNaN(Date.parse(trimmed));
 }
 
@@ -24,7 +47,12 @@ export function buildLocalScheduleTimestamp(
   timeHHMM: string
 ): string | null {
   const cleanDate = dateKey.trim();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) return null;
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(cleanDate);
+  if (!dateMatch) return null;
+  const year = Number(dateMatch[1]);
+  const month = Number(dateMatch[2]);
+  const day = Number(dateMatch[3]);
+  if (!isValidCalendarDateParts(year, month, day)) return null;
   const match = /^(\d{2}):(\d{2})$/.exec(timeHHMM.trim());
   if (!match) return null;
   const hh = Number(match[1]);
