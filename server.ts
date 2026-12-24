@@ -65,6 +65,17 @@ async function startServer() {
     console.log(`Server running on http://localhost:${PORT}`);
   });
   server.requestTimeout = 60_000;
+  server.on('error', async (err) => {
+    console.error('[Server] Fatal listen error:', err);
+    if (viteServer) {
+      try {
+        await viteServer.close();
+      } catch {
+        // Ignore Vite cleanup errors during fatal exit
+      }
+    }
+    process.exit(1);
+  });
 
   let shuttingDown = false;
   const shutdown = (signal: string) => {
@@ -108,4 +119,7 @@ process.on('unhandledRejection', (reason) => {
   );
 });
 
-startServer();
+startServer().catch((err) => {
+  console.error('[Server] Fatal startup error:', err);
+  process.exit(1);
+});
