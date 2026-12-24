@@ -1,9 +1,9 @@
 import React from 'react';
 import { User, ViewState } from '../types';
 import {
-  getEffectivePracticeStreak,
-  getEffectiveScoreHistory,
-} from '../lib/prepAnalytics';
+  AchievementBadgeId,
+  buildAchievementBadgesSummary,
+} from '../lib/certificates';
 import {
   Award,
   Star,
@@ -18,61 +18,18 @@ interface BadgesProps {
   onNavigate: (view: ViewState) => void;
 }
 
+const BADGE_ICONS: Record<AchievementBadgeId, typeof Award> = {
+  'first-interview': Star,
+  'ten-sessions': Award,
+  'seven-day-streak': Flame,
+  'improvement-streak': TrendingUp,
+  'top-performer': Trophy,
+};
+
 export function Badges({ user, onNavigate }: BadgesProps) {
-  const streak = getEffectivePracticeStreak(user);
-  const scores = getEffectiveScoreHistory(user);
-  const hasImprovementStreak =
-    scores.length >= 2 && scores[scores.length - 1] > scores[scores.length - 2];
-  const isTopPerformer = scores.some((score) => score >= 90);
+  const { badges, hasUnlockedCertificate } = buildAchievementBadgesSummary(user);
 
-  const badges = [
-    {
-      id: 'first-interview',
-      title: 'First Benchmark',
-      description: 'Complete your first interview session',
-      icon: Star,
-      active: user.totalInterviews > 0,
-      statusText: user.totalInterviews > 0 ? 'Unlocked' : '0/1',
-    },
-    {
-      id: 'ten-sessions',
-      title: 'Ten Rounds',
-      description: 'Complete 10 interview sessions',
-      icon: Award,
-      active: user.totalInterviews >= 10,
-      statusText:
-        user.totalInterviews >= 10
-          ? 'Unlocked'
-          : `${user.totalInterviews}/10`,
-    },
-    {
-      id: 'seven-day-streak',
-      title: '7-Day Streak',
-      description: 'Practice across 7 consecutive calendar days',
-      icon: Flame,
-      active: streak >= 7,
-      statusText: streak >= 7 ? 'Unlocked' : `${streak}/7`,
-    },
-    {
-      id: 'improvement-streak',
-      title: 'Upward Trajectory',
-      description: 'Surpass your previous session score',
-      icon: TrendingUp,
-      active: hasImprovementStreak,
-      statusText: hasImprovementStreak ? 'Unlocked' : 'Pending',
-    },
-    {
-      id: 'top-performer',
-      title: 'Top Percentile',
-      description: 'Achieve a score of 90+ in a round',
-      icon: Trophy,
-      active: isTopPerformer,
-      statusText: isTopPerformer ? 'Unlocked' : '90+ Target',
-    },
-  ];
-
-  const hasCertificate =
-    user.totalInterviews >= 10 || isTopPerformer || streak >= 7;
+  const hasCertificate = hasUnlockedCertificate;
 
   return (
     <div className="amoled-surface rounded-2xl p-6 w-full">
@@ -107,7 +64,7 @@ export function Badges({ user, onNavigate }: BadgesProps) {
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         {badges.map((badge) => {
-          const Icon = badge.icon;
+          const Icon = BADGE_ICONS[badge.id];
           return (
             <div
               key={badge.id}

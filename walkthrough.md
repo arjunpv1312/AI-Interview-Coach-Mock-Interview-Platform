@@ -293,6 +293,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/PublicCertificateView.tsx`
 - **What Changed**: Added synchronous `isDownloadingRef` deduplication in `handleDownload` to prevent rapid double-clicks from spawning overlapping PNG renders, rejected empty image output into the inline `role="alert"` error banner, disabled the color-mode toggle mid-capture so the rendered PNG matches its captured background, added `aria-busy` and disabled visual states on the Download PNG button, and labeled the initial loading spinner with `role="status"` and `aria-label`.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-45` — Safe Achievement Badge Calculations & Certificate Unlock Parity (`Badges.tsx` + `certificates.ts`)
+- **Files Modified**: `src/lib/certificates.ts`, `src/components/Badges.tsx`, `tests/certificates.test.ts`
+- **What Changed**: Added `buildAchievementBadgesSummary` in `src/lib/certificates.ts` reusing `safeNonNegativeCount`, `getEffectivePracticeStreak`, `getEffectiveScoreHistory`, `clampScore(Math.round(...))`, and `buildCertificateMilestones`. Fixed `src/components/Badges.tsx` to eliminate invalid/negative/`NaN`/fractional interview count displays (e.g., `-2/10`, `NaN/10`) and fixed the certificate CTA mismatch where users with 10–12 interviews were shown "View Unlocked Certificates" despite certificates unlocking at 13 interviews.
+- **Verification**: Covered by expanded `tests/certificates.test.ts` alongside `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
 
 
 

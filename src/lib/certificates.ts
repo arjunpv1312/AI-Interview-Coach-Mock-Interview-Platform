@@ -97,3 +97,87 @@ export function buildCertificateMilestones(
     },
   ];
 }
+
+export type AchievementBadgeId =
+  | 'first-interview'
+  | 'ten-sessions'
+  | 'seven-day-streak'
+  | 'improvement-streak'
+  | 'top-performer';
+
+export interface AchievementBadge {
+  id: AchievementBadgeId;
+  title: string;
+  description: string;
+  active: boolean;
+  statusText: string;
+}
+
+export interface AchievementBadgesSummary {
+  badges: AchievementBadge[];
+  hasUnlockedCertificate: boolean;
+}
+
+export function buildAchievementBadgesSummary(
+  user: Pick<User, 'totalInterviews' | 'scoreHistory' | 'pastSessions' | 'loginStreak'>,
+  referenceDate: Date = new Date()
+): AchievementBadgesSummary {
+  const totalInterviews = safeNonNegativeCount(user.totalInterviews);
+  const scores = getEffectiveScoreHistory(user).map((score) =>
+    clampScore(Math.round(score))
+  );
+  const streak = safeNonNegativeCount(
+    getEffectivePracticeStreak(user, referenceDate)
+  );
+  const hasImprovementStreak =
+    scores.length >= 2 && scores[scores.length - 1] > scores[scores.length - 2];
+  const isTopPerformer = scores.some((score) => score >= 90);
+  const hasUnlockedCertificate = buildCertificateMilestones(
+    user,
+    referenceDate
+  ).some((milestone) => milestone.isUnlocked);
+
+  const badges: AchievementBadge[] = [
+    {
+      id: 'first-interview',
+      title: 'First Benchmark',
+      description: 'Complete your first interview session',
+      active: totalInterviews > 0,
+      statusText: totalInterviews > 0 ? 'Unlocked' : '0/1',
+    },
+    {
+      id: 'ten-sessions',
+      title: 'Ten Rounds',
+      description: 'Complete 10 interview sessions',
+      active: totalInterviews >= 10,
+      statusText: totalInterviews >= 10 ? 'Unlocked' : `${totalInterviews}/10`,
+    },
+    {
+      id: 'seven-day-streak',
+      title: '7-Day Streak',
+      description: 'Practice across 7 consecutive calendar days',
+      active: streak >= 7,
+      statusText: streak >= 7 ? 'Unlocked' : `${streak}/7`,
+    },
+    {
+      id: 'improvement-streak',
+      title: 'Upward Trajectory',
+      description: 'Surpass your previous session score',
+      active: hasImprovementStreak,
+      statusText: hasImprovementStreak ? 'Unlocked' : 'Pending',
+    },
+    {
+      id: 'top-performer',
+      title: 'Top Percentile',
+      description: 'Achieve a score of 90+ in a round',
+      active: isTopPerformer,
+      statusText: isTopPerformer ? 'Unlocked' : '90+ Target',
+    },
+  ];
+
+  return {
+    badges,
+    hasUnlockedCertificate,
+  };
+}
+

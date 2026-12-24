@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildAchievementBadgesSummary,
   buildCertificateMilestones,
   formatCertificateIssueDate,
   resolveCertificateRecipientName,
@@ -88,3 +89,63 @@ test('buildCertificateMilestones derives live streaks and scores and clamps corr
   assert.equal(unlockedUser.find((m) => m.id === 'streak-7')!.isUnlocked, true);
   assert.equal(unlockedUser.find((m) => m.id === 'streak-7')!.progressPercent, 100);
 });
+
+test('buildAchievementBadgesSummary sanitizes counts, aligns certificate unlocks, and rounds scores consistently', () => {
+  const ref = new Date('2026-12-19T12:00:00Z');
+
+  // Negative / NaN / fractional totalInterviews are safely floored at 0; stale loginStreak=12 is overridden by a gap
+  const invalidCount = buildAchievementBadgesSummary(
+    {
+      totalInterviews: Number.NaN,
+      scoreHistory: [72, 81],
+      loginStreak: 12,
+      pastSessions: [makeSession('old-1', '2026-12-01T10:00:00Z', 75)],
+    },
+    ref
+  );
+  assert.equal(invalidCount.badges.find((b) => b.id === 'first-interview')!.statusText, '0/1');
+  assert.equal(invalidCount.badges.find((b) => b.id === 'ten-sessions')!.statusText, '0/10');
+  assert.equal(invalidCount.badges.find((b) => b.id === 'seven-day-streak')!.statusText, '0/7');
+  assert.equal(invalidCount.badges.find((b) => b.id === 'improvement-streak')!.active, true);
+  assert.equal(invalidCount.hasUnlockedCertificate, false);
+
+  // 10-12 interviews unlocks Ten Rounds badge, NOT a certificate (Dedicated Candidate requires 13)
+  const tenRounds = buildAchievementBadgesSummary(
+    {
+      totalInterviews: 10.9,
+      scoreHistory: [70, 89.6],
+      loginStreak: 0,
+      pastSessions: [],
+    },
+    ref
+  );
+  assert.equal(tenRounds.badges.find((b) => b.id === 'ten-sessions')!.active, true);
+  assert.equal(tenRounds.badges.find((b) => b.id === 'ten-sessions')!.statusText, 'Unlocked');
+  // 89.6 rounds to 90, matching certificate Top Performer threshold
+  assert.equal(tenRounds.badges.find((b) => b.id === 'top-performer')!.active, true);
+  assert.equal(tenRounds.hasUnlockedCertificate, true);
+
+  const twelveNoHighScore = buildAchievementBadgesSummary(
+    {
+      totalInterviews: 12,
+      scoreHistory: [70, 85],
+      loginStreak: 0,
+      pastSessions: [],
+    },
+    ref
+  );
+  assert.equal(twelveNoHighScore.badges.find((b) => b.id === 'ten-sessions')!.active, true);
+  assert.equal(twelveNoHighScore.hasUnlockedCertificate, false);
+
+  const thirteen = buildAchievementBadgesSummary(
+    {
+      totalInterviews: 13,
+      scoreHistory: [70, 85],
+      loginStreak: 0,
+      pastSessions: [],
+    },
+    ref
+  );
+  assert.equal(thirteen.hasUnlockedCertificate, true);
+});
+
