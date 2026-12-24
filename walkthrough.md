@@ -305,6 +305,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/ResumeDiagnosticLogs.tsx`
 - **What Changed**: Replaced direct `navigator.clipboard.writeText` with `copyTextWithFallback` and inline copy-failed feedback, cleared copy timeout handles on unmount or log reset, changed Copy Trace to copy the currently visible filtered entries (disabled when empty), reset `filterMode` and copy state when logs are cleared, added `ArrowLeft`/`ArrowRight`/`Home`/`End` keyboard navigation plus `aria-controls`/`tabpanel` roles on filter tabs and collapse toggle, disabled Clear during active parsing, and scoped auto-scrolling to `visibleLogs.length`.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-48` — Error Boundary Recovery, Repeat-Crash Guidance & Accessibility (`ErrorBoundary.tsx`)
+- **Files Modified**: `src/components/ErrorBoundary.tsx`
+- **What Changed**: Added accessible `role="alert"`, `aria-labelledby`, and `aria-describedby` semantics, moved focus to the recovery heading when an error occurs, marked decorative icons `aria-hidden`, added optional `resetKey` and `onReset` recovery hooks, guarded `window.location.reload()`, and promoted Reload Page with clearer guidance if a view crashes again immediately after Reset View.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
 
 
 
