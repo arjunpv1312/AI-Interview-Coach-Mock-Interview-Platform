@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   findMatchingShortcutBinding,
   getNextMenuFocusIndex,
+  isComposingShortcutEvent,
   isEditableEventTarget,
+  isSubmitShortcutEvent,
   shouldIgnoreShortcutEvent,
 } from '../src/lib/keyboardShortcuts';
 
@@ -130,5 +132,32 @@ test('getNextMenuFocusIndex handles roving menu keys, wrap-around, bounds, and i
   assert.equal(getNextMenuFocusIndex(0, 'ArrowDown', Number.NaN), null);
   assert.equal(getNextMenuFocusIndex(1, 'Enter', 6), null);
   assert.equal(getNextMenuFocusIndex(1, 'Tab', 6), null);
+});
+
+test('isComposingShortcutEvent and isSubmitShortcutEvent guard live Ctrl/Cmd+Enter submission', () => {
+  assert.equal(isComposingShortcutEvent({ isComposing: true }), true);
+  assert.equal(isComposingShortcutEvent({ keyCode: 229 }), true);
+  assert.equal(isComposingShortcutEvent({ isComposing: false, keyCode: 13 }), false);
+
+  assert.equal(isSubmitShortcutEvent({ key: 'Enter', ctrlKey: true }), true);
+  assert.equal(isSubmitShortcutEvent({ key: 'Enter', metaKey: true }), true);
+  assert.equal(isSubmitShortcutEvent({ key: 'Enter' }), false);
+  assert.equal(
+    isSubmitShortcutEvent({ key: 'Enter', ctrlKey: true, isComposing: true }),
+    false
+  );
+  assert.equal(
+    isSubmitShortcutEvent({ key: 'Enter', metaKey: true, keyCode: 229 }),
+    false
+  );
+  assert.equal(
+    isSubmitShortcutEvent({ key: 'Enter', ctrlKey: true, repeat: true }),
+    false
+  );
+  assert.equal(
+    isSubmitShortcutEvent({ key: 'Enter', ctrlKey: true, altKey: true }),
+    false
+  );
+  assert.equal(isSubmitShortcutEvent({ key: 'a', ctrlKey: true }), false);
 });
 

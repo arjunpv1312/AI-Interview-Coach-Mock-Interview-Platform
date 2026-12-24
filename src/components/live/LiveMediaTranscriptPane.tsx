@@ -4,6 +4,7 @@ import { ChatMessage } from '../../types';
 import type { AudioVisualizerTelemetry } from '../../hooks/useAudioVisualizer';
 import { AudioWaveformVisualizer } from './AudioWaveformVisualizer';
 import { ConnectionPhase } from './LiveInterviewerStage';
+import { isSubmitShortcutEvent } from '../../lib/keyboardShortcuts';
 import {
   Camera,
   HelpCircle,
@@ -209,8 +210,7 @@ export function LiveMediaTranscriptPane({
             onChange={(e) => onAnswerChange(e.target.value)}
             onKeyDown={(e) => {
               if (
-                (e.ctrlKey || e.metaKey) &&
-                e.key === 'Enter' &&
+                isSubmitShortcutEvent(e.nativeEvent) &&
                 !isThinking &&
                 hasSubmittableContent &&
                 history.length > 0

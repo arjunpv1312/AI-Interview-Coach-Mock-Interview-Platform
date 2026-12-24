@@ -58,13 +58,24 @@ export function hasSystemModifierKey(event: ShortcutKeyEventLike): boolean {
   return Boolean(event.ctrlKey || event.metaKey || event.altKey);
 }
 
+export function isComposingShortcutEvent(event: ShortcutKeyEventLike): boolean {
+  return Boolean(event.isComposing || event.keyCode === 229);
+}
+
+export function isSubmitShortcutEvent(event: ShortcutKeyEventLike): boolean {
+  if (event.repeat) return false;
+  if (isComposingShortcutEvent(event)) return false;
+  if (event.altKey) return false;
+  return Boolean((event.ctrlKey || event.metaKey) && event.key === 'Enter');
+}
+
 export function shouldIgnoreShortcutEvent(
   event: ShortcutKeyEventLike,
   options: { ignoreInputs?: boolean; ignoreModifiers?: boolean } = {}
 ): boolean {
   const { ignoreInputs = true, ignoreModifiers = true } = options;
   if (event.repeat) return true;
-  if (event.isComposing || event.keyCode === 229) return true;
+  if (isComposingShortcutEvent(event)) return true;
   if (ignoreModifiers && hasSystemModifierKey(event)) return true;
   if (ignoreInputs && isEditableEventTarget(event.target)) return true;
   return false;

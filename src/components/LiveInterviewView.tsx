@@ -9,6 +9,10 @@ import { useSpeechSynthesis } from '../hooks/useSpeechSynthesis';
 import { useAudioVisualizer } from '../hooks/useAudioVisualizer';
 import { getNowMs, useLiveTurnController } from '../hooks/useLiveTurnController';
 import {
+  isComposingShortcutEvent,
+  isSubmitShortcutEvent,
+} from '../lib/keyboardShortcuts';
+import {
   clampLiveScratchpad,
   extractSpeechRecognitionDelta,
   hasLiveSubmittableAnswer,
@@ -577,6 +581,7 @@ export function LiveInterviewView({
   const handleScratchpadKeyDown = (
     e: React.KeyboardEvent<HTMLTextAreaElement>
   ) => {
+    if (isComposingShortcutEvent(e.nativeEvent)) return;
     if (e.key === 'Tab') {
       e.preventDefault();
       const target = e.currentTarget;
@@ -594,8 +599,7 @@ export function LiveInterviewView({
         }
       });
     } else if (
-      (e.ctrlKey || e.metaKey) &&
-      e.key === 'Enter' &&
+      isSubmitShortcutEvent(e.nativeEvent) &&
       !isThinking &&
       history.length > 0 &&
       hasLiveSubmittableAnswer(answerText, scratchpadText, attachScratchpad)
