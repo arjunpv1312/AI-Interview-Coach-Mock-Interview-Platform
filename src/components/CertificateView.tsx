@@ -26,6 +26,7 @@ import {
   formatCertificateIssueDate,
   resolveCertificateRecipientName,
 } from '../lib/certificates';
+import { isComposingShortcutEvent } from '../lib/keyboardShortcuts';
 
 interface CertificateViewProps {
   user: User;
@@ -38,6 +39,13 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
   const certificateRef = useRef<HTMLDivElement>(null);
   const copyTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
+  const isDownloadingRef = useRef(false);
+  const userIdRef = useRef(user.id);
+  userIdRef.current = user.id;
+  const selectedCertIdRef = useRef<string | null>(selectedCert?.id ?? null);
+  selectedCertIdRef.current = selectedCert?.id ?? null;
+  const previewButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const lastPreviewCertIdRef = useRef<string | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [manualShareUrl, setManualShareUrl] = useState<string | null>(null);
@@ -71,6 +79,7 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
 
   useEffect(() => {
     clearCopyTimer();
+    lastPreviewCertIdRef.current = null;
     setSelectedCert(null);
     setManualShareUrl(null);
     setActionError('');
@@ -82,12 +91,37 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
     const latest = certificates.find((c) => c.id === selectedCert.id);
     if (!latest || !latest.isUnlocked) {
       clearCopyTimer();
+      lastPreviewCertIdRef.current = null;
       setSelectedCert(null);
       setManualShareUrl(null);
       setActionError('');
       setCopiedUrl(false);
     }
   }, [certificates, selectedCert]);
+
+  useEffect(() => {
+    if (!selectedCert) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isComposingShortcutEvent(e)) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        const restoreId = lastPreviewCertIdRef.current;
+        clearCopyTimer();
+        setSelectedCert(null);
+        setManualShareUrl(null);
+        setActionError('');
+        setCopiedUrl(false);
+        if (restoreId) {
+          requestAnimationFrame(() => {
+            previewButtonRefs.current[restoreId]?.focus();
+          });
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedCert]);
 
   const getCertPayload = (cert: CertificateMilestone) => ({
     name: recipientName,
@@ -103,7 +137,12 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
     : '';
 
   const handleDownload = async () => {
-    if (!certificateRef.current || !selectedCert || downloading) return;
+    if (!certificateRef.current || !selectedCert || isDownloadingRef.current) {
+      return;
+    }
+    const startedUserId = user.id;
+    const startedCert = selectedCert;
+    isDownloadingRef.current = true;
     setActionError('');
     try {
       setDownloading(true);
@@ -112,20 +151,34 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
         pixelRatio: 2,
         backgroundColor: isDark ? '#000000' : '#ffffff',
       });
-      if (!isMountedRef.current) return;
+      if (
+        !isMountedRef.current ||
+        userIdRef.current !== startedUserId ||
+        selectedCertIdRef.current !== startedCert.id
+      ) {
+        return;
+      }
+      if (!dataUrl || !dataUrl.startsWith('data:image/png')) {
+        throw new Error('Generated certificate PNG was empty.');
+      }
       const link = document.createElement('a');
-      link.download = `Certificate_${sanitizeDownloadFilename(selectedCert.title)}_${sanitizeDownloadFilename(recipientName, 'Candidate')}.png`;
+      link.download = `Certificate_${sanitizeDownloadFilename(startedCert.title)}_${sanitizeDownloadFilename(recipientName, 'Candidate')}.png`;
       link.href = dataUrl;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
     } catch {
-      if (isMountedRef.current) {
+      if (
+        isMountedRef.current &&
+        userIdRef.current === startedUserId &&
+        selectedCertIdRef.current === startedCert.id
+      ) {
         setActionError(
           'Could not generate the certificate PNG. Try again or use a share link.'
         );
       }
     } finally {
+      isDownloadingRef.current = false;
       if (isMountedRef.current) {
         setDownloading(false);
       }
@@ -134,21 +187,30 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
 
   const handleCopyShareLink = async () => {
     if (!selectedCert) return;
+    const startedUserId = user.id;
+    const startedCertId = selectedCert.id;
     setActionError('');
     const shareUrl = getPublicCertUrl(selectedCert);
     const result = await copyTextWithFallback(shareUrl);
-    if (!isMountedRef.current) return;
+    if (
+      !isMountedRef.current ||
+      userIdRef.current !== startedUserId ||
+      selectedCertIdRef.current !== startedCertId
+    ) {
+      return;
+    }
     if (result.ok) {
       setManualShareUrl(null);
       setCopiedUrl(true);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
+      clearCopyTimer();
       copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
         if (isMountedRef.current) setCopiedUrl(false);
       }, 2200);
       return;
     }
+    clearCopyTimer();
+    setCopiedUrl(false);
     setManualShareUrl(shareUrl);
   };
 
@@ -167,22 +229,29 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
             aria-label={selectedCert ? 'Back to Certificates' : 'Back to Dashboard'}
             onClick={() => {
               if (selectedCert) {
+                const restoreId = lastPreviewCertIdRef.current;
                 clearCopyTimer();
                 setSelectedCert(null);
                 setManualShareUrl(null);
                 setActionError('');
                 setCopiedUrl(false);
+                if (restoreId) {
+                  requestAnimationFrame(() => {
+                    previewButtonRefs.current[restoreId]?.focus();
+                  });
+                }
               } else {
                 onNavigate('dashboard');
               }
             }}
             className="p-2.5 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500/50 rounded-xl text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white transition-colors cursor-pointer"
           >
-            <ArrowLeft size={18} />
+            <ArrowLeft size={18} aria-hidden="true" />
           </button>
           <div>
             <h1 className="text-2xl sm:text-3xl font-bold text-[#140f1f] dark:text-white flex items-center gap-2.5">
               <Award
+                aria-hidden="true"
                 className="text-violet-700 dark:text-violet-400"
                 size={24}
               />
@@ -203,29 +272,34 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
           <div className="flex flex-wrap gap-3">
             <button
               type="button"
-              onClick={handleCopyShareLink}
+              onClick={() => void handleCopyShareLink()}
               className="flex items-center gap-2 bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-[#d8d0ea] px-4 py-2.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
             >
               {copiedUrl ? (
                 <Check
                   size={15}
+                  aria-hidden="true"
                   className="text-emerald-700 dark:text-emerald-400"
                 />
               ) : (
-                <Copy size={15} />
+                <Copy size={15} aria-hidden="true" />
               )}
               <span>{copiedUrl ? 'Link Copied' : 'Copy Share Link'}</span>
             </button>
             <button
               type="button"
-              onClick={handleDownload}
+              onClick={() => void handleDownload()}
               disabled={downloading}
-              className="flex items-center gap-2 amoled-btn-primary text-white px-5 py-2.5 rounded-xl text-xs font-bold transition-all disabled:opacity-50 cursor-pointer"
+              aria-busy={downloading}
+              className="flex items-center gap-2 amoled-btn-primary text-white px-5 py-2.5 rounded-xl text-xs font-bold transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               {downloading ? (
-                <div className="w-4 h-4 border-2 border-white/50 border-t-white rounded-full animate-spin" />
+                <div
+                  aria-hidden="true"
+                  className="w-4 h-4 border-2 border-white/50 border-t-white rounded-full animate-spin"
+                />
               ) : (
-                <Download size={15} />
+                <Download size={15} aria-hidden="true" />
               )}
               <span>{downloading ? 'Generating...' : 'Download PNG'}</span>
             </button>
@@ -235,8 +309,11 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
               rel="noopener noreferrer"
               className="flex items-center gap-2 bg-[#140f1f] hover:bg-violet-950 dark:bg-violet-950/70 dark:hover:bg-violet-900/80 border border-violet-500/40 text-white px-4 py-2.5 rounded-xl text-xs font-bold transition-all"
             >
-              <Share2 size={15} />
-              <span>Share Credential</span>
+              <Share2 size={15} aria-hidden="true" />
+              <span>
+                Share Credential
+                <span className="sr-only"> (opens in a new tab)</span>
+              </span>
             </a>
           </div>
         )}
@@ -246,6 +323,7 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
         <div className="space-y-6">
           <div className="amoled-surface rounded-2xl p-5 flex items-start gap-4">
             <Info
+              aria-hidden="true"
               className="text-violet-700 dark:text-violet-400 shrink-0 mt-0.5"
               size={20}
             />
@@ -274,9 +352,9 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
                       }`}
                     >
                       {cert.isUnlocked ? (
-                        <CheckCircle2 size={24} />
+                        <CheckCircle2 size={24} aria-hidden="true" />
                       ) : (
-                        <Lock size={22} />
+                        <Lock size={22} aria-hidden="true" />
                       )}
                     </div>
                     <span
@@ -329,9 +407,13 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
 
                 {cert.isUnlocked ? (
                   <button
+                    ref={(el) => {
+                      previewButtonRefs.current[cert.id] = el;
+                    }}
                     type="button"
                     onClick={() => {
                       clearCopyTimer();
+                      lastPreviewCertIdRef.current = cert.id;
                       setManualShareUrl(null);
                       setActionError('');
                       setCopiedUrl(false);
@@ -340,11 +422,11 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
                     className="w-full py-3.5 px-6 flex items-center justify-between text-xs font-bold bg-violet-600/10 hover:bg-violet-600/20 text-violet-700 dark:text-violet-300 border-t border-[#e4ddf5] dark:border-[#26193f] transition-colors cursor-pointer"
                   >
                     <span>Preview &amp; Export Certificate</span>
-                    <ChevronRight size={16} />
+                    <ChevronRight size={16} aria-hidden="true" />
                   </button>
                 ) : (
                   <div className="w-full py-3.5 px-6 flex items-center justify-center text-xs font-medium text-[#5a5170] dark:text-[#a69cbe] bg-[#f8f5ff] dark:bg-black/60 border-t border-[#e4ddf5] dark:border-[#26193f]">
-                    <Lock size={14} className="mr-2" />
+                    <Lock size={14} aria-hidden="true" className="mr-2" />
                     <span>Complete target milestone to unlock</span>
                   </div>
                 )}
@@ -359,13 +441,16 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
               role="alert"
               className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2"
             >
-              <AlertCircle size={15} className="shrink-0" />
+              <AlertCircle size={15} aria-hidden="true" className="shrink-0" />
               <span>{actionError}</span>
             </div>
           )}
 
           {manualShareUrl && (
-            <div className="p-3.5 rounded-xl bg-[#faf8ff] dark:bg-[#08050f] border border-violet-500/40 space-y-1.5">
+            <div
+              role="status"
+              className="p-3.5 rounded-xl bg-[#faf8ff] dark:bg-[#08050f] border border-violet-500/40 space-y-1.5"
+            >
               <div className="text-xs font-semibold text-violet-700 dark:text-violet-300">
                 Clipboard access was blocked by the browser — select and copy your verification link below:
               </div>
@@ -388,7 +473,7 @@ export function CertificateView({ user, onNavigate }: CertificateViewProps) {
               <div className="text-center relative z-10 space-y-7">
                 <div className="flex justify-center">
                   <div className="w-20 h-20 bg-violet-600/15 rounded-2xl flex items-center justify-center border border-violet-500/40 text-violet-700 dark:text-violet-400">
-                    <Award size={40} />
+                    <Award size={40} aria-hidden="true" />
                   </div>
                 </div>
 

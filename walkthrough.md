@@ -345,6 +345,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/SimulationView.tsx`
 - **What Changed**: Reset experience fallback (`3` when no resume), `useResume`, and stale error messages on `user.id` switches and cache-key misses; added `loading` duplicate-call and `startedUserId` checks in `handleGenerate` plus `abortRef` cleanup in `finally` and unmount teardown; switched configuration updates to functional `setConfig` updaters; linked Difficulty Calibration buttons with `role="group"`/`aria-labelledby`; added `aria-busy` on Generate, `role="status"` on loading state, `focus-within` border styling on the resume toggle, `padStart(2, '0')` prompt numbering with `tabular-nums`, and `aria-hidden` on decorative icons and arrows.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-58` — Certificate View Export Guards, Copy Feedback & Accessibility (`CertificateView.tsx`)
+- **Files Modified**: `src/components/CertificateView.tsx`
+- **What Changed**: Added synchronous `isDownloadingRef` duplicate-export guard, rejected empty/invalid `toPng` data URLs, checked account and selected-certificate identity after async PNG export and clipboard copy, cleared `copiedUrl` when clipboard fallback triggers, cleared `copyTimerRef` on expiry, added IME-safe `Escape` back navigation from preview with focus restoration to the triggering card button (also used by the Back button), added `aria-busy` and disabled cursor styling on Download PNG, `role="status"` on the manual share box, `sr-only` new-tab hint on Share Credential, and `aria-hidden` on decorative icons and spinner.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
 
 
 
