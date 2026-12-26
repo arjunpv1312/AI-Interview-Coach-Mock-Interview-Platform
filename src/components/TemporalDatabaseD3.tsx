@@ -14,6 +14,11 @@ import {
   resolveSelectedTemporalNode,
 } from '../lib/temporalGraph';
 import {
+  getNextMenuFocusIndex,
+  hasSystemModifierKey,
+  isComposingShortcutEvent,
+} from '../lib/keyboardShortcuts';
+import {
   ArrowRight,
   Database,
   GitBranch,
@@ -28,6 +33,16 @@ interface TemporalDatabaseD3Props {
 }
 
 const EPOCH_YEARS: (2026 | 3026 | 4026 | 5026)[] = [2026, 3026, 4026, 5026];
+
+function focusTemporalNodeById(svgEl: SVGSVGElement, nodeId: string): void {
+  const nodes = svgEl.querySelectorAll<SVGGElement>('g.discovery-node');
+  for (const el of nodes) {
+    if (el.getAttribute('data-node-id') === nodeId) {
+      el.focus({ preventScroll: true });
+      return;
+    }
+  }
+}
 
 export function TemporalDatabaseD3({
   onLaunchTrack,
@@ -46,26 +61,46 @@ export function TemporalDatabaseD3({
   );
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const prevEraModeRef = useRef(activeEraMode);
+  const pendingFocusNodeIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (prevEraModeRef.current !== activeEraMode) {
       prevEraModeRef.current = activeEraMode;
+      setHoveredId(null);
       setSelectedId(getDefaultTemporalNodeId(activeEraMode));
     }
   }, [activeEraMode]);
 
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        if (entry.contentRect.width > 0) {
-          setContainerWidth(Math.max(640, Math.floor(entry.contentRect.width)));
-        }
+    if (!el) return;
+
+    const measure = (width: number) => {
+      if (width > 0) {
+        const nextWidth = Math.max(640, Math.floor(width));
+        setContainerWidth((prev) => (prev === nextWidth ? prev : nextWidth));
       }
+    };
+
+    measure(el.clientWidth);
+
+    if (typeof ResizeObserver === 'undefined') return;
+    let frameId: number | null = null;
+    const observer = new ResizeObserver((entries) => {
+      const latest = entries[entries.length - 1];
+      const width = latest?.contentRect.width ?? 0;
+      if (width <= 0) return;
+      if (frameId !== null) cancelAnimationFrame(frameId);
+      frameId = requestAnimationFrame(() => {
+        frameId = null;
+        measure(width);
+      });
     });
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      if (frameId !== null) cancelAnimationFrame(frameId);
+      observer.disconnect();
+    };
   }, []);
 
   const filteredNodes = useMemo(
@@ -88,7 +123,38 @@ export function TemporalDatabaseD3({
     [filteredNodes, selectedId]
   );
 
-  const focusNodeId = hoveredId || selectedNode.id;
+  const visibleIdSet = useMemo(
+    () => new Set(filteredNodes.map((n) => n.id)),
+    [filteredNodes]
+  );
+  const visibleIdSetRef = useRef(visibleIdSet);
+  visibleIdSetRef.current = visibleIdSet;
+
+  const domainOrder = useMemo(() => {
+    const map = new Map<TemporalDomainId, number>();
+    TEMPORAL_DOMAINS.forEach((d, idx) => map.set(d.id, idx));
+    return map;
+  }, []);
+
+  const orderedVisibleIds = useMemo(() => {
+    return [...filteredNodes]
+      .sort((a, b) => {
+        if (a.eraYear !== b.eraYear) return a.eraYear - b.eraYear;
+        return (domainOrder.get(a.domain) ?? 0) - (domainOrder.get(b.domain) ?? 0);
+      })
+      .map((n) => n.id);
+  }, [domainOrder, filteredNodes]);
+  const orderedVisibleIdsRef = useRef(orderedVisibleIds);
+  orderedVisibleIdsRef.current = orderedVisibleIds;
+
+  useEffect(() => {
+    if (hoveredId && !visibleIdSet.has(hoveredId)) {
+      setHoveredId(null);
+    }
+  }, [hoveredId, visibleIdSet]);
+
+  const activeHoveredId = hoveredId && visibleIdSet.has(hoveredId) ? hoveredId : null;
+  const focusNodeId = activeHoveredId || selectedNode.id;
 
   const { relatedNodeIds, relatedEdgeKeys } = useMemo(
     () => computeTemporalLineage(TEMPORAL_DISCOVERY_NODES, focusNodeId),
@@ -99,13 +165,6 @@ export function TemporalDatabaseD3({
     () => computeTemporalLineage(TEMPORAL_DISCOVERY_NODES, selectedNode.id),
     [selectedNode.id]
   );
-
-  const visibleIdSet = useMemo(
-    () => new Set(filteredNodes.map((n) => n.id)),
-    [filteredNodes]
-  );
-  const visibleIdSetRef = useRef(visibleIdSet);
-  visibleIdSetRef.current = visibleIdSet;
 
   // Effect 1: Build D3 SVG geometry once per layout/era/domain change so hover & selection
   // never destroy the DOM or drop keyboard focus.
@@ -118,7 +177,7 @@ export function TemporalDatabaseD3({
     const margin = { top: 44, right: 86, bottom: 36, left: 138 };
 
     const svg = d3.select(svgEl);
-    svg.selectAll('*').remove();
+    svg.selectAll('*').on('.', null).remove();
     svg.attr('viewBox', `0 0 ${svgWidth} ${svgHeight}`);
 
     const xScale = d3
@@ -271,13 +330,56 @@ export function TemporalDatabaseD3({
         })
         .on('keydown', (event: KeyboardEvent) => {
           if (
-            visibleIdSetRef.current.has(node.id) &&
-            (event.key === 'Enter' || event.key === ' ')
+            !visibleIdSetRef.current.has(node.id) ||
+            isComposingShortcutEvent(event) ||
+            hasSystemModifierKey(event)
           ) {
+            return;
+          }
+
+          if (event.key === 'Enter' || event.key === ' ') {
+            if (event.repeat) return;
             event.preventDefault();
             setSelectedId(node.id);
+            return;
           }
+
+          if (event.key === 'Escape') {
+            setHoveredId((curr) => (curr === node.id ? null : curr));
+            return;
+          }
+
+          const mappedKey =
+            event.key === 'ArrowRight'
+              ? 'ArrowDown'
+              : event.key === 'ArrowLeft'
+                ? 'ArrowUp'
+                : event.key === 'ArrowDown' ||
+                    event.key === 'ArrowUp' ||
+                    event.key === 'Home' ||
+                    event.key === 'End'
+                  ? event.key
+                  : null;
+          if (!mappedKey) return;
+
+          const ids = orderedVisibleIdsRef.current;
+          const currentIndex = ids.indexOf(node.id);
+          const nextIndex = getNextMenuFocusIndex(
+            currentIndex,
+            mappedKey,
+            ids.length
+          );
+          if (nextIndex === null) return;
+
+          const nextId = ids[nextIndex];
+          if (!nextId) return;
+          event.preventDefault();
+          focusTemporalNodeById(svgEl, nextId);
         });
+
+      g.append('title').text(
+        `${node.name} (Year ${node.eraYear} · ${node.domainLabel} · ${node.maturity})`
+      );
 
       g.append('circle')
         .attr('class', 'node-halo')
@@ -321,6 +423,17 @@ export function TemporalDatabaseD3({
         .style('font-weight', '500')
         .text(truncatedName);
     }
+
+    return () => {
+      const activeEl = document.activeElement;
+      if (activeEl instanceof Element && svgEl.contains(activeEl)) {
+        const activeNodeId = activeEl.getAttribute('data-node-id');
+        if (activeNodeId) {
+          pendingFocusNodeIdRef.current = activeNodeId;
+        }
+      }
+      svg.selectAll('*').on('.', null).remove();
+    };
   }, [activeEraMode, containerWidth, domainFilter]);
 
   // Effect 2: Update visibility, hover lineage, and selection styling in place.
@@ -345,6 +458,12 @@ export function TemporalDatabaseD3({
         .attr('stroke-width', isHighlighted ? 2.4 : 1.3);
     });
 
+    const tabStopId =
+      activeHoveredId ||
+      (visibleIdSet.has(selectedNode.id)
+        ? selectedNode.id
+        : orderedVisibleIds[0] || null);
+
     svg.selectAll<SVGGElement, unknown>('g.discovery-node').each(function () {
       const g = d3.select(this);
       const nodeId = g.attr('data-node-id') || '';
@@ -352,7 +471,11 @@ export function TemporalDatabaseD3({
       const isSelected = nodeId === selectedNode.id;
       const isRelated = relatedNodeIds.has(nodeId);
 
-      g.attr('tabindex', isVisible ? 0 : -1)
+      g.attr('tabindex', isVisible && nodeId === tabStopId ? 0 : -1)
+        .attr('aria-pressed', isVisible ? String(isSelected) : null)
+        .attr('aria-hidden', isVisible ? null : 'true')
+        .attr('aria-disabled', isVisible ? null : 'true')
+        .style('pointer-events', isVisible ? 'auto' : 'none')
         .style('cursor', isVisible ? 'pointer' : 'default')
         .style('opacity', isVisible ? (isRelated ? 1 : 0.55) : 0.16);
 
@@ -370,10 +493,20 @@ export function TemporalDatabaseD3({
         .style('font-size', isSelected ? '11.5px' : '10.5px')
         .style('font-weight', isSelected ? '700' : '500');
     });
+
+    const pendingFocusId = pendingFocusNodeIdRef.current;
+    if (pendingFocusId) {
+      pendingFocusNodeIdRef.current = null;
+      if (visibleIdSet.has(pendingFocusId)) {
+        focusTemporalNodeById(svgEl, pendingFocusId);
+      }
+    }
   }, [
     activeEraMode,
+    activeHoveredId,
     containerWidth,
     domainFilter,
+    orderedVisibleIds,
     relatedEdgeKeys,
     relatedNodeIds,
     selectedNode.id,
@@ -393,6 +526,7 @@ export function TemporalDatabaseD3({
             <h2 className="text-lg font-bold text-[#140f1f] dark:text-white flex items-center gap-2">
               <Database
                 size={18}
+                aria-hidden="true"
                 className="text-violet-700 dark:text-violet-400"
               />
               <span>Simulated Temporal Database · 2026 to 5026 Lineage</span>
@@ -407,6 +541,7 @@ export function TemporalDatabaseD3({
           <div className="relative w-full lg:w-80">
             <Search
               size={15}
+              aria-hidden="true"
               className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#5a5170] dark:text-[#a69cbe]"
             />
             <input
@@ -414,13 +549,27 @@ export function TemporalDatabaseD3({
               aria-label="Filter temporal database discoveries"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (
+                  e.key === 'Escape' &&
+                  searchQuery &&
+                  !isComposingShortcutEvent(e.nativeEvent)
+                ) {
+                  e.stopPropagation();
+                  setSearchQuery('');
+                }
+              }}
               placeholder="Search method, year, complexity..."
               className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl py-2.5 pl-9 pr-3.5 text-xs text-[#140f1f] dark:text-white placeholder:text-[#5a5170] dark:placeholder:text-[#a69cbe] focus:outline-none focus:border-violet-500"
             />
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div
+          role="group"
+          aria-label="Filter discoveries by domain"
+          className="flex flex-wrap items-center gap-2"
+        >
           <button
             type="button"
             aria-pressed={domainFilter === 'all'}
@@ -482,8 +631,8 @@ export function TemporalDatabaseD3({
           <div className="w-full overflow-x-auto rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] p-2">
             <svg
               ref={svgRef}
-              role="img"
-              aria-label="D3 evolutionary timeline of discovered algorithms and computing substrates from 2026 to 5026"
+              role="group"
+              aria-label="Interactive evolutionary timeline of discovered algorithms and computing substrates from 2026 to 5026. Use arrow, Home, and End keys to move between nodes, and Enter or Space to select."
               className="w-full min-w-[700px] h-[420px] text-[#140f1f] dark:text-[#f5f3ff] select-none"
             />
           </div>
@@ -547,7 +696,7 @@ export function TemporalDatabaseD3({
           {(predecessors.length > 0 || descendants.length > 0) && (
             <div className="space-y-2.5 pt-2 border-t border-[#e4ddf5] dark:border-[#26193f]">
               <div className="flex items-center gap-1.5 text-xs font-bold text-[#5a5170] dark:text-[#a69cbe]">
-                <GitBranch size={13} />
+                <GitBranch size={13} aria-hidden="true" />
                 <span>Temporal Lineage Links</span>
               </div>
 
@@ -598,9 +747,9 @@ export function TemporalDatabaseD3({
             onClick={() => onLaunchTrack(selectedNode.interviewPromptSeed)}
             className="w-full py-2.5 px-4 rounded-xl amoled-btn-primary text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
           >
-            <PlayCircle size={15} />
+            <PlayCircle size={15} aria-hidden="true" />
             <span>Launch {selectedNode.eraYear} Era Interview</span>
-            <ArrowRight size={14} />
+            <ArrowRight size={14} aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -611,6 +760,7 @@ export function TemporalDatabaseD3({
           <h3 className="text-sm font-bold text-[#140f1f] dark:text-white flex items-center gap-2">
             <Sparkles
               size={15}
+              aria-hidden="true"
               className="text-violet-700 dark:text-violet-400"
             />
             <span>Indexed Discoveries Ledger</span>

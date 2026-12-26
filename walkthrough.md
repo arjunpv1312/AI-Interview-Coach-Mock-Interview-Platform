@@ -321,6 +321,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/GuideModal.tsx`
 - **What Changed**: Stabilized `onClose` via ref so parent re-renders never prematurely restore focus outside the open dialog, added a `Tab`/`Shift+Tab` focus trap and background body scroll lock while open, stopped `Escape` propagation cleanly, skipped focus restoration when navigating away via `jumpTo`, reset body scroll position when changing sections, and upgraded section tabs with roving `tabIndex`, `ArrowRight`/`ArrowLeft`/`Home`/`End` navigation moving focus to the active tab, `aria-controls`/`tabpanel` roles, and `aria-hidden` decorative icons.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-52` — Temporal Database Graph Keyboard, Focus, Resize & Cleanup Hardening (`TemporalDatabaseD3.tsx`)
+- **Files Modified**: `src/components/TemporalDatabaseD3.tsx`
+- **What Changed**: Changed the SVG container from `role="img"` to `role="group"` so interactive nodes remain exposed to assistive technology, added roving `tabindex` with `ArrowRight`/`ArrowLeft`/`ArrowDown`/`ArrowUp`/`Home`/`End` navigation (ordered chronologically by epoch and domain, reusing shared `keyboardShortcuts` helpers) plus `Escape` hover reset and IME/modifier/repeat guards, captured and restored keyboard focus across SVG rebuilds inside Effect cleanup before DOM removal, used safe node lookup instead of interpolated attribute selectors, throttled `ResizeObserver` updates via `requestAnimationFrame` with initial width measurement and full cleanup, cleared D3 listeners on teardown, cleared stale hover state when era or filters hide a node, marked filtered-out nodes `aria-hidden`/`aria-disabled`/`pointer-events: none`, added native `<title>` tooltips for truncated labels, wired `Escape` to clear search input, added `aria-pressed` on visible nodes and `role="group"` on domain filters, and marked decorative icons `aria-hidden`.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
 
 
 
