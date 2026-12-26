@@ -12,6 +12,7 @@ import {
   removePastSessionsFromUser,
 } from '../lib/prepAnalytics';
 import { sanitizeDownloadFilename } from '../lib/shareCodec';
+import { isComposingShortcutEvent } from '../lib/keyboardShortcuts';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import {
   Building2,
@@ -26,6 +27,9 @@ import {
   PlayCircle,
   Trash2,
 } from 'lucide-react';
+
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 interface HistoryViewProps {
   user: User;
@@ -51,14 +55,33 @@ export function HistoryView({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [confirmModalDelete, setConfirmModalDelete] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const isDeletingRef = useRef(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const closeModalButtonRef = useRef<HTMLButtonElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const skipRestoreFocusRef = useRef(false);
+  const confirmModalDeleteRef = useRef(confirmModalDelete);
+  confirmModalDeleteRef.current = confirmModalDelete;
+  const selectedIdsRef = useRef(selectedIds);
+  selectedIdsRef.current = selectedIds;
   const revokeTimersRef = useRef<Map<number, string>>(new Map());
 
   const pastSessions = useMemo(
     () => user.pastSessions || [],
     [user.pastSessions]
   );
+
+  useEffect(() => {
+    skipRestoreFocusRef.current = true;
+    setSelectedSession(null);
+    setSelectedIds(new Set());
+    setConfirmBulkDelete(false);
+    setConfirmModalDelete(false);
+    setQuery('');
+    setReadinessFilter('all');
+    setSortMode('newest');
+  }, [user.id]);
 
   useEffect(() => {
     const timers = revokeTimersRef.current;
@@ -79,11 +102,15 @@ export function HistoryView({
   useEffect(() => {
     if (!isModalOpen) return;
 
+    skipRestoreFocusRef.current = false;
     previousFocusRef.current =
       typeof document !== 'undefined' &&
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
 
     const rafId =
       typeof requestAnimationFrame === 'function'
@@ -93,9 +120,38 @@ export function HistoryView({
         : null;
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isComposingShortcutEvent(e)) return;
       if (e.key === 'Escape') {
         e.preventDefault();
-        setSelectedSession(null);
+        e.stopPropagation();
+        if (confirmModalDeleteRef.current) {
+          setConfirmModalDelete(false);
+        } else {
+          setSelectedSession(null);
+        }
+        return;
+      }
+
+      if (e.key === 'Tab' && dialogRef.current) {
+        const focusable = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+        ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+        if (focusable.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey) {
+          if (!active || active === first || !dialogRef.current.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!active || active === last || !dialogRef.current.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -104,29 +160,39 @@ export function HistoryView({
         cancelAnimationFrame(rafId);
       }
       window.removeEventListener('keydown', onKeyDown);
-      if (previousFocusRef.current && previousFocusRef.current.isConnected) {
+      document.body.style.overflow = prevOverflow;
+      if (
+        !skipRestoreFocusRef.current &&
+        previousFocusRef.current &&
+        previousFocusRef.current.isConnected
+      ) {
         previousFocusRef.current.focus();
       }
       previousFocusRef.current = null;
+      skipRestoreFocusRef.current = false;
     };
   }, [isModalOpen]);
 
-  // Prune stale selections if sessions list shrinks
+  // Prune stale selections and close detail modal if sessions list shrinks
   useEffect(() => {
     const validIds = new Set(pastSessions.map((s) => s.id));
-    setSelectedIds((prev) => {
-      if (prev.size === 0) return prev;
+    const current = selectedIdsRef.current;
+    if (current.size > 0) {
       let changed = false;
       const next = new Set<string>();
-      for (const id of prev) {
+      for (const id of current) {
         if (validIds.has(id)) {
           next.add(id);
         } else {
           changed = true;
         }
       }
-      return changed ? next : prev;
-    });
+      if (changed) {
+        setSelectedIds(next);
+        setConfirmBulkDelete(false);
+      }
+    }
+    setSelectedSession((curr) => (curr && !validIds.has(curr.id) ? null : curr));
   }, [pastSessions]);
 
   const filteredSessions = useMemo(
@@ -214,16 +280,24 @@ export function HistoryView({
   };
 
   const handleDeleteIds = async (ids: ReadonlySet<string> | string[]) => {
-    if (!onUpdateUser) return;
+    if (!onUpdateUser || isDeletingRef.current) return;
     const nextUser = removePastSessionsFromUser(user, ids);
     if (!nextUser) return;
-    await onUpdateUser(nextUser);
-    setConfirmBulkDelete(false);
-    setConfirmModalDelete(false);
-    setSelectedIds(new Set());
-    const removeSet = ids instanceof Set ? ids : new Set(ids);
-    if (selectedSession && removeSet.has(selectedSession.id)) {
-      setSelectedSession(null);
+    isDeletingRef.current = true;
+    setIsDeleting(true);
+    try {
+      await onUpdateUser(nextUser);
+      setConfirmBulkDelete(false);
+      setConfirmModalDelete(false);
+      setSelectedIds(new Set());
+      const removeSet = ids instanceof Set ? ids : new Set(ids);
+      if (selectedSession && removeSet.has(selectedSession.id)) {
+        skipRestoreFocusRef.current = true;
+        setSelectedSession(null);
+      }
+    } finally {
+      isDeletingRef.current = false;
+      setIsDeleting(false);
     }
   };
 
@@ -240,6 +314,7 @@ export function HistoryView({
       session.studyTopics?.slice(0, 3).join(', ') ||
       session.improvements?.slice(0, 2).join('; ') ||
       'Deep trade-offs and edge-case verification';
+    skipRestoreFocusRef.current = true;
     setSelectedSession(null);
     if (onPracticeSession) {
       onPracticeSession({
@@ -274,7 +349,7 @@ export function HistoryView({
             onClick={handleExportCSV}
             className="flex items-center gap-2 bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] text-violet-700 dark:text-violet-300 px-4 py-2.5 rounded-xl text-xs font-semibold transition-colors border border-violet-500/40 cursor-pointer whitespace-nowrap self-start md:self-auto"
           >
-            <Download size={15} />
+            <Download size={15} aria-hidden="true" />
             <span>
               {filteredSessions.length < pastSessions.length
                 ? `Export Filtered CSV (${filteredSessions.length})`
@@ -319,6 +394,7 @@ export function HistoryView({
             <div className="relative flex-1">
               <Search
                 size={16}
+                aria-hidden="true"
                 className="absolute left-4 top-1/2 -translate-y-1/2 text-[#5a5170] dark:text-[#a69cbe]"
               />
               <input
@@ -326,6 +402,16 @@ export function HistoryView({
                 aria-label="Filter interview history"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === 'Escape' &&
+                    query &&
+                    !isComposingShortcutEvent(e.nativeEvent)
+                  ) {
+                    e.stopPropagation();
+                    setQuery('');
+                  }
+                }}
                 placeholder="Filter by company, role, topic, or resume filename..."
                 className="w-full bg-white dark:bg-[#08050f] border border-[#e4ddf5] dark:border-[#26193f] rounded-xl py-3 pl-11 pr-4 text-sm text-[#140f1f] dark:text-white placeholder:text-[#5a5170] dark:placeholder:text-[#a69cbe] focus:ring-2 focus:ring-violet-500 outline-none"
               />
@@ -358,26 +444,49 @@ export function HistoryView({
             </select>
           </div>
 
+          {(query || readinessFilter !== 'all') && (
+            <div className="flex items-center justify-between gap-3 text-xs text-[#5a5170] dark:text-[#a69cbe]">
+              <span role="status" className="font-mono tabular-nums">
+                Showing {filteredSessions.length} of {pastSessions.length} sessions
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery('');
+                  setReadinessFilter('all');
+                }}
+                className="font-semibold text-violet-700 dark:text-violet-300 hover:underline cursor-pointer"
+              >
+                Clear filters
+              </button>
+            </div>
+          )}
+
           {onUpdateUser && selectedIds.size > 0 && (
             <div className="amoled-surface rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 border border-violet-500/40">
               <div className="flex flex-wrap items-center gap-3 text-xs">
-                <span className="font-semibold text-[#140f1f] dark:text-white">
+                <span
+                  role="status"
+                  className="font-semibold text-[#140f1f] dark:text-white"
+                >
                   {selectedIds.size} selected
                 </span>
                 {filteredSessions.length > 0 &&
                   selectedIds.size < filteredSessions.length && (
                     <button
                       type="button"
+                      disabled={isDeleting}
                       onClick={handleSelectAllFiltered}
-                      className="text-violet-700 dark:text-violet-300 font-semibold hover:underline cursor-pointer"
+                      className="text-violet-700 dark:text-violet-300 font-semibold hover:underline disabled:opacity-50 cursor-pointer"
                     >
                       Select all {filteredSessions.length} shown
                     </button>
                   )}
                 <button
                   type="button"
+                  disabled={isDeleting}
                   onClick={handleClearSelection}
-                  className="text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white cursor-pointer"
+                  className="text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white disabled:opacity-50 cursor-pointer"
                 >
                   Clear
                 </button>
@@ -387,29 +496,35 @@ export function HistoryView({
                 {!confirmBulkDelete ? (
                   <button
                     type="button"
+                    disabled={isDeleting}
                     onClick={() => setConfirmBulkDelete(true)}
-                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs font-semibold cursor-pointer"
+                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs font-semibold disabled:opacity-50 cursor-pointer"
                   >
-                    <Trash2 size={14} />
+                    <Trash2 size={14} aria-hidden="true" />
                     <span>Delete Selected ({selectedIds.size})</span>
                   </button>
                 ) : (
                   <>
-                    <span className="text-xs text-rose-700 dark:text-rose-300 font-medium">
+                    <span
+                      role="alert"
+                      className="text-xs text-rose-700 dark:text-rose-300 font-medium"
+                    >
                       Permanently remove {selectedIds.size} archived{' '}
                       {selectedIds.size === 1 ? 'session' : 'sessions'}?
                     </span>
                     <button
                       type="button"
+                      disabled={isDeleting}
                       onClick={() => handleDeleteIds(selectedIds)}
-                      className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+                      className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                     >
-                      Confirm Delete
+                      {isDeleting ? 'Deleting...' : 'Confirm Delete'}
                     </button>
                     <button
                       type="button"
+                      disabled={isDeleting}
                       onClick={() => setConfirmBulkDelete(false)}
-                      className="px-3 py-1.5 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#362f47] dark:text-[#d8d0ea] text-xs cursor-pointer"
+                      className="px-3 py-1.5 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#362f47] dark:text-[#d8d0ea] text-xs disabled:opacity-50 cursor-pointer"
                     >
                       Cancel
                     </button>
@@ -424,7 +539,7 @@ export function HistoryView({
       {pastSessions.length === 0 ? (
         <div className="amoled-surface rounded-2xl p-12 text-center">
           <div className="w-16 h-16 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-2xl flex items-center justify-center mx-auto mb-5 text-violet-700 dark:text-violet-400">
-            <Activity size={28} />
+            <Activity size={28} aria-hidden="true" />
           </div>
           <h3 className="text-xl font-bold text-[#140f1f] dark:text-white mb-2">
             No completed interviews yet
@@ -471,7 +586,7 @@ export function HistoryView({
               >
                 <div className="flex items-center gap-4 min-w-0">
                   <div className="w-11 h-11 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl flex items-center justify-center text-violet-700 dark:text-violet-400 shrink-0">
-                    <Building2 size={20} />
+                    <Building2 size={20} aria-hidden="true" />
                   </div>
                   <div className="min-w-0">
                     <h3 className="text-base font-bold text-[#140f1f] dark:text-white truncate">
@@ -496,6 +611,7 @@ export function HistoryView({
                     <div className="flex items-center gap-1.5 text-xs text-[#362f47] dark:text-[#d8d0ea] font-mono tabular-nums">
                       <Calendar
                         size={13}
+                        aria-hidden="true"
                         className="text-[#5a5170] dark:text-[#a69cbe]"
                       />
                       <span>
@@ -566,6 +682,7 @@ export function HistoryView({
             onClick={() => setSelectedSession(null)}
           >
             <motion.div
+              ref={dialogRef}
               role="dialog"
               aria-modal="true"
               aria-labelledby="history-modal-title"
@@ -582,12 +699,12 @@ export function HistoryView({
                 onClick={() => setSelectedSession(null)}
                 className="absolute top-4 right-4 text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] p-2 rounded-lg transition-colors cursor-pointer"
               >
-                <X size={18} />
+                <X size={18} aria-hidden="true" />
               </button>
 
               <div className="flex items-center gap-4 mb-6 pr-12">
                 <div className="w-12 h-12 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl flex items-center justify-center text-violet-700 dark:text-violet-400 shrink-0">
-                  <Building2 size={24} />
+                  <Building2 size={24} aria-hidden="true" />
                 </div>
                 <div>
                   <h2
@@ -682,7 +799,14 @@ export function HistoryView({
                               {pct}%
                             </span>
                           </div>
-                          <div className="h-1.5 bg-[#f2ecfc] dark:bg-[#140e24] rounded-full overflow-hidden">
+                          <div
+                            role="progressbar"
+                            aria-label={s.label}
+                            aria-valuenow={pct}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            className="h-1.5 bg-[#f2ecfc] dark:bg-[#140e24] rounded-full overflow-hidden"
+                          >
                             <div
                               className="h-full bg-gradient-to-r from-violet-600 to-purple-500 rounded-full"
                               style={{ width: `${pct}%` }}
@@ -700,6 +824,7 @@ export function HistoryView({
                   <h3 className="text-sm font-bold text-[#140f1f] dark:text-white mb-2 flex items-center gap-2">
                     <FileText
                       size={15}
+                      aria-hidden="true"
                       className="text-violet-700 dark:text-violet-400"
                     />
                     <span>Executive Summary</span>
@@ -716,7 +841,7 @@ export function HistoryView({
                   selectedSession.improvements.length > 0 && (
                     <div>
                       <h3 className="text-sm flex items-center gap-2 font-bold text-violet-700 dark:text-purple-400 mb-2">
-                        <Target size={15} />
+                        <Target size={15} aria-hidden="true" />
                         <span>Priority Improvements</span>
                       </h3>
                       <ul className="space-y-2 text-xs text-[#362f47] dark:text-[#d8d0ea] bg-white dark:bg-black p-4 rounded-xl border border-[#e4ddf5] dark:border-[#26193f]">
@@ -736,7 +861,7 @@ export function HistoryView({
                   selectedSession.studyTopics.length > 0 && (
                     <div>
                       <h3 className="text-sm flex items-center gap-2 font-bold text-emerald-700 dark:text-emerald-400 mb-2">
-                        <CheckCircle2 size={15} />
+                        <CheckCircle2 size={15} aria-hidden="true" />
                         <span>Recommended Study Topics</span>
                       </h3>
                       <ul className="space-y-2 text-xs text-[#362f47] dark:text-[#d8d0ea] bg-white dark:bg-black p-4 rounded-xl border border-[#e4ddf5] dark:border-[#26193f]">
@@ -759,25 +884,28 @@ export function HistoryView({
                     !confirmModalDelete ? (
                       <button
                         type="button"
+                        disabled={isDeleting}
                         onClick={() => setConfirmModalDelete(true)}
-                        className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-xs font-semibold text-rose-700 dark:text-rose-300 cursor-pointer"
+                        className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-xs font-semibold text-rose-700 dark:text-rose-300 disabled:opacity-50 cursor-pointer"
                       >
-                        <Trash2 size={14} />
+                        <Trash2 size={14} aria-hidden="true" />
                         <span>Remove Session</span>
                       </button>
                     ) : (
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
+                          disabled={isDeleting}
                           onClick={() => handleDeleteIds([selectedSession.id])}
-                          className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+                          className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                         >
-                          Confirm Remove
+                          {isDeleting ? 'Removing...' : 'Confirm Remove'}
                         </button>
                         <button
                           type="button"
+                          disabled={isDeleting}
                           onClick={() => setConfirmModalDelete(false)}
-                          className="px-3 py-2 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black text-xs text-[#362f47] dark:text-[#d8d0ea] cursor-pointer"
+                          className="px-3 py-2 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black text-xs text-[#362f47] dark:text-[#d8d0ea] disabled:opacity-50 cursor-pointer"
                         >
                           Cancel
                         </button>
@@ -792,7 +920,7 @@ export function HistoryView({
                     onClick={() => handleExportMarkdown(selectedSession)}
                     className="flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] text-xs font-semibold text-[#140f1f] dark:text-[#d8d0ea] cursor-pointer"
                   >
-                    <Download size={14} />
+                    <Download size={14} aria-hidden="true" />
                     <span>Export Markdown Brief</span>
                   </button>
                   <button
@@ -802,7 +930,7 @@ export function HistoryView({
                     }
                     className="flex items-center gap-1.5 px-4 py-2 rounded-xl amoled-btn-primary text-white text-xs font-bold cursor-pointer"
                   >
-                    <PlayCircle size={14} />
+                    <PlayCircle size={14} aria-hidden="true" />
                     <span>Practice Weakest Area</span>
                   </button>
                 </div>
