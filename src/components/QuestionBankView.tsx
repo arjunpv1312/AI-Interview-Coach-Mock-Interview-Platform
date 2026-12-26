@@ -10,6 +10,11 @@ import {
   pickNextRandomQuestion,
 } from '../lib/questionBank';
 import {
+  getNextMenuFocusIndex,
+  hasSystemModifierKey,
+  isComposingShortcutEvent,
+} from '../lib/keyboardShortcuts';
+import {
   Search,
   BookmarkPlus,
   BookmarkCheck,
@@ -54,6 +59,8 @@ export function QuestionBankView({
   onUpdateUserRef.current = onUpdateUser;
   const userIdRef = useRef<string | undefined>(user?.id);
   const lastDrillIdRef = useRef<string | null>(null);
+  const tabRefs = useRef<Partial<Record<'all' | 'saved', HTMLButtonElement | null>>>({});
+  const prepButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   useEffect(() => {
     const incomingNotes = user?.questionNotes ?? {};
@@ -63,9 +70,11 @@ export function QuestionBankView({
         saveTimerRef.current = null;
       }
       userIdRef.current = user?.id;
+      lastDrillIdRef.current = null;
       latestNotesRef.current = incomingNotes;
       setOutlineNotes(incomingNotes);
       setSavingQuestionId(null);
+      setExpandedTipsId(null);
       return;
     }
 
@@ -187,7 +196,48 @@ export function QuestionBankView({
     setFilterLevel('');
   };
 
+  const toggleExpandedTips = (questionId: string) => {
+    if (expandedTipsId === questionId) {
+      flushOutlineNotes();
+      setExpandedTipsId(null);
+      return;
+    }
+    if (expandedTipsId !== null) {
+      flushOutlineNotes();
+    }
+    setExpandedTipsId(questionId);
+  };
+
+  const TAB_ORDER: readonly ('all' | 'saved')[] = ['all', 'saved'];
+
+  const handleTabKeyDown = (
+    e: React.KeyboardEvent<HTMLButtonElement>,
+    currentTab: 'all' | 'saved'
+  ) => {
+    if (isComposingShortcutEvent(e.nativeEvent) || hasSystemModifierKey(e.nativeEvent)) {
+      return;
+    }
+    const mappedKey =
+      e.key === 'ArrowRight'
+        ? 'ArrowDown'
+        : e.key === 'ArrowLeft'
+          ? 'ArrowUp'
+          : e.key === 'Home' || e.key === 'End'
+            ? e.key
+            : null;
+    if (!mappedKey) return;
+
+    const currentIndex = TAB_ORDER.indexOf(currentTab);
+    const nextIndex = getNextMenuFocusIndex(currentIndex, mappedKey, TAB_ORDER.length);
+    if (nextIndex === null) return;
+    const nextTab = TAB_ORDER[nextIndex];
+    e.preventDefault();
+    setActiveTab(nextTab);
+    tabRefs.current[nextTab]?.focus();
+  };
+
   const launchQuestion = (q: (typeof mockQuestions)[number]) => {
+    flushOutlineNotes();
     if (onPracticeQuestion) {
       onPracticeQuestion(buildQuestionLaunchPrefill(q, latestNotesRef.current[q.id]));
     } else {
@@ -223,7 +273,11 @@ export function QuestionBankView({
             Curated Technical Scenarios
           </p>
           <h1 className="text-3xl font-bold text-[#140f1f] dark:text-white flex items-center gap-3">
-            <BookOpen className="text-violet-700 dark:text-violet-400" size={26} />
+            <BookOpen
+              aria-hidden="true"
+              className="text-violet-700 dark:text-violet-400"
+              size={26}
+            />
             <span>Study Question Bank</span>
           </h1>
           <p className="text-[#5a5170] dark:text-[#a69cbe] text-sm mt-1">
@@ -237,7 +291,7 @@ export function QuestionBankView({
             onClick={handleRandomDrill}
             className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#140f1f] dark:text-violet-200 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
-            <Shuffle size={14} />
+            <Shuffle size={14} aria-hidden="true" />
             <span>Random Drill</span>
           </button>
           <button
@@ -252,7 +306,7 @@ export function QuestionBankView({
             onClick={() => onNavigate('setup')}
             className="flex items-center gap-2 px-5 py-2.5 amoled-btn-primary text-white text-xs font-bold rounded-xl transition-all cursor-pointer whitespace-nowrap"
           >
-            <PlayCircle size={16} />
+            <PlayCircle size={16} aria-hidden="true" />
             <span>Start Mock Interview</span>
           </button>
         </div>
@@ -261,11 +315,23 @@ export function QuestionBankView({
       {/* Filters & Segmented Tabs */}
       <div className="amoled-surface rounded-2xl p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="inline-flex items-center gap-1 p-1 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl w-fit">
+          <div
+            role="tablist"
+            aria-label="Question bank views"
+            className="inline-flex items-center gap-1 p-1 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl w-fit"
+          >
             <button
+              ref={(el) => {
+                tabRefs.current.all = el;
+              }}
+              id="question-bank-tab-all"
               type="button"
-              aria-pressed={activeTab === 'all'}
+              role="tab"
+              aria-selected={activeTab === 'all'}
+              aria-controls="question-bank-panel"
+              tabIndex={activeTab === 'all' ? 0 : -1}
               onClick={() => setActiveTab('all')}
+              onKeyDown={(e) => handleTabKeyDown(e, 'all')}
               className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 activeTab === 'all'
                   ? 'bg-violet-600 text-white'
@@ -275,9 +341,17 @@ export function QuestionBankView({
               All Questions ({mockQuestions.length})
             </button>
             <button
+              ref={(el) => {
+                tabRefs.current.saved = el;
+              }}
+              id="question-bank-tab-saved"
               type="button"
-              aria-pressed={activeTab === 'saved'}
+              role="tab"
+              aria-selected={activeTab === 'saved'}
+              aria-controls="question-bank-panel"
+              tabIndex={activeTab === 'saved' ? 0 : -1}
               onClick={() => setActiveTab('saved')}
+              onKeyDown={(e) => handleTabKeyDown(e, 'saved')}
               className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 activeTab === 'saved'
                   ? 'bg-violet-600 text-white'
@@ -294,11 +368,14 @@ export function QuestionBankView({
                 onClick={clearFilters}
                 className="text-xs font-semibold text-violet-700 dark:text-violet-300 hover:underline flex items-center gap-1 cursor-pointer"
               >
-                <RotateCcw size={12} />
+                <RotateCcw size={12} aria-hidden="true" />
                 <span>Clear filters</span>
               </button>
             )}
-            <div className="text-xs text-[#5a5170] dark:text-[#a69cbe] font-mono tabular-nums">
+            <div
+              role="status"
+              className="text-xs text-[#5a5170] dark:text-[#a69cbe] font-mono tabular-nums"
+            >
               Showing {filtered.length} of {mockQuestions.length} scenarios
             </div>
           </div>
@@ -306,6 +383,7 @@ export function QuestionBankView({
 
         <div className="relative">
           <Search
+            aria-hidden="true"
             className="absolute left-4 top-1/2 -translate-y-1/2 text-[#5a5170] dark:text-[#a69cbe]"
             size={18}
           />
@@ -316,6 +394,16 @@ export function QuestionBankView({
             className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl py-3 pl-11 pr-4 text-sm text-[#140f1f] dark:text-white placeholder:text-[#5a5170] dark:placeholder:text-[#a69cbe] focus:ring-2 focus:ring-violet-500 outline-none"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
+            onKeyDown={(e) => {
+              if (
+                e.key === 'Escape' &&
+                searchTerm &&
+                !isComposingShortcutEvent(e.nativeEvent)
+              ) {
+                e.stopPropagation();
+                setSearchTerm('');
+              }
+            }}
           />
         </div>
 
@@ -401,7 +489,14 @@ export function QuestionBankView({
       </div>
 
       {/* Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+      <div
+        id="question-bank-panel"
+        role="tabpanel"
+        aria-labelledby={
+          activeTab === 'all' ? 'question-bank-tab-all' : 'question-bank-tab-saved'
+        }
+        className="grid grid-cols-1 lg:grid-cols-2 gap-5"
+      >
         {filtered.map((q) => {
           const isSaved = bookmarkedIds.includes(q.id);
           const isExpanded = expandedTipsId === q.id;
@@ -448,11 +543,14 @@ export function QuestionBankView({
                 </h3>
 
                 {isExpanded && (
-                  <div className="p-3.5 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] space-y-3">
+                  <div
+                    id={`prep-panel-${q.id}`}
+                    className="p-3.5 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] space-y-3"
+                  >
                     {q.tips && q.tips.length > 0 && (
                       <div className="space-y-1.5">
                         <div className="flex items-center gap-1.5 text-xs font-semibold text-violet-700 dark:text-purple-400">
-                          <Lightbulb size={13} />
+                          <Lightbulb size={13} aria-hidden="true" />
                           <span>Interviewer Hints &amp; Key Signals</span>
                         </div>
                         <ul className="space-y-1 text-xs text-[#362f47] dark:text-[#d8d0ea]">
@@ -493,6 +591,17 @@ export function QuestionBankView({
                           handleOutlineChange(q.id, e.target.value)
                         }
                         onBlur={flushOutlineNotes}
+                        onKeyDown={(e) => {
+                          if (
+                            e.key === 'Escape' &&
+                            !isComposingShortcutEvent(e.nativeEvent)
+                          ) {
+                            e.stopPropagation();
+                            flushOutlineNotes();
+                            setExpandedTipsId(null);
+                            prepButtonRefs.current[q.id]?.focus();
+                          }
+                        }}
                         placeholder="Key invariants, complexity goal, or STAR outcome..."
                         className="w-full rounded-lg bg-[#faf8ff] dark:bg-[#08050f] border border-[#e4ddf5] dark:border-[#26193f] px-3 py-2 text-xs text-[#140f1f] dark:text-white focus:ring-1 focus:ring-violet-500 outline-none resize-none"
                       />
@@ -507,35 +616,44 @@ export function QuestionBankView({
                 </span>
                 <div className="flex items-center gap-2">
                   <button
+                    ref={(el) => {
+                      prepButtonRefs.current[q.id] = el;
+                    }}
                     type="button"
                     aria-expanded={isExpanded}
-                    onClick={() =>
-                      setExpandedTipsId(isExpanded ? null : q.id)
-                    }
+                    aria-controls={`prep-panel-${q.id}`}
+                    onClick={() => toggleExpandedTips(q.id)}
                     className="px-3 py-1.5 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-xs font-medium text-[#362f47] dark:text-[#d8d0ea] hover:text-[#140f1f] dark:hover:text-white flex items-center gap-1 cursor-pointer"
                   >
                     <span>{isExpanded ? 'Close Prep' : 'Prep & Outline'}</span>
                     {isExpanded ? (
-                      <ChevronUp size={13} />
+                      <ChevronUp size={13} aria-hidden="true" />
                     ) : (
-                      <ChevronDown size={13} />
+                      <ChevronDown size={13} aria-hidden="true" />
                     )}
                   </button>
                   <button
                     type="button"
                     aria-pressed={isSaved}
+                    disabled={!onUpdateUser}
                     onClick={() => toggleBookmark(q.id)}
-                    className={`px-3 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
                       isSaved
                         ? 'bg-violet-600/15 border-violet-500/40 text-violet-700 dark:text-violet-300'
                         : 'bg-white dark:bg-black border-[#e4ddf5] dark:border-[#26193f] text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white'
                     }`}
-                    title={isSaved ? 'Remove bookmark' : 'Bookmark scenario'}
+                    title={
+                      !onUpdateUser
+                        ? 'Sign in to save bookmarks'
+                        : isSaved
+                          ? 'Remove bookmark'
+                          : 'Bookmark scenario'
+                    }
                   >
                     {isSaved ? (
-                      <BookmarkCheck size={14} />
+                      <BookmarkCheck size={14} aria-hidden="true" />
                     ) : (
-                      <BookmarkPlus size={14} />
+                      <BookmarkPlus size={14} aria-hidden="true" />
                     )}
                     <span>{isSaved ? 'Saved' : 'Save'}</span>
                   </button>
@@ -544,7 +662,7 @@ export function QuestionBankView({
                     onClick={() => launchQuestion(q)}
                     className="px-3 py-1.5 rounded-lg amoled-btn-primary text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
                   >
-                    <PlayCircle size={14} />
+                    <PlayCircle size={14} aria-hidden="true" />
                     <span>Practice</span>
                   </button>
                 </div>
@@ -556,9 +674,11 @@ export function QuestionBankView({
         {filtered.length === 0 && (
           <div className="col-span-1 lg:col-span-2 amoled-surface rounded-2xl py-12 px-6 text-center space-y-3">
             <p className="text-sm font-semibold text-[#362f47] dark:text-[#d8d0ea]">
-              {activeTab === 'saved'
+              {activeTab === 'saved' && savedInBankCount === 0
                 ? 'No bookmarked questions yet.'
-                : 'No questions match your current filters.'}
+                : activeTab === 'saved'
+                  ? 'No saved bookmarks match your current filters.'
+                  : 'No questions match your current filters.'}
             </p>
             <div className="flex items-center justify-center gap-2">
               {hasActiveFilters && (
