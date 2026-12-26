@@ -313,6 +313,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/HorizonLabView.tsx`
 - **What Changed**: Guarded the Horizon Lab research input Enter shortcut with `!e.nativeEvent.repeat`, `!isComposingShortcutEvent(e.nativeEvent)`, `!loadingDossier`, and non-empty topic checks; aligned input length with the backend `120`-character cap; disabled research submit buttons when the topic is blank; isolated dossier state and aborted in-flight requests on `user.id` account switches; scoped cooldown-expiry error clearing strictly to quota cooldown errors via `isCooldownErrorRef`; cleared `dossierAbortRef` cleanly on abort/completion; and upgraded the section tabs with roving `ArrowLeft`/`ArrowRight`/`Home`/`End` keyboard navigation (reusing `getNextMenuFocusIndex`) plus `aria-controls`/`tabpanel` semantics.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-50` — Horizon Lab Dossier Payload Sanitization (`horizonCache.ts` + `HorizonLabView.tsx`)
+- **Files Modified**: `src/lib/horizonCache.ts`, `src/components/HorizonLabView.tsx`, `tests/horizon-cache.test.ts`
+- **What Changed**: Added `sanitizeHorizonDossier` in `src/lib/horizonCache.ts` to reject malformed or incomplete dossier objects, strip control characters, normalize whitespace, cap field lengths (`topic` 120, titles 160, narratives 1200, cells 400, questions 500) and list counts (`6` comparison rows, `8` frontier questions), and filter invalid array entries. Wired `sanitizeHorizonDossier` into both `createHorizonCacheStore.set` and live `/api/horizon-research` responses in `src/components/HorizonLabView.tsx`, showing a clear inline error if a live response is incomplete.
+- **Verification**: Covered by expanded `tests/horizon-cache.test.ts` alongside `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
 
 
 

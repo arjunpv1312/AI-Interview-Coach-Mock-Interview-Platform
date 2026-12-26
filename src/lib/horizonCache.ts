@@ -27,8 +27,97 @@ export const HORIZON_CACHE_MAX_ENTRIES = 12;
 export const HORIZON_CACHE_TTL_MS = 30 * 60 * 1000;
 const MIN_COOLDOWN_SECONDS = 1;
 const MAX_COOLDOWN_SECONDS = 300;
+const MAX_PARADIGM_ROWS = 6;
+const MAX_FRONTIER_QUESTIONS = 8;
+const MAX_TITLE_CHARS = 160;
+const MAX_NARRATIVE_CHARS = 1200;
+const MAX_CELL_CHARS = 400;
+const MAX_QUESTION_CHARS = 500;
 const DEFAULT_HORIZON_TOPIC =
   'Ephemeral Semantic Web Applications & Self-Healing Algorithms in Year 5026';
+
+function cleanDossierText(value: unknown, maxLen: number): string {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+export function sanitizeHorizonDossier(
+  raw: unknown,
+  fallbackTopic?: string | null
+): HorizonDossier | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  const eraTitle = cleanDossierText(obj.eraTitle, MAX_TITLE_CHARS);
+  const substrateShift = cleanDossierText(obj.substrateShift, MAX_NARRATIVE_CHARS);
+  if (!eraTitle || !substrateShift) {
+    return null;
+  }
+
+  const rawTopic = cleanDossierText(obj.topic, 120);
+  const topic = rawTopic || normalizeHorizonTopic(fallbackTopic);
+  const algorithmBreakthrough = cleanDossierText(
+    obj.algorithmBreakthrough,
+    MAX_NARRATIVE_CHARS
+  );
+  const applicationForm = cleanDossierText(
+    obj.applicationForm,
+    MAX_NARRATIVE_CHARS
+  );
+  const humanAiSymbiosis = cleanDossierText(
+    obj.humanAiSymbiosis,
+    MAX_NARRATIVE_CHARS
+  );
+
+  const paradigmComparisons = Array.isArray(obj.paradigmComparisons)
+    ? obj.paradigmComparisons
+        .map((row) => {
+          if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+          const r = row as Record<string, unknown>;
+          const dimension = cleanDossierText(r.dimension, MAX_TITLE_CHARS);
+          const year2026 = cleanDossierText(r.year2026, MAX_CELL_CHARS);
+          const year5026 = cleanDossierText(r.year5026, MAX_CELL_CHARS);
+          if (!dimension || (!year2026 && !year5026)) return null;
+          return { dimension, year2026, year5026 };
+        })
+        .filter((row): row is NonNullable<typeof row> => row !== null)
+        .slice(0, MAX_PARADIGM_ROWS)
+    : [];
+
+  const frontierInterviewQuestions = Array.isArray(
+    obj.frontierInterviewQuestions
+  )
+    ? obj.frontierInterviewQuestions
+        .map((item) => {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) {
+            return null;
+          }
+          const q = item as Record<string, unknown>;
+          const question = cleanDossierText(q.question, MAX_QUESTION_CHARS);
+          const whyItMatters = cleanDossierText(q.whyItMatters, MAX_CELL_CHARS);
+          if (!question) return null;
+          return { question, whyItMatters };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+        .slice(0, MAX_FRONTIER_QUESTIONS)
+    : [];
+
+  return {
+    topic,
+    eraTitle,
+    substrateShift,
+    algorithmBreakthrough,
+    applicationForm,
+    humanAiSymbiosis,
+    paradigmComparisons,
+    frontierInterviewQuestions,
+  };
+}
 
 export function normalizeHorizonTopic(
   rawTopic: string | null | undefined
@@ -113,13 +202,8 @@ export function createHorizonCacheStore(options?: {
       dossier: HorizonDossier | null | undefined,
       nowMs = Date.now()
     ): boolean {
-      if (
-        !dossier ||
-        typeof dossier.eraTitle !== 'string' ||
-        !dossier.eraTitle.trim() ||
-        typeof dossier.substrateShift !== 'string' ||
-        !dossier.substrateShift.trim()
-      ) {
+      const sanitized = sanitizeHorizonDossier(dossier);
+      if (!sanitized) {
         return false;
       }
 
@@ -133,7 +217,7 @@ export function createHorizonCacheStore(options?: {
       }
 
       cache.set(key, {
-        dossier: cloneHorizonDossier(dossier),
+        dossier: cloneHorizonDossier(sanitized),
         cachedAtMs: nowMs,
       });
       return true;

@@ -10,6 +10,7 @@ import {
   getHorizonCooldownRemainingSeconds,
   normalizeHorizonTopic,
   parseHorizonRetryAfterSeconds,
+  sanitizeHorizonDossier,
   setCachedHorizonDossier,
 } from '../src/lib/horizonCache';
 
@@ -115,3 +116,57 @@ test('horizon cooldown honors Retry-After bounds and clearHorizonCache purges ca
   assert.equal(getCachedHorizonDossier('shared-dossier', now + 50), null);
   assert.equal(getHorizonCooldownRemainingSeconds(now + 50), 0);
 });
+
+test('sanitizeHorizonDossier rejects malformed inputs, strips control chars, filters bad rows, and caps sizes', () => {
+  assert.equal(sanitizeHorizonDossier(null, 'Fallback'), null);
+  assert.equal(sanitizeHorizonDossier([], 'Fallback'), null);
+  assert.equal(
+    sanitizeHorizonDossier({ eraTitle: '   ', substrateShift: 'Valid' }),
+    null
+  );
+  assert.equal(
+    sanitizeHorizonDossier({ eraTitle: 'Valid', substrateShift: '' }),
+    null
+  );
+
+  const sanitized = sanitizeHorizonDossier(
+    {
+      topic: '   ',
+      eraTitle: '  Photonic\n\tEra\u0007  ',
+      substrateShift: `  ${'A'.repeat(1500)}  `,
+      algorithmBreakthrough: 42,
+      applicationForm: '  Ephemeral   surfaces ',
+      humanAiSymbiosis: '  Shared   custody ',
+      paradigmComparisons: [
+        null,
+        { dimension: 'Empty Row', year2026: '', year5026: '   ' },
+        ...Array.from({ length: 9 }, (_, i) => ({
+          dimension: `Dim ${i}`,
+          year2026: `Old ${i}`,
+          year5026: `New ${i}`,
+        })),
+      ],
+      frontierInterviewQuestions: [
+        'bad-row',
+        { question: '   ', whyItMatters: 'Ignored' },
+        ...Array.from({ length: 12 }, (_, i) => ({
+          question: `Question ${i}`,
+          whyItMatters: `Reason ${i}`,
+        })),
+      ],
+    },
+    'Optical Compute'
+  );
+
+  assert.ok(sanitized);
+  assert.equal(sanitized.topic, 'Optical Compute');
+  assert.equal(sanitized.eraTitle, 'Photonic Era');
+  assert.equal(sanitized.substrateShift.length, 1200);
+  assert.equal(sanitized.algorithmBreakthrough, '');
+  assert.equal(sanitized.applicationForm, 'Ephemeral surfaces');
+  assert.equal(sanitized.paradigmComparisons.length, 6);
+  assert.equal(sanitized.paradigmComparisons[0].dimension, 'Dim 0');
+  assert.equal(sanitized.frontierInterviewQuestions.length, 8);
+  assert.equal(sanitized.frontierInterviewQuestions[0].question, 'Question 0');
+});
+

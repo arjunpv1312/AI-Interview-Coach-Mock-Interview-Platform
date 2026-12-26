@@ -23,6 +23,7 @@ import {
   getCachedHorizonDossier,
   getHorizonCooldownRemainingSeconds,
   parseHorizonRetryAfterSeconds,
+  sanitizeHorizonDossier,
   setCachedHorizonDossier,
 } from '../lib/horizonCache';
 import {
@@ -259,7 +260,13 @@ export function HorizonLabView({
           errPayload?.error || 'Failed to synthesize Year 5026 dossier.'
         );
       }
-      const data = (await res.json()) as HorizonDossier;
+      const rawPayload = await res.json().catch(() => null);
+      const data = sanitizeHorizonDossier(rawPayload, query);
+      if (!data) {
+        throw new Error(
+          'Received an incomplete Year 5026 dossier. Please try again.'
+        );
+      }
       if (isMountedRef.current && dossierRequestIdRef.current === myRequestId) {
         setCachedHorizonDossier(cacheKey, data);
         setDossier(data);
