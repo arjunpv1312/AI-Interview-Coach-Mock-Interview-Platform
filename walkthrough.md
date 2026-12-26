@@ -349,6 +349,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/CertificateView.tsx`
 - **What Changed**: Added synchronous `isDownloadingRef` duplicate-export guard, rejected empty/invalid `toPng` data URLs, checked account and selected-certificate identity after async PNG export and clipboard copy, cleared `copiedUrl` when clipboard fallback triggers, cleared `copyTimerRef` on expiry, added IME-safe `Escape` back navigation from preview with focus restoration to the triggering card button (also used by the Back button), added `aria-busy` and disabled cursor styling on Download PNG, `role="status"` on the manual share box, `sr-only` new-tab hint on Share Credential, and `aria-hidden` on decorative icons and spinner.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-59` — Session Setup View State Guards, Dropzone Polish & Accessibility (`SetupView.tsx`)
+- **Files Modified**: `src/components/SetupView.tsx`
+- **What Changed**: Reused `clampExperienceYears` in `handleParsedResume` and the experience slider handler to prevent `NaN` values, guarded displayed resume years with `Number.isFinite`, added synchronous `isStartingRef` and `isLaunching` guards in `handleStart` (including checking `parsing`, safe `speechSynthesis` unlock try/catch, and `aria-busy`/disabled cursor styling on Launch), converted remaining stale `setConfig` writes to functional updaters, normalized tailored focus-topic chips via `normalizeFocusTopics` with `aria-pressed` state, hardened the resume dropzone keyboard handler with shared IME/repeat/system-modifier guards, prevented `onDragLeave` child-element flicker, added `aria-busy` and `focus-visible` ring styling on the dropzone, linked preset/round-type/difficulty/suggested-topic groups with `role="group"` and labels, added `focus-within` border styling on the Bar-Raiser toggle, and marked decorative icons `aria-hidden`.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
 
 
 
