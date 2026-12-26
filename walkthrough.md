@@ -317,6 +317,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/lib/horizonCache.ts`, `src/components/HorizonLabView.tsx`, `tests/horizon-cache.test.ts`
 - **What Changed**: Added `sanitizeHorizonDossier` in `src/lib/horizonCache.ts` to reject malformed or incomplete dossier objects, strip control characters, normalize whitespace, cap field lengths (`topic` 120, titles 160, narratives 1200, cells 400, questions 500) and list counts (`6` comparison rows, `8` frontier questions), and filter invalid array entries. Wired `sanitizeHorizonDossier` into both `createHorizonCacheStore.set` and live `/api/horizon-research` responses in `src/components/HorizonLabView.tsx`, showing a clear inline error if a live response is incomplete.
 - **Verification**: Covered by expanded `tests/horizon-cache.test.ts` alongside `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-51` — Platform Guide Modal Focus Trap, Scroll Lock & Tab Navigation (`GuideModal.tsx`)
+- **Files Modified**: `src/components/GuideModal.tsx`
+- **What Changed**: Stabilized `onClose` via ref so parent re-renders never prematurely restore focus outside the open dialog, added a `Tab`/`Shift+Tab` focus trap and background body scroll lock while open, stopped `Escape` propagation cleanly, skipped focus restoration when navigating away via `jumpTo`, reset body scroll position when changing sections, and upgraded section tabs with roving `tabIndex`, `ArrowRight`/`ArrowLeft`/`Home`/`End` navigation moving focus to the active tab, `aria-controls`/`tabpanel` roles, and `aria-hidden` decorative icons.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
 
 
 

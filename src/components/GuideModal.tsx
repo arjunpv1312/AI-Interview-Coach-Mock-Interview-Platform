@@ -11,6 +11,10 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { ViewState } from '../types';
+import { getNextMenuFocusIndex } from '../lib/keyboardShortcuts';
+
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 interface GuideModalProps {
   isOpen: boolean;
@@ -33,17 +37,44 @@ export function GuideModal({
 }: GuideModalProps) {
   const [activeSection, setActiveSection] =
     useState<GuideSectionId>(initialSection);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const skipRestoreFocusRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    if (isOpen) {
+      setActiveSection(initialSection);
+    }
+  }, [isOpen, initialSection]);
+
+  useEffect(() => {
+    if (isOpen && bodyRef.current) {
+      bodyRef.current.scrollTop = 0;
+    }
+  }, [isOpen, activeSection]);
 
   useEffect(() => {
     if (!isOpen) return;
-    setActiveSection(initialSection);
+    skipRestoreFocusRef.current = false;
     previousFocusRef.current =
       typeof document !== 'undefined' &&
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
+
+    const prevOverflow =
+      typeof document !== 'undefined' ? document.body.style.overflow : '';
+    if (typeof document !== 'undefined') {
+      document.body.style.overflow = 'hidden';
+    }
 
     const rafId =
       typeof requestAnimationFrame === 'function'
@@ -55,7 +86,31 @@ export function GuideModal({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        e.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key === 'Tab' && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+        ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (e.shiftKey && (active === first || !dialogRef.current.contains(active))) {
+          e.preventDefault();
+          last.focus();
+        } else if (
+          !e.shiftKey &&
+          (active === last || !dialogRef.current.contains(active))
+        ) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -64,12 +119,19 @@ export function GuideModal({
         cancelAnimationFrame(rafId);
       }
       window.removeEventListener('keydown', handleKeyDown);
-      if (previousFocusRef.current && previousFocusRef.current.isConnected) {
+      if (typeof document !== 'undefined') {
+        document.body.style.overflow = prevOverflow;
+      }
+      if (
+        !skipRestoreFocusRef.current &&
+        previousFocusRef.current &&
+        previousFocusRef.current.isConnected
+      ) {
         previousFocusRef.current.focus();
       }
       previousFocusRef.current = null;
     };
-  }, [isOpen, initialSection, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -78,14 +140,42 @@ export function GuideModal({
     label: string;
     icon: React.ReactNode;
   }[] = [
-    { id: 'workflow', label: 'Core Workflow', icon: <BookOpen size={15} /> },
-    { id: 'resume', label: 'Resume Parsing', icon: <FileText size={15} /> },
-    { id: 'studio', label: 'Live Studio', icon: <Mic size={15} /> },
-    { id: 'security', label: 'Vault Security', icon: <ShieldCheck size={15} /> },
-    { id: 'a11y', label: 'Shortcuts & A11y', icon: <Keyboard size={15} /> },
+    { id: 'workflow', label: 'Core Workflow', icon: <BookOpen size={15} aria-hidden="true" /> },
+    { id: 'resume', label: 'Resume Parsing', icon: <FileText size={15} aria-hidden="true" /> },
+    { id: 'studio', label: 'Live Studio', icon: <Mic size={15} aria-hidden="true" /> },
+    { id: 'security', label: 'Vault Security', icon: <ShieldCheck size={15} aria-hidden="true" /> },
+    { id: 'a11y', label: 'Shortcuts & A11y', icon: <Keyboard size={15} aria-hidden="true" /> },
   ];
 
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (
+      e.key !== 'ArrowRight' &&
+      e.key !== 'ArrowLeft' &&
+      e.key !== 'Home' &&
+      e.key !== 'End'
+    ) {
+      return;
+    }
+    const mappedKey =
+      e.key === 'ArrowRight'
+        ? 'ArrowDown'
+        : e.key === 'ArrowLeft'
+          ? 'ArrowUp'
+          : e.key;
+    const currentIndex = sections.findIndex((sec) => sec.id === activeSection);
+    const nextIndex = getNextMenuFocusIndex(
+      currentIndex,
+      mappedKey,
+      sections.length
+    );
+    if (nextIndex === null) return;
+    e.preventDefault();
+    setActiveSection(sections[nextIndex].id);
+    tabRefs.current[nextIndex]?.focus();
+  };
+
   const jumpTo = (view: ViewState) => {
+    skipRestoreFocusRef.current = true;
     onClose();
     onNavigate(view);
   };
@@ -99,6 +189,7 @@ export function GuideModal({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         className="w-full max-w-3xl bg-white dark:bg-[#08050f] border border-[#e4ddf5] dark:border-[#26193f] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]"
         onClick={(e) => e.stopPropagation()}
       >
@@ -138,27 +229,23 @@ export function GuideModal({
           className="px-6 py-3 border-b border-[#e4ddf5] dark:border-[#26193f] bg-[#faf8ff] dark:bg-black/60 flex items-center gap-2 overflow-x-auto"
           role="tablist"
           aria-label="Guide topics"
+          onKeyDown={handleTabKeyDown}
         >
           {sections.map((sec, idx) => {
             const active = activeSection === sec.id;
             return (
               <button
+                ref={(el) => {
+                  tabRefs.current[idx] = el;
+                }}
                 key={sec.id}
+                id={`guide-tab-${sec.id}`}
                 type="button"
                 role="tab"
                 aria-selected={active}
+                aria-controls="guide-modal-tabpanel"
+                tabIndex={active ? 0 : -1}
                 onClick={() => setActiveSection(sec.id)}
-                onKeyDown={(e) => {
-                  if (e.key === 'ArrowRight') {
-                    e.preventDefault();
-                    setActiveSection(sections[(idx + 1) % sections.length].id);
-                  } else if (e.key === 'ArrowLeft') {
-                    e.preventDefault();
-                    setActiveSection(
-                      sections[(idx - 1 + sections.length) % sections.length].id
-                    );
-                  }
-                }}
                 className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                   active
                     ? 'amoled-btn-primary text-white'
@@ -173,7 +260,13 @@ export function GuideModal({
         </div>
 
         {/* Body */}
-        <div className="p-6 overflow-y-auto space-y-5 text-sm text-[#362f47] dark:text-[#d8d0ea] custom-scrollbar">
+        <div
+          id="guide-modal-tabpanel"
+          ref={bodyRef}
+          role="tabpanel"
+          aria-labelledby={`guide-tab-${activeSection}`}
+          className="p-6 overflow-y-auto space-y-5 text-sm text-[#362f47] dark:text-[#d8d0ea] custom-scrollbar"
+        >
           {activeSection === 'workflow' && (
             <div className="space-y-4">
               <h3 className="text-base font-bold text-[#140f1f] dark:text-white">
