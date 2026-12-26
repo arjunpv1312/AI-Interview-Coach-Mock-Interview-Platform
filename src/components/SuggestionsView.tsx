@@ -57,6 +57,8 @@ export function SuggestionsView({
   const lastUserIdRef = useRef(user.id);
   const userRef = useRef(user);
   userRef.current = user;
+  const onUpdateUserRef = useRef(onUpdateUser);
+  onUpdateUserRef.current = onUpdateUser;
 
   useEffect(() => {
     if (cooldownSeconds <= 0) return;
@@ -93,16 +95,17 @@ export function SuggestionsView({
       controller.abort();
     }, 25000);
 
+    const currentUser = userRef.current;
+    const startedUserId = currentUser.id;
+    const activeFingerprint = computeInsightsFingerprint(currentUser);
+
     setLoading(true);
     isCooldownErrorRef.current = false;
     setErrorMessage(null);
 
     try {
-      const currentUser = userRef.current;
-      const startedUserId = currentUser.id;
-      const activeFingerprint = computeInsightsFingerprint(currentUser);
       const userDetails = `
-        Name: ${currentUser.fullName}
+        Name: ${currentUser.fullName || 'Candidate'}
         Total Interviews: ${currentUser.totalInterviews}
         Average Score: ${currentUser.averageScore}
         Score Trajectory: ${currentUser.scoreHistory ? currentUser.scoreHistory.join(', ') : 'None'}
@@ -181,7 +184,7 @@ export function SuggestionsView({
         setData(sanitized);
         isCooldownErrorRef.current = false;
         setErrorMessage(null);
-        void onUpdateUser?.({
+        void onUpdateUserRef.current?.({
           cachedInsights: {
             fingerprint: activeFingerprint,
             generatedAt: new Date().toISOString(),
@@ -191,7 +194,11 @@ export function SuggestionsView({
       }
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError' && !timedOut) return;
-      if (isMountedRef.current && requestIdRef.current === myRequestId) {
+      if (
+        isMountedRef.current &&
+        requestIdRef.current === myRequestId &&
+        userRef.current.id === startedUserId
+      ) {
         setErrorMessage(
           timedOut
             ? 'Insights request timed out. Please retry.'
@@ -205,11 +212,15 @@ export function SuggestionsView({
       if (abortRef.current === controller) {
         abortRef.current = null;
       }
-      if (isMountedRef.current && requestIdRef.current === myRequestId) {
+      if (
+        isMountedRef.current &&
+        requestIdRef.current === myRequestId &&
+        userRef.current.id === startedUserId
+      ) {
         setLoading(false);
       }
     }
-  }, [onUpdateUser]);
+  }, []);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -226,6 +237,9 @@ export function SuggestionsView({
       setLoading(false);
     } else {
       if (accountChanged) {
+        abortRef.current?.abort();
+        abortRef.current = null;
+        requestIdRef.current += 1;
         setData(null);
         isCooldownErrorRef.current = false;
         setErrorMessage(null);
@@ -249,11 +263,12 @@ export function SuggestionsView({
             onClick={() => onNavigate('dashboard')}
             className="p-2.5 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500/50 rounded-xl text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white transition-colors cursor-pointer"
           >
-            <ArrowLeft size={18} />
+            <ArrowLeft size={18} aria-hidden="true" />
           </button>
           <div>
             <h1 className="text-2xl sm:text-3xl font-bold text-[#140f1f] dark:text-white flex items-center gap-2.5">
               <Sparkles
+                aria-hidden="true"
                 className="text-violet-700 dark:text-violet-400"
                 size={24}
               />
@@ -273,9 +288,14 @@ export function SuggestionsView({
           type="button"
           onClick={() => void fetchInsights()}
           disabled={loading || cooldownSeconds > 0}
+          aria-busy={loading}
           className="flex items-center gap-2 px-4 py-2.5 bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold rounded-xl transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
         >
-          <RefreshCcw size={14} className={loading ? 'animate-spin' : ''} />
+          <RefreshCcw
+            size={14}
+            aria-hidden="true"
+            className={loading ? 'animate-spin' : ''}
+          />
           <span>
             {cooldownSeconds > 0
               ? `Retry in ${cooldownSeconds}s`
@@ -288,6 +308,7 @@ export function SuggestionsView({
         <div className="amoled-surface rounded-2xl p-4 flex items-center gap-3 text-xs text-[#362f47] dark:text-[#d8d0ea]">
           <FileText
             size={16}
+            aria-hidden="true"
             className="text-violet-700 dark:text-purple-400 shrink-0"
           />
           <span>
@@ -305,10 +326,13 @@ export function SuggestionsView({
 
       {loading ? (
         <div
-          aria-live="polite"
+          role="status"
           className="amoled-surface rounded-2xl h-64 flex flex-col items-center justify-center space-y-3"
         >
-          <div className="w-9 h-9 border-2 border-violet-500/25 border-t-violet-600 dark:border-t-violet-400 rounded-full animate-spin" />
+          <div
+            aria-hidden="true"
+            className="w-9 h-9 border-2 border-violet-500/25 border-t-violet-600 dark:border-t-violet-400 rounded-full animate-spin"
+          />
           <p className="text-xs font-medium text-violet-700 dark:text-violet-300">
             Analyzing interview patterns and resume alignment...
           </p>
@@ -316,10 +340,10 @@ export function SuggestionsView({
       ) : errorMessage && !data ? (
         <div
           role="alert"
-          className="bg-rose-500/10 border border-rose-500/30 p-6 rounded-2xl flex items-center justify-between gap-4 text-rose-700 dark:text-rose-300"
+          className="bg-rose-500/10 border border-rose-500/30 p-6 rounded-2xl flex flex-wrap items-center justify-between gap-4 text-rose-700 dark:text-rose-300"
         >
-          <div className="flex items-center gap-3">
-            <AlertCircle size={24} />
+          <div className="flex items-center gap-3 min-w-0">
+            <AlertCircle size={24} aria-hidden="true" className="shrink-0" />
             <div>
               <h3 className="font-bold text-sm">Analysis Unavailable</h3>
               <p className="text-xs opacity-80">{errorMessage}</p>
@@ -327,7 +351,7 @@ export function SuggestionsView({
           </div>
           <button
             type="button"
-            disabled={cooldownSeconds > 0}
+            disabled={loading || cooldownSeconds > 0}
             onClick={() => void fetchInsights()}
             className="px-4 py-2 rounded-lg bg-white dark:bg-black border border-rose-500/40 text-xs font-semibold text-[#140f1f] dark:text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
           >
@@ -342,12 +366,12 @@ export function SuggestionsView({
               className="bg-rose-500/10 border border-rose-500/30 p-4 rounded-xl flex flex-wrap items-center justify-between gap-3 text-rose-700 dark:text-rose-300"
             >
               <div className="flex items-center gap-2.5 text-xs font-medium">
-                <AlertCircle size={16} className="shrink-0" />
+                <AlertCircle size={16} aria-hidden="true" className="shrink-0" />
                 <span>{errorMessage}</span>
               </div>
               <button
                 type="button"
-                disabled={cooldownSeconds > 0}
+                disabled={loading || cooldownSeconds > 0}
                 onClick={() => void fetchInsights()}
                 className="px-3 py-1.5 rounded-lg bg-white dark:bg-black border border-rose-500/40 text-xs font-semibold text-[#140f1f] dark:text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               >
@@ -364,13 +388,16 @@ export function SuggestionsView({
             className="amoled-surface rounded-2xl p-6 space-y-4"
           >
             <h2 className="text-base font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-2">
-              <TrendingUp size={18} />
+              <TrendingUp size={18} aria-hidden="true" />
               <span>Core Strengths</span>
             </h2>
             <ul className="space-y-3 text-sm text-[#362f47] dark:text-[#d8d0ea]">
               {data.strengths.map((str: string, i: number) => (
                 <li key={i} className="flex gap-2.5 leading-relaxed">
-                  <span className="text-emerald-700 dark:text-emerald-400 font-bold">
+                  <span
+                    aria-hidden="true"
+                    className="text-emerald-700 dark:text-emerald-400 font-bold"
+                  >
                     •
                   </span>
                   <span>{str}</span>
@@ -390,13 +417,16 @@ export function SuggestionsView({
             className="amoled-surface rounded-2xl p-6 space-y-4"
           >
             <h2 className="text-base font-bold text-rose-700 dark:text-rose-400 flex items-center gap-2">
-              <TrendingDown size={18} />
+              <TrendingDown size={18} aria-hidden="true" />
               <span>Priority Growth Areas</span>
             </h2>
             <ul className="space-y-3 text-sm text-[#362f47] dark:text-[#d8d0ea]">
               {data.weaknesses.map((wk: string, i: number) => (
                 <li key={i} className="flex gap-2.5 leading-relaxed">
-                  <span className="text-rose-700 dark:text-rose-400 font-bold">
+                  <span
+                    aria-hidden="true"
+                    className="text-rose-700 dark:text-rose-400 font-bold"
+                  >
                     •
                   </span>
                   <span>{wk}</span>
@@ -416,7 +446,7 @@ export function SuggestionsView({
             className="md:col-span-2 amoled-surface rounded-2xl p-6 space-y-5"
           >
             <h2 className="text-base font-bold text-violet-700 dark:text-violet-400 flex items-center gap-2">
-              <BookOpen size={18} />
+              <BookOpen size={18} aria-hidden="true" />
               <span>Targeted Study Plan</span>
             </h2>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -428,8 +458,8 @@ export function SuggestionsView({
                   className="bg-white dark:bg-black p-5 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] flex flex-col justify-between gap-4"
                 >
                   <div className="space-y-2.5">
-                    <div className="text-xs font-mono text-violet-700 dark:text-violet-400">
-                      0{i + 1}. Focus Area
+                    <div className="text-xs font-mono tabular-nums text-violet-700 dark:text-violet-400">
+                      {String(i + 1).padStart(2, '0')}. Focus Area
                     </div>
                     <h3 className="font-bold text-[#140f1f] dark:text-white text-base">
                       {plan.topic}
@@ -461,7 +491,7 @@ export function SuggestionsView({
                     }
                     className="w-full py-2 rounded-lg bg-[#f6f3fd] dark:bg-[#0c0717] hover:bg-[#ece4fb] dark:hover:bg-[#170d2e] border border-violet-500/35 text-xs font-semibold text-violet-700 dark:text-violet-300 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                   >
-                    <PlayCircle size={14} />
+                    <PlayCircle size={14} aria-hidden="true" />
                     <span>Practice This Focus</span>
                   </button>
                 </div>

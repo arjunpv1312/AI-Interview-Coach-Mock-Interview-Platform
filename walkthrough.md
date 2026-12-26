@@ -337,6 +337,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/LearnerView.tsx`
 - **What Changed**: Reset topic, loaded topic, cooldown error tracking, request ID, and abort refs when `user.id` switches so private topics or stale requests never carry across accounts; cleared `abortRef` cleanly in `finally` and unmount cleanup; rejected incomplete live `/api/learner` responses when `setCachedLearnerModule` rejects them instead of rendering malformed modules; added a cooldown-aware Retry button to the error banner; hardened the search input `Enter` shortcut with shared IME, repeat, and system-modifier guards plus `Escape` clearing; normalized quick-topic `aria-pressed` comparison and wrapped quick topics in a labeled `role="group"`; added `role="status"` on loading state, `sr-only` new-tab hints on external links, `aria-hidden` on decorative icons/bullets, `padStart(2, '0')` prompt numbering, safe `lastUpdated` fallback, and hid empty module sections.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-56` — Suggestions View Refetch Stability, Account Guards & Accessibility (`SuggestionsView.tsx`)
+- **Files Modified**: `src/components/SuggestionsView.tsx`
+- **What Changed**: Stabilized `onUpdateUser` via ref so parent re-renders never abort or re-trigger in-flight `/api/insights` calls; checked `startedUserId` consistently in `catch` and `finally`, invalidated `requestIdRef` and cleared `abortRef` on `user.id` switches, defaulted blank candidate names to `'Candidate'`, disabled Retry buttons while loading, added `flex-wrap` to the error banner for narrow screens, added `aria-busy` on Refresh Insights and `role="status"` on loading state, formatted focus indices with `padStart(2, '0')` and `tabular-nums`, and marked decorative icons and bullets `aria-hidden`.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
 
 
 
