@@ -341,6 +341,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/SuggestionsView.tsx`
 - **What Changed**: Stabilized `onUpdateUser` via ref so parent re-renders never abort or re-trigger in-flight `/api/insights` calls; checked `startedUserId` consistently in `catch` and `finally`, invalidated `requestIdRef` and cleared `abortRef` on `user.id` switches, defaulted blank candidate names to `'Candidate'`, disabled Retry buttons while loading, added `flex-wrap` to the error banner for narrow screens, added `aria-busy` on Refresh Insights and `role="status"` on loading state, formatted focus indices with `padStart(2, '0')` and `tabular-nums`, and marked decorative icons and bullets `aria-hidden`.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-57` — Simulation View Account Resets, Request Guards & Accessibility (`SimulationView.tsx`)
+- **Files Modified**: `src/components/SimulationView.tsx`
+- **What Changed**: Reset experience fallback (`3` when no resume), `useResume`, and stale error messages on `user.id` switches and cache-key misses; added `loading` duplicate-call and `startedUserId` checks in `handleGenerate` plus `abortRef` cleanup in `finally` and unmount teardown; switched configuration updates to functional `setConfig` updaters; linked Difficulty Calibration buttons with `role="group"`/`aria-labelledby`; added `aria-busy` on Generate, `role="status"` on loading state, `focus-within` border styling on the resume toggle, `padStart(2, '0')` prompt numbering with `tabular-nums`, and `aria-hidden` on decorative icons and arrows.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
 
 
 

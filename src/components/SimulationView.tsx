@@ -70,9 +70,10 @@ export function SimulationView({
     const accountChanged = userIdRef.current !== user?.id;
     if (accountChanged) {
       userIdRef.current = user?.id;
+      setError('');
       setConfig((prev) => ({
         ...prev,
-        experience: clampExperienceYears(user?.resumeProfile?.yearsExperience, prev.experience),
+        experience: clampExperienceYears(user?.resumeProfile?.yearsExperience, 3),
         useResume: hasResume,
       }));
       return;
@@ -98,6 +99,7 @@ export function SimulationView({
       isMountedRef.current = false;
       requestIdRef.current += 1;
       abortRef.current?.abort();
+      abortRef.current = null;
     };
   }, []);
 
@@ -118,6 +120,7 @@ export function SimulationView({
       setQuestions([]);
       setFromCache(false);
       setUsedFallback(false);
+      setError('');
     }
   }, [cacheKey]);
 
@@ -146,7 +149,7 @@ export function SimulationView({
   const isFormValid = Boolean(config.company && config.role);
 
   const handleGenerate = async (forceRefresh = false) => {
-    if (!isFormValid) return;
+    if (!isFormValid || loading) return;
 
     if (!forceRefresh) {
       const cached = getCachedSimulation(cacheKey);
@@ -171,6 +174,7 @@ export function SimulationView({
 
     abortRef.current?.abort();
     const myRequestId = ++requestIdRef.current;
+    const startedUserId = user?.id;
     const controller = new AbortController();
     abortRef.current = controller;
     let timedOut = false;
@@ -196,7 +200,13 @@ export function SimulationView({
         signal: controller.signal,
       });
       const data = await response.json().catch(() => null);
-      if (!isMountedRef.current || requestIdRef.current !== myRequestId) return;
+      if (
+        !isMountedRef.current ||
+        requestIdRef.current !== myRequestId ||
+        userIdRef.current !== startedUserId
+      ) {
+        return;
+      }
       if (response.ok && Array.isArray(data?.questions)) {
         const sanitized = sanitizeSimulationQuestions(data.questions);
         if (sanitized.length === 0) {
@@ -238,7 +248,11 @@ export function SimulationView({
       }
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError' && !timedOut) return;
-      if (isMountedRef.current && requestIdRef.current === myRequestId) {
+      if (
+        isMountedRef.current &&
+        requestIdRef.current === myRequestId &&
+        userIdRef.current === startedUserId
+      ) {
         setError(
           timedOut
             ? 'Question generation timed out. Please try again.'
@@ -247,7 +261,14 @@ export function SimulationView({
       }
     } finally {
       window.clearTimeout(timeoutId);
-      if (isMountedRef.current && requestIdRef.current === myRequestId) {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+      if (
+        isMountedRef.current &&
+        requestIdRef.current === myRequestId &&
+        userIdRef.current === startedUserId
+      ) {
         setLoading(false);
       }
     }
@@ -263,11 +284,15 @@ export function SimulationView({
             onClick={() => onNavigate('dashboard')}
             className="p-2.5 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500/50 rounded-xl text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white transition-colors cursor-pointer"
           >
-            <ArrowLeft size={18} />
+            <ArrowLeft size={18} aria-hidden="true" />
           </button>
           <div>
             <h1 className="text-2xl sm:text-3xl font-bold text-[#140f1f] dark:text-white flex items-center gap-2.5">
-              <Brain className="text-violet-700 dark:text-violet-400" size={24} />
+              <Brain
+                aria-hidden="true"
+                className="text-violet-700 dark:text-violet-400"
+                size={24}
+              />
               <span>AI Question Simulation</span>
             </h1>
             <p className="text-[#5a5170] dark:text-[#a69cbe] text-sm mt-1">
@@ -288,6 +313,7 @@ export function SimulationView({
             >
               <Building2
                 size={14}
+                aria-hidden="true"
                 className="text-violet-700 dark:text-violet-400"
               />
               <span>Target Company</span>
@@ -297,7 +323,7 @@ export function SimulationView({
               className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-white text-sm rounded-xl p-3 focus:border-violet-500 outline-none cursor-pointer"
               value={config.company}
               onChange={(e) =>
-                setConfig({ ...config, company: e.target.value })
+                setConfig((prev) => ({ ...prev, company: e.target.value }))
               }
             >
               {COMPANIES.map((c) => (
@@ -315,6 +341,7 @@ export function SimulationView({
             >
               <Briefcase
                 size={14}
+                aria-hidden="true"
                 className="text-purple-700 dark:text-purple-400"
               />
               <span>Target Role</span>
@@ -323,7 +350,9 @@ export function SimulationView({
               id="sim-role"
               className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-white text-sm rounded-xl p-3 focus:border-violet-500 outline-none cursor-pointer"
               value={config.role}
-              onChange={(e) => setConfig({ ...config, role: e.target.value })}
+              onChange={(e) =>
+                setConfig((prev) => ({ ...prev, role: e.target.value }))
+              }
             >
               {ROLES.map((r) => (
                 <option key={r} value={r}>
@@ -341,6 +370,7 @@ export function SimulationView({
               >
                 <Sliders
                   size={14}
+                  aria-hidden="true"
                   className="text-violet-700 dark:text-violet-400"
                 />
                 <span>Experience Calibration</span>
@@ -357,10 +387,10 @@ export function SimulationView({
               aria-label="Years of experience"
               value={config.experience}
               onChange={(e) =>
-                setConfig({
-                  ...config,
-                  experience: clampExperienceYears(e.target.value, config.experience),
-                })
+                setConfig((prev) => ({
+                  ...prev,
+                  experience: clampExperienceYears(e.target.value, prev.experience),
+                }))
               }
               className="w-full accent-violet-600 h-2 bg-[#ece5fb] dark:bg-[#1a112d] rounded-lg cursor-pointer"
             />
@@ -373,16 +403,25 @@ export function SimulationView({
           </div>
 
           <div className="space-y-2">
-            <span className="block text-xs font-semibold text-[#362f47] dark:text-[#d8d0ea]">
+            <span
+              id="sim-difficulty-label"
+              className="block text-xs font-semibold text-[#362f47] dark:text-[#d8d0ea]"
+            >
               Difficulty Calibration
             </span>
-            <div className="grid grid-cols-3 gap-2">
+            <div
+              role="group"
+              aria-labelledby="sim-difficulty-label"
+              className="grid grid-cols-3 gap-2"
+            >
               {(['Easy', 'Medium', 'Hard'] as const).map((diff) => (
                 <button
                   type="button"
                   key={diff}
                   aria-pressed={config.difficulty === diff}
-                  onClick={() => setConfig({ ...config, difficulty: diff })}
+                  onClick={() =>
+                    setConfig((prev) => ({ ...prev, difficulty: diff }))
+                  }
                   className={`py-2 px-3 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
                     config.difficulty === diff
                       ? diff === 'Easy'
@@ -410,10 +449,11 @@ export function SimulationView({
           </div>
 
           {user?.resumeProfile ? (
-            <label className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] cursor-pointer">
+            <label className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] focus-within:border-violet-500 cursor-pointer">
               <div className="flex items-center gap-2.5 min-w-0">
                 <FileText
                   size={16}
+                  aria-hidden="true"
                   className="text-violet-700 dark:text-violet-400 shrink-0"
                 />
                 <div className="min-w-0">
@@ -429,7 +469,7 @@ export function SimulationView({
                 type="checkbox"
                 checked={config.useResume}
                 onChange={(e) =>
-                  setConfig({ ...config, useResume: e.target.checked })
+                  setConfig((prev) => ({ ...prev, useResume: e.target.checked }))
                 }
                 className="w-4 h-4 accent-violet-600 cursor-pointer shrink-0"
               />
@@ -443,8 +483,9 @@ export function SimulationView({
 
           <button
             type="button"
-            onClick={() => handleGenerate(false)}
+            onClick={() => void handleGenerate(false)}
             disabled={!isFormValid || loading || cooldownSeconds > 0}
+            aria-busy={loading}
             className={`w-full py-3.5 rounded-xl flex justify-center items-center gap-2 text-sm font-bold transition-all cursor-pointer ${
               !isFormValid || loading || cooldownSeconds > 0
                 ? 'bg-[#f4f0fb] dark:bg-[#140e24] text-[#5a5170] dark:text-[#a69cbe] border border-[#e4ddf5] dark:border-[#26193f] cursor-not-allowed'
@@ -453,7 +494,7 @@ export function SimulationView({
           >
             {loading ? (
               <>
-                <Loader2 size={17} className="animate-spin" />
+                <Loader2 size={17} aria-hidden="true" className="animate-spin" />
                 <span>Generating Prompt Set...</span>
               </>
             ) : cooldownSeconds > 0 ? (
@@ -479,6 +520,7 @@ export function SimulationView({
             <div className="flex-1 flex flex-col items-center justify-center text-center py-12">
               <Brain
                 size={40}
+                aria-hidden="true"
                 className="mb-3 text-violet-700 dark:text-violet-400"
               />
               <p className="text-sm font-semibold text-[#362f47] dark:text-[#d8d0ea]">
@@ -493,11 +535,12 @@ export function SimulationView({
 
           {loading && (
             <div
-              aria-live="polite"
+              role="status"
               className="flex-1 flex flex-col items-center justify-center space-y-3 py-12"
             >
               <Loader2
                 size={36}
+                aria-hidden="true"
                 className="animate-spin text-violet-700 dark:text-violet-400"
               />
               <p className="text-sm font-medium text-violet-700 dark:text-violet-300">
@@ -524,11 +567,11 @@ export function SimulationView({
                 </div>
                 <button
                   type="button"
-                  onClick={() => handleGenerate(true)}
+                  onClick={() => void handleGenerate(true)}
                   disabled={loading || cooldownSeconds > 0}
                   className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-700 dark:text-violet-300 hover:text-violet-900 dark:hover:text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
-                  <RefreshCw size={13} />
+                  <RefreshCw size={13} aria-hidden="true" />
                   <span>
                     {cooldownSeconds > 0
                       ? `Wait ${cooldownSeconds}s`
@@ -544,8 +587,8 @@ export function SimulationView({
                     className="bg-white dark:bg-black p-4 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] space-y-3"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-mono font-bold text-violet-700 dark:text-violet-400">
-                        0{i + 1}. Prompt
+                      <span className="text-xs font-mono tabular-nums font-bold text-violet-700 dark:text-violet-400">
+                        {String(i + 1).padStart(2, '0')}. Prompt
                       </span>
                       <button
                         type="button"
@@ -562,7 +605,7 @@ export function SimulationView({
                         }
                         className="text-xs font-semibold text-violet-700 dark:text-purple-400 hover:text-violet-900 dark:hover:text-purple-300 cursor-pointer"
                       >
-                        Practice in Live Studio →
+                        Practice in Live Studio <span aria-hidden="true">→</span>
                       </button>
                     </div>
                     <p className="text-sm text-[#140f1f] dark:text-[#d8d0ea] leading-relaxed font-medium">
@@ -586,7 +629,7 @@ export function SimulationView({
                 }
                 className="w-full py-3.5 amoled-btn-primary text-white rounded-xl text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
               >
-                <PlayCircle size={18} />
+                <PlayCircle size={18} aria-hidden="true" />
                 <span>Launch Full Live Interview</span>
               </button>
             </div>
