@@ -13,6 +13,10 @@ import {
 import { TemporalDatabaseD3 } from './TemporalDatabaseD3';
 import { apiFetch } from '../lib/sessionToken';
 import {
+  getNextMenuFocusIndex,
+  isComposingShortcutEvent,
+} from '../lib/keyboardShortcuts';
+import {
   HorizonDossier,
   buildHorizonCacheKey,
   engageHorizonCooldown,
@@ -46,6 +50,15 @@ interface HorizonLabViewProps {
 
 type HorizonTabId = 'pillars' | 'temporal' | 'algorithms' | 'dossier';
 type EraMode = '2026' | '5026';
+
+const MAX_RESEARCH_TOPIC_CHARS = 120;
+
+const HORIZON_TABS: Array<{ id: HorizonTabId; label: string }> = [
+  { id: 'pillars', label: '5-Pillar 3,000-Year Research' },
+  { id: 'temporal', label: 'Temporal Database (D3)' },
+  { id: 'algorithms', label: 'Algorithmic Evolution Lab' },
+  { id: 'dossier', label: 'Era Interview Modules & Dossier' },
+];
 
 const QUICK_TOPICS = [
   'Life of an Application in 5026',
@@ -92,21 +105,40 @@ export function HorizonLabView({
   );
   const dossierAbortRef = useRef<AbortController | null>(null);
   const dossierRequestIdRef = useRef(0);
+  const isCooldownErrorRef = useRef(false);
   const isMountedRef = useRef(true);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const hasTrimmedTopic = researchTopic.trim().length > 0;
 
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
       dossierAbortRef.current?.abort();
+      dossierAbortRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    dossierAbortRef.current?.abort();
+    dossierAbortRef.current = null;
+    dossierRequestIdRef.current += 1;
+    isCooldownErrorRef.current = false;
+    setLoadingDossier(false);
+    setDossierError(null);
+    setDossier(null);
+    setDossierFromCache(false);
+  }, [user?.id]);
 
   useEffect(() => {
     if (cooldownSeconds <= 0) return;
     const timerId = window.setInterval(() => {
       const remaining = getHorizonCooldownRemainingSeconds();
       setCooldownSeconds(remaining);
+      if (remaining <= 0 && isCooldownErrorRef.current) {
+        isCooldownErrorRef.current = false;
+        setDossierError(null);
+      }
     }, 1000);
     return () => window.clearInterval(timerId);
   }, [cooldownSeconds]);
@@ -139,7 +171,10 @@ export function HorizonLabView({
     topicOverride?: string,
     forceRefresh = false
   ) => {
-    const query = (topicOverride ?? researchTopic).trim();
+    const query = (topicOverride ?? researchTopic)
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, MAX_RESEARCH_TOPIC_CHARS);
     if (!query) return;
     setResearchTopic(query);
     setActiveTab('dossier');
@@ -152,7 +187,9 @@ export function HorizonLabView({
       const cached = getCachedHorizonDossier(cacheKey);
       if (cached) {
         dossierAbortRef.current?.abort();
+        dossierAbortRef.current = null;
         dossierRequestIdRef.current += 1;
+        isCooldownErrorRef.current = false;
         setLoadingDossier(false);
         setDossierError(null);
         setDossier(cached.dossier);
@@ -163,6 +200,7 @@ export function HorizonLabView({
 
     const activeCooldown = getHorizonCooldownRemainingSeconds();
     if (activeCooldown > 0) {
+      isCooldownErrorRef.current = true;
       setCooldownSeconds(activeCooldown);
       setDossierFromCache(false);
       setDossierError(
@@ -181,6 +219,7 @@ export function HorizonLabView({
       controller.abort();
     }, 25000);
 
+    isCooldownErrorRef.current = false;
     setLoadingDossier(true);
     setDossierError(null);
     setDossierFromCache(false);
@@ -210,6 +249,7 @@ export function HorizonLabView({
               30
             )
           );
+          isCooldownErrorRef.current = true;
           setCooldownSeconds(retrySeconds);
           throw new Error(
             `AI quota cooldown active. Retry available in ${retrySeconds}s.`
@@ -238,10 +278,41 @@ export function HorizonLabView({
       }
     } finally {
       window.clearTimeout(timeoutId);
+      if (dossierAbortRef.current === controller) {
+        dossierAbortRef.current = null;
+      }
       if (isMountedRef.current && dossierRequestIdRef.current === myRequestId) {
         setLoadingDossier(false);
       }
     }
+  };
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (
+      e.key !== 'ArrowRight' &&
+      e.key !== 'ArrowLeft' &&
+      e.key !== 'Home' &&
+      e.key !== 'End'
+    ) {
+      return;
+    }
+    const mappedKey =
+      e.key === 'ArrowRight'
+        ? 'ArrowDown'
+        : e.key === 'ArrowLeft'
+          ? 'ArrowUp'
+          : e.key;
+    const currentIndex = HORIZON_TABS.findIndex((tab) => tab.id === activeTab);
+    const nextIndex = getNextMenuFocusIndex(
+      currentIndex,
+      mappedKey,
+      HORIZON_TABS.length
+    );
+    if (nextIndex === null) return;
+    e.preventDefault();
+    const nextTab = HORIZON_TABS[nextIndex];
+    setActiveTab(nextTab.id);
+    tabRefs.current[nextIndex]?.focus();
   };
 
   const temporalStageMotion = prefersReducedMotion
@@ -326,7 +397,7 @@ export function HorizonLabView({
           <button
             type="button"
             onClick={() => synthesizeDossier()}
-            disabled={loadingDossier || cooldownSeconds > 0}
+            disabled={loadingDossier || cooldownSeconds > 0 || !hasTrimmedTopic}
             className="amoled-btn-primary text-white px-5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60 disabled:cursor-not-allowed"
           >
             {loadingDossier ? (
@@ -353,11 +424,21 @@ export function HorizonLabView({
             />
             <input
               type="text"
+              maxLength={MAX_RESEARCH_TOPIC_CHARS}
               aria-label="Topic to research 3,000 years ahead"
               value={researchTopic}
               onChange={(e) => setResearchTopic(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') synthesizeDossier();
+                if (
+                  e.key === 'Enter' &&
+                  !e.nativeEvent.repeat &&
+                  !isComposingShortcutEvent(e.nativeEvent) &&
+                  !loadingDossier &&
+                  hasTrimmedTopic
+                ) {
+                  e.preventDefault();
+                  synthesizeDossier();
+                }
               }}
               placeholder="Research any domain in Year 5026 (e.g. Zero-Knowledge Identity, Photonic Routing, Ephemeral Web)..."
               className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl py-3 pl-11 pr-4 text-sm text-[#140f1f] dark:text-white placeholder:text-[#5a5170] dark:placeholder:text-[#a69cbe] focus:outline-none focus:border-violet-500 transition-colors"
@@ -366,7 +447,7 @@ export function HorizonLabView({
           <button
             type="button"
             onClick={() => synthesizeDossier()}
-            disabled={loadingDossier || cooldownSeconds > 0}
+            disabled={loadingDossier || cooldownSeconds > 0 || !hasTrimmedTopic}
             className="amoled-btn-primary text-white px-6 py-3 rounded-xl text-sm font-bold flex items-center justify-center gap-2 shrink-0 cursor-pointer whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed"
           >
             {loadingDossier ? (
@@ -410,37 +491,33 @@ export function HorizonLabView({
         <div
           role="tablist"
           aria-label="Year 5026 research sections"
+          onKeyDown={handleTabKeyDown}
           className="flex flex-wrap items-center gap-2"
         >
-          {[
-            {
-              id: 'pillars' as HorizonTabId,
-              label: '5-Pillar 3,000-Year Research',
-              icon: <Layers size={15} />,
-            },
-            {
-              id: 'temporal' as HorizonTabId,
-              label: 'Temporal Database (D3)',
-              icon: <Database size={15} />,
-            },
-            {
-              id: 'algorithms' as HorizonTabId,
-              label: 'Algorithmic Evolution Lab',
-              icon: <Cpu size={15} />,
-            },
-            {
-              id: 'dossier' as HorizonTabId,
-              label: 'Era Interview Modules & Dossier',
-              icon: <ShieldCheck size={15} />,
-            },
-          ].map((tab) => {
+          {HORIZON_TABS.map((tab, idx) => {
             const active = activeTab === tab.id;
+            const icon =
+              tab.id === 'pillars' ? (
+                <Layers size={15} aria-hidden="true" />
+              ) : tab.id === 'temporal' ? (
+                <Database size={15} aria-hidden="true" />
+              ) : tab.id === 'algorithms' ? (
+                <Cpu size={15} aria-hidden="true" />
+              ) : (
+                <ShieldCheck size={15} aria-hidden="true" />
+              );
             return (
               <button
+                ref={(el) => {
+                  tabRefs.current[idx] = el;
+                }}
                 key={tab.id}
+                id={`horizon-tab-${tab.id}`}
                 type="button"
                 role="tab"
                 aria-selected={active}
+                aria-controls={`horizon-panel-${tab.id}`}
+                tabIndex={active ? 0 : -1}
                 onClick={() => setActiveTab(tab.id)}
                 className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   active
@@ -448,7 +525,7 @@ export function HorizonLabView({
                     : 'bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white'
                 }`}
               >
-                {tab.icon}
+                {icon}
                 <span>{tab.label}</span>
               </button>
             );
@@ -464,6 +541,9 @@ export function HorizonLabView({
       <AnimatePresence mode="wait">
         {activeTab === 'pillars' && (
           <motion.div
+            id="horizon-panel-pillars"
+            role="tabpanel"
+            aria-labelledby="horizon-tab-pillars"
             key={`pillars-${eraMode}`}
             {...temporalStageMotion}
             className="space-y-6"
@@ -591,6 +671,9 @@ export function HorizonLabView({
 
         {activeTab === 'temporal' && (
           <motion.div
+            id="horizon-panel-temporal"
+            role="tabpanel"
+            aria-labelledby="horizon-tab-temporal"
             key={`temporal-${eraMode}`}
             {...temporalStageMotion}
             className="space-y-6"
@@ -604,6 +687,9 @@ export function HorizonLabView({
 
         {activeTab === 'algorithms' && (
           <motion.div
+            id="horizon-panel-algorithms"
+            role="tabpanel"
+            aria-labelledby="horizon-tab-algorithms"
             key={`algorithms-${eraMode}`}
             {...temporalStageMotion}
             className="space-y-5"
@@ -708,6 +794,9 @@ export function HorizonLabView({
 
         {activeTab === 'dossier' && (
           <motion.div
+            id="horizon-panel-dossier"
+            role="tabpanel"
+            aria-labelledby="horizon-tab-dossier"
             key={`dossier-${eraMode}`}
             {...temporalStageMotion}
             className="space-y-6"

@@ -309,6 +309,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/ErrorBoundary.tsx`
 - **What Changed**: Added accessible `role="alert"`, `aria-labelledby`, and `aria-describedby` semantics, moved focus to the recovery heading when an error occurs, marked decorative icons `aria-hidden`, added optional `resetKey` and `onReset` recovery hooks, guarded `window.location.reload()`, and promoted Reload Page with clearer guidance if a view crashes again immediately after Reset View.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-49` — Horizon Lab Search Guards, Account-Switch Isolation & Accessible Tabs (`HorizonLabView.tsx`)
+- **Files Modified**: `src/components/HorizonLabView.tsx`
+- **What Changed**: Guarded the Horizon Lab research input Enter shortcut with `!e.nativeEvent.repeat`, `!isComposingShortcutEvent(e.nativeEvent)`, `!loadingDossier`, and non-empty topic checks; aligned input length with the backend `120`-character cap; disabled research submit buttons when the topic is blank; isolated dossier state and aborted in-flight requests on `user.id` account switches; scoped cooldown-expiry error clearing strictly to quota cooldown errors via `isCooldownErrorRef`; cleared `dossierAbortRef` cleanly on abort/completion; and upgraded the section tabs with roving `ArrowLeft`/`ArrowRight`/`Home`/`End` keyboard navigation (reusing `getNextMenuFocusIndex`) plus `aria-controls`/`tabpanel` semantics.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
 
 
 
