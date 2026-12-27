@@ -31,6 +31,10 @@ import {
   formatBackupImportSummary,
   validateBackupFileSize,
 } from '../lib/securityStatus';
+import {
+  hasSystemModifierKey,
+  isComposingShortcutEvent,
+} from '../lib/keyboardShortcuts';
 import { User } from '../types';
 
 interface ServerSecurityStatus {
@@ -113,8 +117,13 @@ export function SecurityView({
   const exportTimerRef = useRef<number | null>(null);
   const revokeTimersRef = useRef<number[]>([]);
   const isMountedRef = useRef(true);
+  const isMutatingRef = useRef(false);
   const currentUserEmailRef = useRef(currentUserEmail);
   currentUserEmailRef.current = currentUserEmail;
+  const deleteTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const wipeTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const shouldRestoreDeleteFocusRef = useRef(false);
+  const shouldRestoreWipeFocusRef = useRef(false);
 
   const anyMutationActive =
     rotating || wiping || deletingAccount || exporting || importing;
@@ -183,9 +192,11 @@ export function SecurityView({
       auditAbortRef.current = null;
       if (rotateTimerRef.current !== null) {
         window.clearTimeout(rotateTimerRef.current);
+        rotateTimerRef.current = null;
       }
       if (exportTimerRef.current !== null) {
         window.clearTimeout(exportTimerRef.current);
+        exportTimerRef.current = null;
       }
       for (const timerId of revokeTimersRef.current) {
         window.clearTimeout(timerId);
@@ -195,20 +206,75 @@ export function SecurityView({
   }, [runLiveAudit]);
 
   useEffect(() => {
+    if (rotateTimerRef.current !== null) {
+      window.clearTimeout(rotateTimerRef.current);
+      rotateTimerRef.current = null;
+    }
+    if (exportTimerRef.current !== null) {
+      window.clearTimeout(exportTimerRef.current);
+      exportTimerRef.current = null;
+    }
+    shouldRestoreDeleteFocusRef.current = false;
+    shouldRestoreWipeFocusRef.current = false;
     setConfirmDeleteAccount(false);
     setConfirmWipe(false);
     setExportStatus(null);
     setRotateStatus(null);
   }, [currentUserEmail]);
 
+  useEffect(() => {
+    if (!confirmDeleteAccount && shouldRestoreDeleteFocusRef.current) {
+      shouldRestoreDeleteFocusRef.current = false;
+      deleteTriggerRef.current?.focus();
+    }
+  }, [confirmDeleteAccount]);
+
+  useEffect(() => {
+    if (!confirmWipe && shouldRestoreWipeFocusRef.current) {
+      shouldRestoreWipeFocusRef.current = false;
+      wipeTriggerRef.current?.focus();
+    }
+  }, [confirmWipe]);
+
+  useEffect(() => {
+    if (!confirmDeleteAccount && !confirmWipe) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key !== 'Escape' ||
+        e.repeat ||
+        isComposingShortcutEvent(e) ||
+        hasSystemModifierKey(e)
+      ) {
+        return;
+      }
+      if (deletingAccount || wiping) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (confirmDeleteAccount) {
+        shouldRestoreDeleteFocusRef.current = true;
+        setConfirmDeleteAccount(false);
+      }
+      if (confirmWipe) {
+        shouldRestoreWipeFocusRef.current = true;
+        setConfirmWipe(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [confirmDeleteAccount, confirmWipe, deletingAccount, wiping]);
+
   const handleRotateKey = async () => {
-    if (anyMutationActive) return;
+    if (anyMutationActive || isMutatingRef.current) return;
+    isMutatingRef.current = true;
+    const startedEmail = currentUserEmail;
     setRotating(true);
     setRotateStatus(null);
     try {
       await rotateVaultKey();
       await runLiveAudit();
-      if (!isMountedRef.current) return;
+      if (!isMountedRef.current || currentUserEmailRef.current !== startedEmail) {
+        return;
+      }
       setRotateStatus({
         ok: true,
         message:
@@ -218,10 +284,16 @@ export function SecurityView({
         window.clearTimeout(rotateTimerRef.current);
       }
       rotateTimerRef.current = window.setTimeout(() => {
-        if (isMountedRef.current) setRotateStatus(null);
+        rotateTimerRef.current = null;
+        if (
+          isMountedRef.current &&
+          currentUserEmailRef.current === startedEmail
+        ) {
+          setRotateStatus(null);
+        }
       }, 5000);
     } catch {
-      if (isMountedRef.current) {
+      if (isMountedRef.current && currentUserEmailRef.current === startedEmail) {
         setRotateStatus({
           ok: false,
           message:
@@ -229,6 +301,7 @@ export function SecurityView({
         });
       }
     } finally {
+      isMutatingRef.current = false;
       if (isMountedRef.current) {
         setRotating(false);
       }
@@ -236,7 +309,8 @@ export function SecurityView({
   };
 
   const handleExportMyData = async () => {
-    if (anyMutationActive) return;
+    if (anyMutationActive || isMutatingRef.current) return;
+    isMutatingRef.current = true;
     const startedEmail = currentUserEmail;
     setExporting(true);
     setExportStatus(null);
@@ -291,16 +365,23 @@ export function SecurityView({
         window.clearTimeout(exportTimerRef.current);
       }
       exportTimerRef.current = window.setTimeout(() => {
-        if (isMountedRef.current) setExportStatus(null);
+        exportTimerRef.current = null;
+        if (
+          isMountedRef.current &&
+          currentUserEmailRef.current === startedEmail
+        ) {
+          setExportStatus(null);
+        }
       }, 5000);
     } catch {
-      if (isMountedRef.current) {
+      if (isMountedRef.current && currentUserEmailRef.current === startedEmail) {
         setExportStatus({
           ok: false,
           message: 'Could not prepare your portable data export. Please try again.',
         });
       }
     } finally {
+      isMutatingRef.current = false;
       if (isMountedRef.current) {
         setExporting(false);
       }
@@ -308,7 +389,7 @@ export function SecurityView({
   };
 
   const handleImportBackup = async (file: File) => {
-    if (anyMutationActive) return;
+    if (anyMutationActive || isMutatingRef.current) return;
     const startedEmail = currentUserEmail;
     if (!startedEmail) {
       setExportStatus({
@@ -326,6 +407,7 @@ export function SecurityView({
       return;
     }
 
+    isMutatingRef.current = true;
     setImporting(true);
     setExportStatus(null);
     try {
@@ -337,7 +419,7 @@ export function SecurityView({
       try {
         parsed = JSON.parse(text);
       } catch {
-        if (isMountedRef.current) {
+        if (isMountedRef.current && currentUserEmailRef.current === startedEmail) {
           setExportStatus({
             ok: false,
             message: 'Selected file does not contain valid JSON.',
@@ -369,16 +451,23 @@ export function SecurityView({
         window.clearTimeout(exportTimerRef.current);
       }
       exportTimerRef.current = window.setTimeout(() => {
-        if (isMountedRef.current) setExportStatus(null);
+        exportTimerRef.current = null;
+        if (
+          isMountedRef.current &&
+          currentUserEmailRef.current === startedEmail
+        ) {
+          setExportStatus(null);
+        }
       }, 6000);
     } catch {
-      if (isMountedRef.current) {
+      if (isMountedRef.current && currentUserEmailRef.current === startedEmail) {
         setExportStatus({
           ok: false,
           message: 'Could not import the selected backup file.',
         });
       }
     } finally {
+      isMutatingRef.current = false;
       if (isMountedRef.current) {
         setImporting(false);
       }
@@ -386,11 +475,21 @@ export function SecurityView({
   };
 
   const handleDeleteCurrentAccount = async () => {
-    if (!onDeleteAccount || anyMutationActive) return;
+    if (!onDeleteAccount || anyMutationActive || isMutatingRef.current) return;
+    isMutatingRef.current = true;
+    const startedEmail = currentUserEmail;
     setDeletingAccount(true);
     try {
       await onDeleteAccount();
+    } catch {
+      if (isMountedRef.current && currentUserEmailRef.current === startedEmail) {
+        setExportStatus({
+          ok: false,
+          message: 'Could not delete the current account. Please try again.',
+        });
+      }
     } finally {
+      isMutatingRef.current = false;
       if (isMountedRef.current) {
         setDeletingAccount(false);
         setConfirmDeleteAccount(false);
@@ -399,7 +498,8 @@ export function SecurityView({
   };
 
   const handleWipeVault = async () => {
-    if (anyMutationActive) return;
+    if (anyMutationActive || isMutatingRef.current) return;
+    isMutatingRef.current = true;
     setWiping(true);
     try {
       await wipeAllVaultData();
@@ -408,7 +508,15 @@ export function SecurityView({
       } else {
         await runLiveAudit();
       }
+    } catch {
+      if (isMountedRef.current) {
+        setExportStatus({
+          ok: false,
+          message: 'Could not wipe local encrypted data. Please try again.',
+        });
+      }
     } finally {
+      isMutatingRef.current = false;
       if (isMountedRef.current) {
         setWiping(false);
         setConfirmWipe(false);
@@ -431,7 +539,7 @@ export function SecurityView({
             onClick={() => onNavigate('dashboard')}
             className="flex items-center gap-2 text-xs font-medium text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white transition-colors mb-2 cursor-pointer"
           >
-            <ArrowLeft size={15} />
+            <ArrowLeft size={15} aria-hidden="true" />
             <span>Back to Dashboard</span>
           </button>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-[#140f1f] dark:text-white tracking-tight">
@@ -447,20 +555,24 @@ export function SecurityView({
         <button
           type="button"
           onClick={runLiveAudit}
-          disabled={auditing}
-          className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-xs font-semibold text-violet-700 dark:text-violet-300 flex items-center gap-2 transition-all self-start sm:self-auto cursor-pointer whitespace-nowrap"
+          disabled={auditing || anyMutationActive}
+          aria-busy={auditing}
+          className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-xs font-semibold text-violet-700 dark:text-violet-300 flex items-center gap-2 transition-all self-start sm:self-auto cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed whitespace-nowrap"
         >
           {auditing ? (
-            <Loader2 size={14} className="animate-spin" />
+            <Loader2 size={14} aria-hidden="true" className="animate-spin" />
           ) : (
-            <RefreshCcw size={14} />
+            <RefreshCcw size={14} aria-hidden="true" />
           )}
           <span>{auditing ? 'Auditing...' : 'Re-Run Live Audit'}</span>
         </button>
       </div>
 
       {/* Overall Status Banner */}
-      <div className="amoled-surface rounded-2xl p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+      <div
+        aria-busy={auditing}
+        className="amoled-surface rounded-2xl p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
+      >
         <div className="flex items-center gap-4">
           <div
             className={`w-12 h-12 rounded-xl flex items-center justify-center border shrink-0 ${
@@ -472,11 +584,11 @@ export function SecurityView({
             }`}
           >
             {auditing ? (
-              <Loader2 size={22} className="animate-spin" />
+              <Loader2 size={22} aria-hidden="true" className="animate-spin" />
             ) : allChecksHealthy ? (
-              <ShieldCheck size={24} />
+              <ShieldCheck size={24} aria-hidden="true" />
             ) : (
-              <AlertTriangle size={24} />
+              <AlertTriangle size={24} aria-hidden="true" />
             )}
           </div>
           <div>
@@ -510,7 +622,7 @@ export function SecurityView({
           role="alert"
           className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-800 dark:text-amber-300 text-xs flex items-center gap-2"
         >
-          <AlertTriangle size={16} className="shrink-0" />
+          <AlertTriangle size={16} aria-hidden="true" className="shrink-0" />
           <span>{clientAudit.ephemeralKeyWarning}</span>
         </div>
       )}
@@ -520,7 +632,7 @@ export function SecurityView({
           role="alert"
           className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2"
         >
-          <AlertTriangle size={16} />
+          <AlertTriangle size={16} aria-hidden="true" className="shrink-0" />
           <span>{serverError}</span>
         </div>
       )}
@@ -535,9 +647,9 @@ export function SecurityView({
           }`}
         >
           {rotateStatus.ok ? (
-            <CheckCircle2 size={16} />
+            <CheckCircle2 size={16} aria-hidden="true" className="shrink-0" />
           ) : (
-            <AlertTriangle size={16} />
+            <AlertTriangle size={16} aria-hidden="true" className="shrink-0" />
           )}
           <span>{rotateStatus.message}</span>
         </div>
@@ -553,9 +665,9 @@ export function SecurityView({
           }`}
         >
           {exportStatus.ok ? (
-            <CheckCircle2 size={16} />
+            <CheckCircle2 size={16} aria-hidden="true" className="shrink-0" />
           ) : (
-            <AlertTriangle size={16} />
+            <AlertTriangle size={16} aria-hidden="true" className="shrink-0" />
           )}
           <span>{exportStatus.message}</span>
         </div>
@@ -569,6 +681,7 @@ export function SecurityView({
             <div className="flex items-center gap-2.5">
               <Lock
                 size={18}
+                aria-hidden="true"
                 className="text-violet-700 dark:text-violet-400"
               />
               <h2 className="text-base font-bold text-[#140f1f] dark:text-white">
@@ -627,6 +740,7 @@ export function SecurityView({
             <div className="flex items-center gap-2.5">
               <KeyRound
                 size={18}
+                aria-hidden="true"
                 className="text-purple-700 dark:text-purple-400"
               />
               <h2 className="text-base font-bold text-[#140f1f] dark:text-white">
@@ -665,6 +779,7 @@ export function SecurityView({
             <div className="flex items-center gap-2.5">
               <Server
                 size={18}
+                aria-hidden="true"
                 className="text-violet-700 dark:text-violet-400"
               />
               <h2 className="text-base font-bold text-[#140f1f] dark:text-white">
@@ -719,6 +834,7 @@ export function SecurityView({
             <div className="flex items-center gap-2.5">
               <EyeOff
                 size={18}
+                aria-hidden="true"
                 className="text-emerald-700 dark:text-emerald-400"
               />
               <h2 className="text-base font-bold text-[#140f1f] dark:text-white">
@@ -765,6 +881,7 @@ export function SecurityView({
           <div className="flex items-center gap-2.5">
             <FileKey2
               size={18}
+              aria-hidden="true"
               className="text-violet-700 dark:text-violet-400"
             />
             <h2 className="text-base font-bold text-[#140f1f] dark:text-white">
@@ -786,12 +903,13 @@ export function SecurityView({
               type="button"
               onClick={handleRotateKey}
               disabled={anyMutationActive}
-              className="px-4 py-2.5 rounded-xl amoled-btn-primary text-white text-xs font-semibold flex items-center gap-2 transition-all disabled:opacity-50 cursor-pointer"
+              aria-busy={rotating}
+              className="px-4 py-2.5 rounded-xl amoled-btn-primary text-white text-xs font-semibold flex items-center gap-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               {rotating ? (
-                <Loader2 size={14} className="animate-spin" />
+                <Loader2 size={14} aria-hidden="true" className="animate-spin" />
               ) : (
-                <KeyRound size={14} />
+                <KeyRound size={14} aria-hidden="true" />
               )}
               <span>
                 {rotating
@@ -803,12 +921,13 @@ export function SecurityView({
               type="button"
               onClick={handleExportMyData}
               disabled={anyMutationActive}
-              className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
+              aria-busy={exporting}
+              className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               {exporting ? (
-                <Loader2 size={14} className="animate-spin" />
+                <Loader2 size={14} aria-hidden="true" className="animate-spin" />
               ) : (
-                <Download size={14} />
+                <Download size={14} aria-hidden="true" />
               )}
               <span>
                 {exporting ? 'Preparing Export...' : 'Export My Data (JSON)'}
@@ -833,12 +952,13 @@ export function SecurityView({
               type="button"
               onClick={() => importInputRef.current?.click()}
               disabled={anyMutationActive}
-              className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
+              aria-busy={importing}
+              className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               {importing ? (
-                <Loader2 size={14} className="animate-spin" />
+                <Loader2 size={14} aria-hidden="true" className="animate-spin" />
               ) : (
-                <Upload size={14} />
+                <Upload size={14} aria-hidden="true" />
               )}
               <span>
                 {importing ? 'Restoring Backup...' : 'Import Backup (JSON)'}
@@ -849,9 +969,9 @@ export function SecurityView({
                 type="button"
                 onClick={onLockNow}
                 disabled={anyMutationActive}
-                className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
+                className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               >
-                <Lock size={14} />
+                <Lock size={14} aria-hidden="true" />
                 <span>Lock Vault Now</span>
               </button>
             )}
@@ -861,15 +981,16 @@ export function SecurityView({
             {onDeleteAccount && (
               !confirmDeleteAccount ? (
                 <button
+                  ref={deleteTriggerRef}
                   type="button"
                   disabled={anyMutationActive}
                   onClick={() => {
                     setConfirmWipe(false);
                     setConfirmDeleteAccount(true);
                   }}
-                  className="px-4 py-2.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/40 text-amber-800 dark:text-amber-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
+                  className="px-4 py-2.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/40 text-amber-800 dark:text-amber-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
-                  <Trash2 size={14} />
+                  <Trash2 size={14} aria-hidden="true" />
                   <span>Delete Current Account</span>
                 </button>
               ) : (
@@ -881,14 +1002,19 @@ export function SecurityView({
                     type="button"
                     onClick={handleDeleteCurrentAccount}
                     disabled={deletingAccount}
-                    className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer"
+                    aria-busy={deletingAccount}
+                    className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                   >
                     {deletingAccount ? 'Deleting...' : 'Confirm Delete'}
                   </button>
                   <button
                     type="button"
-                    onClick={() => setConfirmDeleteAccount(false)}
-                    className="px-3 py-2 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#362f47] dark:text-[#d8d0ea] text-xs cursor-pointer"
+                    disabled={deletingAccount}
+                    onClick={() => {
+                      shouldRestoreDeleteFocusRef.current = true;
+                      setConfirmDeleteAccount(false);
+                    }}
+                    className="px-3 py-2 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#362f47] dark:text-[#d8d0ea] text-xs disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                   >
                     Cancel
                   </button>
@@ -898,19 +1024,20 @@ export function SecurityView({
 
             {!confirmWipe ? (
               <button
+                ref={wipeTriggerRef}
                 type="button"
                 disabled={anyMutationActive}
                 onClick={() => {
                   setConfirmDeleteAccount(false);
                   setConfirmWipe(true);
                 }}
-                className="px-4 py-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
+                className="px-4 py-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               >
-                <Trash2 size={14} />
+                <Trash2 size={14} aria-hidden="true" />
                 <span>Wipe All Encrypted Data</span>
               </button>
             ) : (
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-rose-700 dark:text-rose-300">
                   Erase all local profiles &amp; resumes?
                 </span>
@@ -918,14 +1045,19 @@ export function SecurityView({
                   type="button"
                   onClick={handleWipeVault}
                   disabled={wiping}
-                  className="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+                  aria-busy={wiping}
+                  className="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                 >
                   {wiping ? 'Wiping...' : 'Confirm Wipe'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => setConfirmWipe(false)}
-                  className="px-3 py-2 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#362f47] dark:text-[#d8d0ea] text-xs cursor-pointer"
+                  disabled={wiping}
+                  onClick={() => {
+                    shouldRestoreWipeFocusRef.current = true;
+                    setConfirmWipe(false);
+                  }}
+                  className="px-3 py-2 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#362f47] dark:text-[#d8d0ea] text-xs disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -955,7 +1087,11 @@ function StatusLabel({
           : 'text-amber-700 dark:text-amber-400'
       }`}
     >
-      {ok ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
+      {ok ? (
+        <CheckCircle2 size={14} aria-hidden="true" />
+      ) : (
+        <AlertTriangle size={14} aria-hidden="true" />
+      )}
       <span>{ok ? okText : warnText}</span>
     </span>
   );
