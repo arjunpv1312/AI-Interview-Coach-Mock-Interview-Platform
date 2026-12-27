@@ -1,5 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { copyTextWithFallback } from '../lib/shareCodec';
+import {
+  getNextMenuFocusIndex,
+  hasSystemModifierKey,
+  isComposingShortcutEvent,
+} from '../lib/keyboardShortcuts';
 import {
   AlertCircle,
   AlertTriangle,
@@ -10,6 +15,9 @@ import {
   Terminal,
   Trash2,
 } from 'lucide-react';
+
+type LogFilterMode = 'all' | 'issues';
+const LOG_FILTER_ORDER: readonly LogFilterMode[] = ['all', 'issues'];
 
 export type DiagnosticLevel = 'info' | 'success' | 'warn' | 'error';
 
@@ -33,20 +41,23 @@ export function ResumeDiagnosticLogs({
   parsing,
   onClear,
 }: ResumeDiagnosticLogsProps) {
+  const baseId = useId();
   const [expanded, setExpanded] = useState(true);
-  const [filterMode, setFilterMode] = useState<'all' | 'issues'>('all');
+  const [filterMode, setFilterMode] = useState<LogFilterMode>('all');
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle');
   const scrollRef = useRef<HTMLDivElement>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const copyRequestIdRef = useRef(0);
   const isMountedRef = useRef(true);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  const issueLogs = logs.filter(
+  const safeLogs = Array.isArray(logs) ? logs : [];
+  const issueLogs = safeLogs.filter(
     (entry) => entry.level === 'error' || entry.level === 'warn'
   );
-  const visibleLogs = filterMode === 'issues' ? issueLogs : logs;
+  const visibleLogs = filterMode === 'issues' ? issueLogs : safeLogs;
 
-  const latest = logs[logs.length - 1];
+  const latest = safeLogs[safeLogs.length - 1];
   const statusLabel = parsing
     ? 'Parsing Active'
     : !latest
@@ -64,21 +75,27 @@ export function ResumeDiagnosticLogs({
     }
   };
 
+  const resetCopyState = () => {
+    copyRequestIdRef.current += 1;
+    clearCopyTimer();
+    setCopyState('idle');
+  };
+
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      copyRequestIdRef.current += 1;
       clearCopyTimer();
     };
   }, []);
 
   useEffect(() => {
-    if (logs.length === 0) {
-      clearCopyTimer();
-      setCopyState('idle');
+    if (safeLogs.length === 0) {
+      resetCopyState();
       setFilterMode('all');
     }
-  }, [logs.length]);
+  }, [safeLogs.length]);
 
   useEffect(() => {
     if (expanded && scrollRef.current) {
@@ -86,40 +103,107 @@ export function ResumeDiagnosticLogs({
     }
   }, [visibleLogs.length, expanded]);
 
+  const handleSelectFilter = (nextMode: LogFilterMode) => {
+    if (nextMode === filterMode) return;
+    resetCopyState();
+    setFilterMode(nextMode);
+  };
+
+  const handleClear = () => {
+    if (parsing) return;
+    resetCopyState();
+    setFilterMode('all');
+    onClear();
+  };
+
   const handleCopy = async () => {
     if (visibleLogs.length === 0) return;
     const text = visibleLogs
-      .map(
-        (l) =>
-          `[${l.timestamp}] [${l.level.toUpperCase()}] [${l.stage}] ${l.message}${l.detail ? ` — ${l.detail}` : ''}`
-      )
+      .map((l) => {
+        const level = typeof l.level === 'string' ? l.level.toUpperCase() : 'INFO';
+        const timestamp = typeof l.timestamp === 'string' ? l.timestamp : '';
+        const stage = typeof l.stage === 'string' ? l.stage : '';
+        const message = typeof l.message === 'string' ? l.message : '';
+        const detail =
+          typeof l.detail === 'string' && l.detail ? ` — ${l.detail}` : '';
+        return `[${timestamp}] [${level}] [${stage}] ${message}${detail}`;
+      })
       .join('\n');
+
+    const requestId = copyRequestIdRef.current + 1;
+    copyRequestIdRef.current = requestId;
     clearCopyTimer();
-    const result = await copyTextWithFallback(text);
-    if (!isMountedRef.current) return;
-    setCopyState(result.ok ? 'copied' : 'error');
+
+    let ok = false;
+    try {
+      const result = await copyTextWithFallback(text);
+      ok = Boolean(result.ok);
+    } catch {
+      ok = false;
+    }
+
+    if (!isMountedRef.current || copyRequestIdRef.current !== requestId) {
+      return;
+    }
+
+    setCopyState(ok ? 'copied' : 'error');
     copyTimerRef.current = window.setTimeout(() => {
       copyTimerRef.current = null;
-      if (isMountedRef.current) {
+      if (isMountedRef.current && copyRequestIdRef.current === requestId) {
         setCopyState('idle');
       }
     }, 2200);
   };
 
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    const order: Array<'all' | 'issues'> = ['all', 'issues'];
-    const currentIndex = order.indexOf(filterMode);
-    let nextIndex: number | null = null;
-    if (e.key === 'ArrowRight') nextIndex = (currentIndex + 1) % order.length;
-    else if (e.key === 'ArrowLeft')
-      nextIndex = (currentIndex - 1 + order.length) % order.length;
-    else if (e.key === 'Home') nextIndex = 0;
-    else if (e.key === 'End') nextIndex = order.length - 1;
+    if (
+      e.repeat ||
+      isComposingShortcutEvent(e.nativeEvent) ||
+      hasSystemModifierKey(e.nativeEvent)
+    ) {
+      return;
+    }
+
+    const mappedKey =
+      e.key === 'ArrowRight'
+        ? 'ArrowDown'
+        : e.key === 'ArrowLeft'
+          ? 'ArrowUp'
+          : e.key;
+
+    if (
+      mappedKey !== 'ArrowDown' &&
+      mappedKey !== 'ArrowUp' &&
+      mappedKey !== 'Home' &&
+      mappedKey !== 'End'
+    ) {
+      return;
+    }
+
+    const currentIndex = LOG_FILTER_ORDER.indexOf(filterMode);
+    const nextIndex = getNextMenuFocusIndex(
+      currentIndex,
+      mappedKey,
+      LOG_FILTER_ORDER.length
+    );
     if (nextIndex === null) return;
     e.preventDefault();
-    setFilterMode(order[nextIndex]);
+    handleSelectFilter(LOG_FILTER_ORDER[nextIndex]);
     tabRefs.current[nextIndex]?.focus();
   };
+
+  const panelId = `${baseId}-panel`;
+  const feedId = `${baseId}-feed`;
+  const allTabId = `${baseId}-tab-all`;
+  const issuesTabId = `${baseId}-tab-issues`;
+  const activeTabId = filterMode === 'issues' ? issuesTabId : allTabId;
+
+  const copyAnnouncement =
+    copyState === 'copied'
+      ? 'Diagnostic trace copied to clipboard.'
+      : copyState === 'error'
+        ? 'Could not copy diagnostic trace.'
+        : '';
 
   return (
     <section
@@ -130,6 +214,7 @@ export function ResumeDiagnosticLogs({
         <div className="flex items-center gap-2.5">
           <Terminal
             size={18}
+            aria-hidden="true"
             className="text-violet-700 dark:text-violet-400 shrink-0"
           />
           <div>
@@ -137,9 +222,11 @@ export function ResumeDiagnosticLogs({
               Upload Diagnostic Logs
             </h2>
             <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] tabular-nums mt-0.5">
-              Status: {statusLabel} · {logs.length} Event
-              {logs.length === 1 ? '' : 's'}
-              {issueLogs.length > 0 ? ` · ${issueLogs.length} Issue(s)` : ''}
+              Status: {statusLabel} · {safeLogs.length} Event
+              {safeLogs.length === 1 ? '' : 's'}
+              {issueLogs.length > 0
+                ? ` · ${issueLogs.length} Issue${issueLogs.length === 1 ? '' : 's'}`
+                : ''}
             </p>
           </div>
         </div>
@@ -148,17 +235,25 @@ export function ResumeDiagnosticLogs({
           type="button"
           onClick={() => setExpanded((prev) => !prev)}
           aria-expanded={expanded}
-          aria-controls="resume-diagnostic-logs-panel"
-          className="text-xs font-medium text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+          aria-controls={panelId}
+          className="rounded-md px-1 py-0.5 text-xs font-medium text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
         >
           <span>{expanded ? 'Collapse' : 'Expand'}</span>
-          {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          {expanded ? (
+            <ChevronUp size={14} aria-hidden="true" />
+          ) : (
+            <ChevronDown size={14} aria-hidden="true" />
+          )}
         </button>
       </div>
 
+      <span className="sr-only" role="status" aria-live="polite">
+        {copyAnnouncement}
+      </span>
+
       {expanded && (
-        <div id="resume-diagnostic-logs-panel" className="space-y-4">
-          {logs.length > 0 && (
+        <div id={panelId} className="space-y-4">
+          {safeLogs.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div
                 role="tablist"
@@ -170,31 +265,33 @@ export function ResumeDiagnosticLogs({
                   ref={(el) => {
                     tabRefs.current[0] = el;
                   }}
+                  id={allTabId}
                   type="button"
                   role="tab"
                   aria-selected={filterMode === 'all'}
-                  aria-controls="resume-diagnostic-logs-feed"
+                  aria-controls={feedId}
                   tabIndex={filterMode === 'all' ? 0 : -1}
-                  onClick={() => setFilterMode('all')}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer tabular-nums whitespace-nowrap ${
+                  onClick={() => handleSelectFilter('all')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer tabular-nums whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                     filterMode === 'all'
                       ? 'bg-white dark:bg-black text-[#140f1f] dark:text-white shadow-sm'
                       : 'text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white'
                   }`}
                 >
-                  All ({logs.length})
+                  All ({safeLogs.length})
                 </button>
                 <button
                   ref={(el) => {
                     tabRefs.current[1] = el;
                   }}
+                  id={issuesTabId}
                   type="button"
                   role="tab"
                   aria-selected={filterMode === 'issues'}
-                  aria-controls="resume-diagnostic-logs-feed"
+                  aria-controls={feedId}
                   tabIndex={filterMode === 'issues' ? 0 : -1}
-                  onClick={() => setFilterMode('issues')}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer tabular-nums whitespace-nowrap ${
+                  onClick={() => handleSelectFilter('issues')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer tabular-nums whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                     filterMode === 'issues'
                       ? 'bg-white dark:bg-black text-[#140f1f] dark:text-white shadow-sm'
                       : 'text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white'
@@ -209,7 +306,11 @@ export function ResumeDiagnosticLogs({
                   type="button"
                   onClick={handleCopy}
                   disabled={visibleLogs.length === 0}
-                  className="text-xs font-medium text-violet-700 dark:text-violet-300 hover:text-violet-900 dark:hover:text-white disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  className={`rounded-md px-1 py-0.5 text-xs font-medium disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
+                    copyState === 'error'
+                      ? 'text-rose-700 dark:text-rose-400 hover:text-rose-900 dark:hover:text-rose-300'
+                      : 'text-violet-700 dark:text-violet-300 hover:text-violet-900 dark:hover:text-white'
+                  }`}
                 >
                   <Copy size={13} aria-hidden="true" />
                   <span>
@@ -222,9 +323,9 @@ export function ResumeDiagnosticLogs({
                 </button>
                 <button
                   type="button"
-                  onClick={onClear}
+                  onClick={handleClear}
                   disabled={parsing}
-                  className="text-xs font-medium text-[#5a5170] dark:text-[#a69cbe] hover:text-rose-600 dark:hover:text-rose-400 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  className="rounded-md px-1 py-0.5 text-xs font-medium text-[#5a5170] dark:text-[#a69cbe] hover:text-rose-600 dark:hover:text-rose-400 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                 >
                   <Trash2 size={13} aria-hidden="true" />
                   <span>Clear</span>
@@ -234,15 +335,17 @@ export function ResumeDiagnosticLogs({
           )}
 
           <div
-            id="resume-diagnostic-logs-feed"
+            id={feedId}
             ref={scrollRef}
-            role={logs.length > 0 ? 'tabpanel' : undefined}
-            aria-live="polite"
-            className="max-h-60 overflow-y-auto rounded-xl bg-white dark:bg-black/80 border border-[#e4ddf5] dark:border-[#26193f] divide-y divide-[#e4ddf5]/70 dark:divide-[#26193f]/70"
+            role={safeLogs.length > 0 ? 'tabpanel' : undefined}
+            aria-labelledby={safeLogs.length > 0 ? activeTabId : undefined}
+            aria-live={parsing ? 'polite' : 'off'}
+            tabIndex={visibleLogs.length > 0 ? 0 : undefined}
+            className="max-h-60 overflow-y-auto rounded-xl bg-white dark:bg-black/80 border border-[#e4ddf5] dark:border-[#26193f] divide-y divide-[#e4ddf5]/70 dark:divide-[#26193f]/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
           >
             {visibleLogs.length === 0 ? (
               <div className="p-4 text-xs text-[#5a5170] dark:text-[#a69cbe] leading-relaxed">
-                {logs.length === 0
+                {safeLogs.length === 0
                   ? 'No upload events yet. Upload a PDF, DOCX, or TXT file above to inspect validation, signature checks, timing, and error traces.'
                   : 'No warnings or errors recorded in the current upload trace.'}
               </div>
@@ -257,21 +360,25 @@ export function ResumeDiagnosticLogs({
                       {entry.level === 'error' ? (
                         <AlertCircle
                           size={13}
+                          aria-hidden="true"
                           className="text-rose-600 dark:text-rose-400 shrink-0"
                         />
                       ) : entry.level === 'warn' ? (
                         <AlertTriangle
                           size={13}
+                          aria-hidden="true"
                           className="text-amber-600 dark:text-amber-400 shrink-0"
                         />
                       ) : entry.level === 'success' ? (
                         <CheckCircle2
                           size={13}
+                          aria-hidden="true"
                           className="text-emerald-600 dark:text-emerald-400 shrink-0"
                         />
                       ) : (
                         <Terminal
                           size={13}
+                          aria-hidden="true"
                           className="text-violet-700 dark:text-violet-400 shrink-0"
                         />
                       )}
@@ -280,7 +387,10 @@ export function ResumeDiagnosticLogs({
                       </span>
                     </div>
                     <span className="font-mono text-[11px] text-[#5a5170] dark:text-[#a69cbe] tabular-nums shrink-0">
-                      {entry.level.toUpperCase()} · {entry.timestamp}
+                      {(typeof entry.level === 'string'
+                        ? entry.level.toUpperCase()
+                        : 'INFO')}{' '}
+                      · {entry.timestamp}
                     </span>
                   </div>
                   <p className="text-[#362f47] dark:text-[#d8d0ea] leading-relaxed">
