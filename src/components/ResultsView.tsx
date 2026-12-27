@@ -19,6 +19,11 @@ import {
   sleepWithAbort,
 } from '../lib/evaluationCache';
 import {
+  getNextMenuFocusIndex,
+  hasSystemModifierKey,
+  isComposingShortcutEvent,
+} from '../lib/keyboardShortcuts';
+import {
   RefreshCcw,
   Target,
   MessageCircle,
@@ -219,8 +224,13 @@ export function ResultsView({
   const evaluationRef = useRef<EvaluationResult | null>(evaluation);
   evaluationRef.current = evaluation;
   const exportResetTimerRef = useRef<number | null>(null);
+  const isDownloadingRef = useRef(false);
   const isMountedRef = useRef(true);
   const isCooldownErrorRef = useRef(false);
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const onSaveScoreRef = useRef(onSaveScore);
+  onSaveScoreRef.current = onSaveScore;
 
   const cacheKey = buildEvaluationCacheKey(session.id, session.history.length);
   const lastCacheKeyRef = useRef(cacheKey);
@@ -236,6 +246,7 @@ export function ResultsView({
     return () => {
       if (exportResetTimerRef.current !== null) {
         window.clearTimeout(exportResetTimerRef.current);
+        exportResetTimerRef.current = null;
       }
     };
   }, []);
@@ -256,17 +267,28 @@ export function ResultsView({
   useEffect(() => {
     if (lastCacheKeyRef.current === cacheKey) return;
     lastCacheKeyRef.current = cacheKey;
+    activeAbortRef.current?.abort();
+    activeAbortRef.current = null;
+    requestIdRef.current += 1;
+    if (exportResetTimerRef.current !== null) {
+      window.clearTimeout(exportResetTimerRef.current);
+      exportResetTimerRef.current = null;
+    }
+    isDownloadingRef.current = false;
     savedModeRef.current = 'none';
     isCooldownErrorRef.current = false;
     setEvaluation(null);
     setEvaluationError(null);
     setActiveTab('scorecard');
     setExpandedReviewIdx(0);
+    setDownloading(false);
     setExportStatus('idle');
   }, [cacheKey]);
 
   const fetchEvaluation = useCallback(
     async (forceRefresh = false) => {
+      const activeSession = sessionRef.current;
+      const saveScore = onSaveScoreRef.current;
       if (!forceRefresh) {
         const cached = getCachedEvaluation(cacheKey);
         if (cached) {
@@ -278,14 +300,19 @@ export function ResultsView({
           isCooldownErrorRef.current = false;
           setEvaluationError(null);
           setLoading(false);
+          const isCachedFallback = Boolean(normalizedCached.fallback);
           if (
-            onSaveScore &&
+            saveScore &&
             hasCandidateAnswers &&
-            isValidEvaluationScore(normalizedCached) &&
-            savedModeRef.current !== 'live'
+            isValidEvaluationScore(normalizedCached)
           ) {
-            savedModeRef.current = 'live';
-            onSaveScore(normalizedCached);
+            if (!isCachedFallback && savedModeRef.current !== 'live') {
+              savedModeRef.current = 'live';
+              saveScore(normalizedCached);
+            } else if (isCachedFallback && savedModeRef.current === 'none') {
+              savedModeRef.current = 'fallback';
+              saveScore(normalizedCached);
+            }
           }
           return;
         }
@@ -330,15 +357,15 @@ export function ResultsView({
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                company: session.company,
-                role: session.role,
-                type: session.type,
-                difficulty: session.difficulty,
-                experience: session.experience ?? 3,
-                finalTier: session.finalTier,
-                peakTier: session.peakTier,
-                resumeProfile: session.resumeProfile || null,
-                history: session.history,
+                company: activeSession.company,
+                role: activeSession.role,
+                type: activeSession.type,
+                difficulty: activeSession.difficulty,
+                experience: activeSession.experience ?? 3,
+                finalTier: activeSession.finalTier,
+                peakTier: activeSession.peakTier,
+                resumeProfile: activeSession.resumeProfile || null,
+                history: activeSession.history,
               }),
               signal: controller.signal,
             });
@@ -432,17 +459,18 @@ export function ResultsView({
         isCooldownErrorRef.current = false;
         setEvaluationError(null);
         const isFallbackResponse = Boolean(normalizedData.fallback);
+        const currentSaveScore = onSaveScoreRef.current;
         if (
-          onSaveScore &&
+          currentSaveScore &&
           hasCandidateAnswers &&
           isValidEvaluationScore(normalizedData)
         ) {
           if (!isFallbackResponse && savedModeRef.current !== 'live') {
             savedModeRef.current = 'live';
-            onSaveScore(normalizedData);
+            currentSaveScore(normalizedData);
           } else if (isFallbackResponse && savedModeRef.current === 'none') {
             savedModeRef.current = 'fallback';
-            onSaveScore(normalizedData);
+            currentSaveScore(normalizedData);
           }
         }
       } catch (e: unknown) {
@@ -467,7 +495,7 @@ export function ResultsView({
         }
       }
     },
-    [session, onSaveScore, hasCandidateAnswers, cacheKey]
+    [hasCandidateAnswers, cacheKey]
   );
 
   useEffect(() => {
@@ -482,8 +510,15 @@ export function ResultsView({
 
   if (loading) {
     return (
-      <div className="flex flex-col items-center justify-center min-h-[60vh] gap-5">
-        <div className="w-11 h-11 border-2 border-violet-500/20 border-t-violet-600 dark:border-t-violet-400 rounded-full animate-spin" />
+      <div
+        role="status"
+        aria-live="polite"
+        className="flex flex-col items-center justify-center min-h-[60vh] gap-5"
+      >
+        <div
+          aria-hidden="true"
+          className="w-11 h-11 border-2 border-violet-500/20 border-t-violet-600 dark:border-t-violet-400 rounded-full animate-spin"
+        />
         <div className="text-lg font-semibold text-[#140f1f] dark:text-white">
           Generating Executive Interview Scorecard...
         </div>
@@ -502,7 +537,7 @@ export function ResultsView({
           className="amoled-surface rounded-2xl p-6 sm:p-8 border border-amber-500/40 space-y-5"
         >
           <div className="flex items-start gap-3 text-amber-800 dark:text-amber-300">
-            <AlertTriangle size={22} className="shrink-0 mt-0.5" />
+            <AlertTriangle size={22} aria-hidden="true" className="shrink-0 mt-0.5" />
             <div className="space-y-1.5">
               <h1 className="text-lg font-bold text-[#140f1f] dark:text-white">
                 Executive Scorecard Unavailable
@@ -520,7 +555,7 @@ export function ResultsView({
               onClick={() => void fetchEvaluation(true)}
               className="px-4 py-2.5 rounded-xl amoled-btn-primary text-white text-xs font-semibold flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
-              <RefreshCcw size={14} />
+              <RefreshCcw size={14} aria-hidden="true" />
               <span>
                 {cooldownSeconds > 0
                   ? `Retry in ${cooldownSeconds}s`
@@ -539,7 +574,7 @@ export function ResultsView({
               onClick={onDashboard}
               className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#5a5170] dark:text-[#a69cbe] flex items-center gap-1.5 cursor-pointer"
             >
-              <ArrowLeft size={14} />
+              <ArrowLeft size={14} aria-hidden="true" />
               <span>Dashboard</span>
             </button>
           </div>
@@ -618,13 +653,21 @@ export function ResultsView({
   })();
 
   const handleDownloadPDF = async () => {
-    if (downloading) return;
+    if (isDownloadingRef.current) return;
+    isDownloadingRef.current = true;
+    const startedCacheKey = cacheKey;
     try {
       setDownloading(true);
       setExportStatus('idle');
       const { downloadEvaluationSummaryPdf } = await import(
         '../lib/pdfEvaluationExport'
       );
+      if (
+        !isMountedRef.current ||
+        lastCacheKeyRef.current !== startedCacheKey
+      ) {
+        return;
+      }
       downloadEvaluationSummaryPdf({
         session,
         evaluation,
@@ -632,23 +675,41 @@ export function ResultsView({
         questionReviews,
         tierDisplay,
       });
-      if (!isMountedRef.current) return;
+      if (
+        !isMountedRef.current ||
+        lastCacheKeyRef.current !== startedCacheKey
+      ) {
+        return;
+      }
       setExportStatus('success');
       if (exportResetTimerRef.current !== null) {
         window.clearTimeout(exportResetTimerRef.current);
       }
       exportResetTimerRef.current = window.setTimeout(() => {
-        if (isMountedRef.current) {
+        exportResetTimerRef.current = null;
+        if (
+          isMountedRef.current &&
+          lastCacheKeyRef.current === startedCacheKey
+        ) {
           setExportStatus('idle');
         }
       }, 3000);
     } catch (error) {
       console.error('Failed to export PDF summary', error);
-      if (isMountedRef.current) {
+      if (
+        isMountedRef.current &&
+        lastCacheKeyRef.current === startedCacheKey
+      ) {
         setExportStatus('error');
       }
     } finally {
-      if (isMountedRef.current) {
+      if (lastCacheKeyRef.current === startedCacheKey) {
+        isDownloadingRef.current = false;
+      }
+      if (
+        isMountedRef.current &&
+        lastCacheKeyRef.current === startedCacheKey
+      ) {
         setDownloading(false);
       }
     }
@@ -666,7 +727,7 @@ export function ResultsView({
           className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
         >
           <div className="flex items-start gap-3 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
-            <AlertTriangle size={16} className="shrink-0 mt-0.5 text-amber-700 dark:text-amber-300" />
+            <AlertTriangle size={16} aria-hidden="true" className="shrink-0 mt-0.5 text-amber-700 dark:text-amber-300" />
             <div>
               {evaluationError ||
                 evaluation.warning ||
@@ -682,7 +743,7 @@ export function ResultsView({
               onClick={() => void fetchEvaluation(true)}
               className="px-3.5 py-2 rounded-xl bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border border-amber-500/50 text-xs font-semibold text-amber-900 dark:text-amber-200 flex items-center gap-1.5 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
             >
-              <RefreshCcw size={13} />
+              <RefreshCcw size={13} aria-hidden="true" />
               <span>
                 {cooldownSeconds > 0
                   ? `Wait ${cooldownSeconds}s`
@@ -703,7 +764,8 @@ export function ResultsView({
               <span>{session.role}</span>
               <span aria-hidden="true">·</span>
               <span>{session.type}</span>
-              {session.experience !== undefined && (
+              {typeof session.experience === 'number' &&
+                Number.isFinite(session.experience) && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="font-mono tabular-nums">
@@ -734,7 +796,7 @@ export function ResultsView({
             <div
               className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-semibold ${verdictColor}`}
             >
-              <Award size={14} />
+              <Award size={14} aria-hidden="true" />
               <span>Hire Readiness: {evaluation.crackProbability}</span>
             </div>
           </div>
@@ -759,15 +821,26 @@ export function ResultsView({
             role="tablist"
             aria-label="Interview summary views"
             onKeyDown={(e) => {
+              if (
+                isComposingShortcutEvent(e.nativeEvent) ||
+                e.repeat ||
+                hasSystemModifierKey(e.nativeEvent)
+              ) {
+                return;
+              }
               const order: SummaryTab[] = ['scorecard', 'qa', 'roadmap'];
-              const currentIdx = order.indexOf(activeTab);
-              let nextIdx = -1;
-              if (e.key === 'ArrowRight') nextIdx = (currentIdx + 1) % order.length;
-              else if (e.key === 'ArrowLeft')
-                nextIdx = (currentIdx - 1 + order.length) % order.length;
-              else if (e.key === 'Home') nextIdx = 0;
-              else if (e.key === 'End') nextIdx = order.length - 1;
-              if (nextIdx !== -1) {
+              const mappedKey =
+                e.key === 'ArrowRight'
+                  ? 'ArrowDown'
+                  : e.key === 'ArrowLeft'
+                    ? 'ArrowUp'
+                    : e.key;
+              const nextIdx = getNextMenuFocusIndex(
+                order.indexOf(activeTab),
+                mappedKey,
+                order.length
+              );
+              if (nextIdx !== null) {
                 e.preventDefault();
                 setActiveTab(order[nextIdx]);
                 const tabs = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
@@ -790,7 +863,7 @@ export function ResultsView({
                   : 'text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white'
               }`}
             >
-              <BarChart3 size={14} />
+              <BarChart3 size={14} aria-hidden="true" />
               <span>Executive Scorecard</span>
             </button>
 
@@ -808,7 +881,7 @@ export function ResultsView({
                   : 'text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white'
               }`}
             >
-              <MessageCircle size={14} />
+              <MessageCircle size={14} aria-hidden="true" />
               <span>Q&amp;A Breakdown ({questionReviews.length})</span>
             </button>
 
@@ -826,19 +899,28 @@ export function ResultsView({
                   : 'text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white'
               }`}
             >
-              <ListChecks size={14} />
+              <ListChecks size={14} aria-hidden="true" />
               <span>Action Plan &amp; Deep Dive</span>
             </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <span role="status" aria-live="polite" className="sr-only">
+              {downloading
+                ? 'Generating PDF summary'
+                : exportStatus === 'success'
+                  ? 'PDF summary saved'
+                  : exportStatus === 'error'
+                    ? 'PDF export failed'
+                    : ''}
+            </span>
             <button
               type="button"
               onClick={handleDownloadPDF}
               disabled={downloading}
+              aria-busy={downloading}
               title="Export complete scorecard, competency metrics, Q&A breakdown, and action plan as a formatted PDF"
-              aria-label="Export comprehensive evaluation summary as PDF"
-              className={`px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
+              className={`px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                 exportStatus === 'success'
                   ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
                   : exportStatus === 'error'
@@ -847,13 +929,13 @@ export function ResultsView({
               }`}
             >
               {downloading ? (
-                <Loader2 size={14} className="animate-spin" />
+                <Loader2 size={14} aria-hidden="true" className="animate-spin" />
               ) : exportStatus === 'success' ? (
-                <CheckCircle2 size={14} />
+                <CheckCircle2 size={14} aria-hidden="true" />
               ) : exportStatus === 'error' ? (
-                <AlertTriangle size={14} />
+                <AlertTriangle size={14} aria-hidden="true" />
               ) : (
-                <Download size={14} />
+                <Download size={14} aria-hidden="true" />
               )}
               <span>
                 {downloading
@@ -870,7 +952,7 @@ export function ResultsView({
               onClick={onRetake}
               className="px-3.5 py-2 rounded-xl bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#140f1f] dark:text-white flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              <RefreshCcw size={14} />
+              <RefreshCcw size={14} aria-hidden="true" />
               <span>New Session</span>
             </button>
             <button
@@ -878,7 +960,7 @@ export function ResultsView({
               onClick={onDashboard}
               className="px-3.5 py-2 rounded-xl bg-violet-600/12 hover:bg-violet-600/20 border border-violet-500/40 text-xs font-semibold text-violet-700 dark:text-violet-300 flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              <ArrowLeft size={14} />
+              <ArrowLeft size={14} aria-hidden="true" />
               <span>Dashboard</span>
             </button>
           </div>
@@ -919,7 +1001,7 @@ export function ResultsView({
           <div className="lg:col-span-5 space-y-6">
             <div className="amoled-surface rounded-2xl p-6 space-y-3">
               <div className="flex items-center gap-2 text-violet-700 dark:text-violet-400">
-                <Target size={18} />
+                <Target size={18} aria-hidden="true" />
                 <h2 className="text-base font-bold text-[#140f1f] dark:text-white">
                   Executive Takeaway
                 </h2>
@@ -932,7 +1014,7 @@ export function ResultsView({
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-4">
               <div className="amoled-surface rounded-2xl p-5 space-y-2">
                 <div className="flex items-center gap-2 text-purple-700 dark:text-purple-400 text-sm font-semibold">
-                  <MessageCircle size={16} />
+                  <MessageCircle size={16} aria-hidden="true" />
                   <span>Communication</span>
                 </div>
                 <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] leading-relaxed">
@@ -941,7 +1023,7 @@ export function ResultsView({
               </div>
               <div className="amoled-surface rounded-2xl p-5 space-y-2">
                 <div className="flex items-center gap-2 text-violet-700 dark:text-violet-400 text-sm font-semibold">
-                  <Code2 size={16} />
+                  <Code2 size={16} aria-hidden="true" />
                   <span>Technical Accuracy</span>
                 </div>
                 <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] leading-relaxed">
@@ -991,8 +1073,10 @@ export function ResultsView({
                   className="amoled-surface rounded-2xl overflow-hidden"
                 >
                   <button
+                    id={`qa-trigger-${idx}`}
                     type="button"
                     aria-expanded={isOpen}
+                    aria-controls={`qa-panel-${idx}`}
                     onClick={() =>
                       setExpandedReviewIdx(isOpen ? null : idx)
                     }
@@ -1018,15 +1102,20 @@ export function ResultsView({
                     </div>
                     <div className="text-[#5a5170] dark:text-[#a69cbe] shrink-0 pt-1">
                       {isOpen ? (
-                        <ChevronUp size={18} />
+                        <ChevronUp size={18} aria-hidden="true" />
                       ) : (
-                        <ChevronDown size={18} />
+                        <ChevronDown size={18} aria-hidden="true" />
                       )}
                     </div>
                   </button>
 
                   {isOpen && (
-                    <div className="px-5 pb-6 pt-3 border-t border-[#e4ddf5] dark:border-[#26193f] space-y-4 text-sm">
+                    <div
+                      id={`qa-panel-${idx}`}
+                      role="region"
+                      aria-labelledby={`qa-trigger-${idx}`}
+                      className="px-5 pb-6 pt-3 border-t border-[#e4ddf5] dark:border-[#26193f] space-y-4 text-sm"
+                    >
                       <div className="bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl p-4 space-y-1">
                         <div className="text-xs font-semibold text-[#5a5170] dark:text-[#a69cbe]">
                           Your Response
@@ -1039,7 +1128,7 @@ export function ResultsView({
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div className="bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl p-4 space-y-1.5">
                           <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-700 dark:text-amber-400">
-                            <AlertTriangle size={14} />
+                            <AlertTriangle size={14} aria-hidden="true" />
                             <span>Interviewer Critique</span>
                           </div>
                           <p className="text-xs sm:text-sm text-[#362f47] dark:text-[#d8d0ea] leading-relaxed">
@@ -1049,7 +1138,7 @@ export function ResultsView({
 
                         <div className="bg-[#f3effb] dark:bg-[#120b1f] border border-violet-300 dark:border-violet-500/35 rounded-xl p-4 space-y-1.5">
                           <div className="flex items-center gap-1.5 text-xs font-semibold text-violet-700 dark:text-violet-300">
-                            <CheckCircle2 size={14} />
+                            <CheckCircle2 size={14} aria-hidden="true" />
                             <span>Ideal Benchmark Answer</span>
                           </div>
                           <p className="text-xs sm:text-sm text-[#24173d] dark:text-violet-100 leading-relaxed">
@@ -1077,7 +1166,7 @@ export function ResultsView({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="amoled-surface rounded-2xl p-6 space-y-4">
               <h2 className="text-base font-bold text-[#140f1f] dark:text-white flex items-center gap-2">
-                <AlertTriangle size={17} className="text-amber-700 dark:text-amber-400" />
+                <AlertTriangle size={17} aria-hidden="true" className="text-amber-700 dark:text-amber-400" />
                 <span>Priority Improvements</span>
               </h2>
               {(evaluation.improvements || []).length > 0 ? (
@@ -1103,7 +1192,7 @@ export function ResultsView({
 
             <div className="amoled-surface rounded-2xl p-6 space-y-4">
               <h2 className="text-base font-bold text-[#140f1f] dark:text-white flex items-center gap-2">
-                <BookOpen size={17} className="text-violet-700 dark:text-violet-400" />
+                <BookOpen size={17} aria-hidden="true" className="text-violet-700 dark:text-violet-400" />
                 <span>Targeted Study Topics</span>
               </h2>
               {(evaluation.studyTopics || []).length > 0 ? (
@@ -1130,13 +1219,13 @@ export function ResultsView({
 
           <div className="amoled-surface rounded-2xl p-6 md:p-8 space-y-4">
             <div className="flex items-center gap-2.5 pb-3 border-b border-[#e4ddf5] dark:border-[#26193f]">
-              <Target className="text-violet-700 dark:text-violet-400" size={20} />
+              <Target aria-hidden="true" className="text-violet-700 dark:text-violet-400" size={20} />
               <h2 className="text-lg font-bold text-[#140f1f] dark:text-white">
                 Comprehensive Deep-Dive Analysis
               </h2>
             </div>
             <div className="space-y-3 text-sm text-[#362f47] dark:text-[#d8d0ea] leading-relaxed">
-              {evaluation.deepDive ? (
+              {typeof evaluation.deepDive === 'string' && evaluation.deepDive.trim() ? (
                 evaluation.deepDive
                   .split('\n')
                   .map((paragraph: string, idx: number) =>
