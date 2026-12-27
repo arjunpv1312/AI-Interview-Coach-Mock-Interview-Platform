@@ -70,6 +70,7 @@ export function AuthView({
   const [success, setSuccess] = useState('');
   const forgotTimerRef = useRef<number | null>(null);
   const activeTimersRef = useRef<Set<number>>(new Set());
+  const isSubmittingRef = useRef(false);
   const isMountedRef = useRef(true);
 
   const clearForgotTimer = () => {
@@ -139,7 +140,8 @@ export function AuthView({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (loadingAction !== null) return;
+    if (isSubmittingRef.current || loadingAction !== null) return;
+    clearForgotTimer();
     setError('');
     setSuccess('');
 
@@ -156,6 +158,7 @@ export function AuthView({
     }
 
     const trimmedEmail = validation.email;
+    isSubmittingRef.current = true;
     setLoadingAction('submit');
 
     try {
@@ -236,6 +239,7 @@ export function AuthView({
         setError('Encryption vault error while processing credentials.');
       }
     } finally {
+      isSubmittingRef.current = false;
       if (isMountedRef.current) {
         setLoadingAction(null);
       }
@@ -243,9 +247,11 @@ export function AuthView({
   };
 
   const handleInstantGuest = async () => {
-    if (loadingAction !== null) return;
+    if (isSubmittingRef.current || loadingAction !== null) return;
+    clearForgotTimer();
     setError('');
     setSuccess('');
+    isSubmittingRef.current = true;
     setLoadingAction('guest');
     try {
       const guestUser: User = {
@@ -275,6 +281,7 @@ export function AuthView({
         setError('Could not initialize encrypted demo vault.');
       }
     } finally {
+      isSubmittingRef.current = false;
       if (isMountedRef.current) {
         setLoadingAction(null);
       }
@@ -282,9 +289,11 @@ export function AuthView({
   };
 
   const handleFederatedQuickConnect = async (provider: 'google' | 'github') => {
-    if (loadingAction !== null) return;
+    if (isSubmittingRef.current || loadingAction !== null) return;
+    clearForgotTimer();
     setError('');
     setSuccess('');
+    isSubmittingRef.current = true;
     setLoadingAction(provider);
     try {
       const providerEmail =
@@ -318,6 +327,7 @@ export function AuthView({
         setError('Could not establish encrypted quick-connect profile.');
       }
     } finally {
+      isSubmittingRef.current = false;
       if (isMountedRef.current) {
         setLoadingAction(null);
       }
@@ -353,7 +363,7 @@ export function AuthView({
               transition={{ duration: 0.5, repeat: Infinity }}
               className="w-16 h-16 rounded-2xl bg-violet-600/15 border border-violet-500/50 flex items-center justify-center text-violet-700 dark:text-violet-300"
             >
-              <ShieldCheck size={32} />
+              <ShieldCheck size={32} aria-hidden="true" />
             </motion.div>
             <div className="text-sm font-bold text-[#140f1f] dark:text-white tracking-tight">
               InterviewCoach Vault Unlock
@@ -385,9 +395,13 @@ export function AuthView({
                 ? 'Switch to White Light Mode'
                 : 'Switch to Black Dark Mode'
             }
-            className="px-3 py-1.5 rounded-lg border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-[#08050f] text-xs font-semibold text-[#362f47] dark:text-[#d8d0ea] hover:border-violet-500 flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-1.5 rounded-lg border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-[#08050f] text-xs font-semibold text-[#362f47] dark:text-[#d8d0ea] hover:border-violet-500 flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
           >
-            {colorMode === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+            {colorMode === 'dark' ? (
+              <Sun size={14} aria-hidden="true" />
+            ) : (
+              <Moon size={14} aria-hidden="true" />
+            )}
             <span>{colorMode === 'dark' ? 'White Mode' : 'Dark Mode'}</span>
           </button>
         </div>
@@ -422,7 +436,7 @@ export function AuthView({
             <div className="flex items-center justify-between border-b border-[#e4ddf5] dark:border-[#26193f] pb-4 relative">
               <div className="flex items-center gap-3">
                 <div className="w-9 h-9 rounded-lg bg-violet-100 dark:bg-violet-600/20 border border-violet-300 dark:border-violet-500/35 flex items-center justify-center text-violet-700 dark:text-violet-400">
-                  <Mic size={18} />
+                  <Mic size={18} aria-hidden="true" />
                 </div>
                 <div>
                   <div className="text-sm font-semibold text-[#140f1f] dark:text-white">
@@ -449,6 +463,7 @@ export function AuthView({
                   <div className="flex items-center gap-1.5 text-xs text-[#5a5170] dark:text-[#a69cbe] mb-1">
                     <FileText
                       size={13}
+                      aria-hidden="true"
                       className="text-violet-700 dark:text-violet-400"
                     />
                     <span>Resume Hook</span>
@@ -461,6 +476,7 @@ export function AuthView({
                   <div className="flex items-center gap-1.5 text-xs text-[#5a5170] dark:text-[#a69cbe] mb-1">
                     <BarChart3
                       size={13}
+                      aria-hidden="true"
                       className="text-purple-700 dark:text-purple-400"
                     />
                     <span>Depth Score</span>
@@ -473,6 +489,7 @@ export function AuthView({
                   <div className="flex items-center gap-1.5 text-xs text-[#5a5170] dark:text-[#a69cbe] mb-1">
                     <ShieldCheck
                       size={13}
+                      aria-hidden="true"
                       className="text-emerald-700 dark:text-emerald-400"
                     />
                     <span>Vault Cipher</span>
@@ -489,6 +506,7 @@ export function AuthView({
             <div className="flex items-center gap-2">
               <CheckCircle2
                 size={15}
+                aria-hidden="true"
                 className="text-violet-700 dark:text-violet-400 shrink-0"
               />
               <span>AES-256-GCM Vault</span>
@@ -496,6 +514,7 @@ export function AuthView({
             <div className="flex items-center gap-2">
               <CheckCircle2
                 size={15}
+                aria-hidden="true"
                 className="text-violet-700 dark:text-violet-400 shrink-0"
               />
               <span>PBKDF2-SHA-256 Auth</span>
@@ -503,6 +522,7 @@ export function AuthView({
             <div className="flex items-center gap-2">
               <CheckCircle2
                 size={15}
+                aria-hidden="true"
                 className="text-violet-700 dark:text-violet-400 shrink-0"
               />
               <span>Zero Server Retention</span>
@@ -511,7 +531,11 @@ export function AuthView({
         </motion.div>
 
         <div className="text-xs text-[#5a5170] dark:text-[#a69cbe] flex items-center gap-2">
-          <Lock size={12} className="text-violet-700 dark:text-violet-400" />
+          <Lock
+            size={12}
+            aria-hidden="true"
+            className="text-violet-700 dark:text-violet-400"
+          />
           <span>End-to-End Encrypted Local Vault</span>
           <span aria-hidden="true">·</span>
           <span>15m Inactivity Auto-Lock</span>
@@ -538,9 +562,18 @@ export function AuthView({
             <button
               type="button"
               onClick={onToggleColorMode}
-              className="px-3 py-1.5 rounded-lg border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black text-xs font-semibold text-[#362f47] dark:text-[#d8d0ea] flex items-center gap-1.5 cursor-pointer"
+              aria-label={
+                colorMode === 'dark'
+                  ? 'Switch to White Light Mode'
+                  : 'Switch to Black Dark Mode'
+              }
+              className="px-3 py-1.5 rounded-lg border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black text-xs font-semibold text-[#362f47] dark:text-[#d8d0ea] hover:border-violet-500 flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
             >
-              {colorMode === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+              {colorMode === 'dark' ? (
+                <Sun size={14} aria-hidden="true" />
+              ) : (
+                <Moon size={14} aria-hidden="true" />
+              )}
               <span>{colorMode === 'dark' ? 'White Mode' : 'Dark Mode'}</span>
             </button>
           </div>
@@ -567,7 +600,11 @@ export function AuthView({
               role="alert"
               className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-800 dark:text-amber-300 text-xs flex items-start gap-2.5"
             >
-              <AlertCircle size={15} className="shrink-0 mt-0.5" />
+              <AlertCircle
+                size={15}
+                aria-hidden="true"
+                className="shrink-0 mt-0.5"
+              />
               <span className="leading-relaxed">{storageWarning}</span>
             </div>
           )}
@@ -580,6 +617,7 @@ export function AuthView({
               <div className="flex items-start gap-2.5">
                 <Lock
                   size={15}
+                  aria-hidden="true"
                   className="text-violet-700 dark:text-violet-400 shrink-0 mt-0.5"
                 />
                 <span className="leading-relaxed">{lockNotice}</span>
@@ -588,7 +626,7 @@ export function AuthView({
                 <button
                   type="button"
                   onClick={onDismissLockNotice}
-                  className="text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white text-xs font-semibold shrink-0 cursor-pointer"
+                  className="rounded px-1 text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white text-xs font-semibold shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                 >
                   Dismiss
                 </button>
@@ -602,18 +640,23 @@ export function AuthView({
                 type="button"
                 onClick={handleInstantGuest}
                 disabled={loadingAction !== null}
-                className="w-full py-3 px-4 rounded-xl amoled-btn-primary text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all disabled:opacity-60 cursor-pointer"
+                aria-busy={loadingAction === 'guest'}
+                className="w-full py-3 px-4 rounded-xl amoled-btn-primary text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 focus-visible:ring-offset-[#faf8ff] dark:focus-visible:ring-offset-[#08050f]"
               >
                 {loadingAction === 'guest' ? (
                   <>
-                    <Loader2 size={17} className="animate-spin" />
+                    <Loader2
+                      size={17}
+                      aria-hidden="true"
+                      className="animate-spin"
+                    />
                     <span>Unlocking Encrypted Demo Vault...</span>
                   </>
                 ) : (
                   <>
-                    <Zap size={17} />
+                    <Zap size={17} aria-hidden="true" />
                     <span>Instant Local Demo Profile</span>
-                    <ArrowRight size={15} />
+                    <ArrowRight size={15} aria-hidden="true" />
                   </>
                 )}
               </button>
@@ -623,16 +666,21 @@ export function AuthView({
                   type="button"
                   onClick={() => handleFederatedQuickConnect('google')}
                   disabled={loadingAction !== null}
+                  aria-busy={loadingAction === 'google'}
                   title="Local browser persona (no external OAuth)"
-                  className="py-2.5 px-3 rounded-xl bg-white dark:bg-[#120b1f] hover:bg-[#f3effb] dark:hover:bg-[#1b112e] border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500/50 text-[#140f1f] dark:text-[#e9e4f5] text-xs font-semibold flex items-center justify-center gap-2 transition-all disabled:opacity-60 cursor-pointer"
+                  className="py-2.5 px-3 rounded-xl bg-white dark:bg-[#120b1f] hover:bg-[#f3effb] dark:hover:bg-[#1b112e] border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500/50 text-[#140f1f] dark:text-[#e9e4f5] text-xs font-semibold flex items-center justify-center gap-2 transition-all disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                 >
                   {loadingAction === 'google' ? (
                     <Loader2
                       size={15}
+                      aria-hidden="true"
                       className="animate-spin text-violet-600 dark:text-violet-400"
                     />
                   ) : (
-                    <span className="w-4 h-4 rounded-full bg-violet-700 text-white text-[10px] font-bold flex items-center justify-center">
+                    <span
+                      aria-hidden="true"
+                      className="w-4 h-4 rounded-full bg-violet-700 text-white text-[10px] font-bold flex items-center justify-center"
+                    >
                       J
                     </span>
                   )}
@@ -643,16 +691,21 @@ export function AuthView({
                   type="button"
                   onClick={() => handleFederatedQuickConnect('github')}
                   disabled={loadingAction !== null}
+                  aria-busy={loadingAction === 'github'}
                   title="Local browser persona (no external OAuth)"
-                  className="py-2.5 px-3 rounded-xl bg-white dark:bg-[#120b1f] hover:bg-[#f3effb] dark:hover:bg-[#1b112e] border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500/50 text-[#140f1f] dark:text-[#e9e4f5] text-xs font-semibold flex items-center justify-center gap-2 transition-all disabled:opacity-60 cursor-pointer"
+                  className="py-2.5 px-3 rounded-xl bg-white dark:bg-[#120b1f] hover:bg-[#f3effb] dark:hover:bg-[#1b112e] border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500/50 text-[#140f1f] dark:text-[#e9e4f5] text-xs font-semibold flex items-center justify-center gap-2 transition-all disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                 >
                   {loadingAction === 'github' ? (
                     <Loader2
                       size={15}
+                      aria-hidden="true"
                       className="animate-spin text-violet-600 dark:text-violet-400"
                     />
                   ) : (
-                    <span className="w-4 h-4 rounded-full bg-purple-700 text-white text-[10px] font-bold flex items-center justify-center">
+                    <span
+                      aria-hidden="true"
+                      className="w-4 h-4 rounded-full bg-purple-700 text-white text-[10px] font-bold flex items-center justify-center"
+                    >
                       S
                     </span>
                   )}
@@ -679,7 +732,7 @@ export function AuthView({
                 role="alert"
                 className="p-3.5 bg-rose-500/10 border border-rose-500/40 rounded-xl flex items-center gap-2.5 text-rose-700 dark:text-rose-300 text-xs font-medium"
               >
-                <AlertCircle size={16} className="shrink-0" />
+                <AlertCircle size={16} aria-hidden="true" className="shrink-0" />
                 <p>{error}</p>
               </div>
             )}
@@ -689,13 +742,17 @@ export function AuthView({
                 role="status"
                 className="p-3.5 bg-emerald-500/10 border border-emerald-500/40 rounded-xl flex items-center gap-2.5 text-emerald-700 dark:text-emerald-300 text-xs font-medium"
               >
-                <CheckCircle2 size={16} className="shrink-0" />
+                <CheckCircle2 size={16} aria-hidden="true" className="shrink-0" />
                 <p>{success}</p>
               </div>
             )}
           </div>
 
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form
+            onSubmit={handleSubmit}
+            aria-busy={loadingAction === 'submit'}
+            className="space-y-4"
+          >
             {!isLogin && !isForgotPassword && (
               <div>
                 <label
@@ -749,13 +806,16 @@ export function AuthView({
                   {isLogin && (
                     <button
                       type="button"
+                      disabled={loadingAction !== null}
                       onClick={() => {
                         clearForgotTimer();
                         setIsForgotPassword(true);
+                        setShowPassword(false);
+                        setShowConfirmPassword(false);
                         setError('');
                         setSuccess('');
                       }}
-                      className="text-xs text-violet-700 dark:text-violet-400 hover:text-violet-600 dark:hover:text-violet-300 transition-colors cursor-pointer"
+                      className="rounded px-1 text-xs text-violet-700 dark:text-violet-400 hover:text-violet-600 dark:hover:text-violet-300 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                     >
                       Forgot password?
                     </button>
@@ -768,6 +828,11 @@ export function AuthView({
                     autoComplete={isLogin ? 'current-password' : 'new-password'}
                     required={!passwordlessDemo}
                     minLength={MIN_PASSWORD_LENGTH}
+                    aria-describedby={
+                      !isLogin && password.length > 0
+                        ? 'auth-password-strength'
+                        : undefined
+                    }
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl px-4 py-3 pr-11 text-sm text-[#140f1f] dark:text-white focus:outline-none focus:ring-2 focus:ring-violet-500 transition-all"
@@ -775,11 +840,17 @@ export function AuthView({
                   />
                   <button
                     type="button"
+                    disabled={loadingAction !== null}
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    aria-pressed={showPassword}
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white cursor-pointer"
+                    className="absolute right-3.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                   >
-                    {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                    {showPassword ? (
+                      <EyeOff size={17} aria-hidden="true" />
+                    ) : (
+                      <Eye size={17} aria-hidden="true" />
+                    )}
                   </button>
                 </div>
                 {!isLogin && password.length > 0 && (
@@ -804,7 +875,10 @@ export function AuthView({
                         />
                       ))}
                     </div>
-                    <div className="text-[11px] font-medium text-[#5a5170] dark:text-[#a69cbe]">
+                    <div
+                      id="auth-password-strength"
+                      className="text-[11px] font-medium text-[#5a5170] dark:text-[#a69cbe]"
+                    >
                       {strength.label} (PBKDF2 120k rounds)
                     </div>
                   </div>
@@ -828,6 +902,9 @@ export function AuthView({
                     required
                     minLength={MIN_PASSWORD_LENGTH}
                     aria-invalid={passwordsMismatch}
+                    aria-describedby={
+                      passwordsMismatch ? 'auth-confirm-mismatch' : undefined
+                    }
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     className={`w-full bg-white dark:bg-black border rounded-xl px-4 py-3 pr-11 text-sm text-[#140f1f] dark:text-white focus:outline-none focus:ring-2 transition-all ${
@@ -839,23 +916,29 @@ export function AuthView({
                   />
                   <button
                     type="button"
+                    disabled={loadingAction !== null}
                     aria-label={
                       showConfirmPassword
                         ? 'Hide confirm password'
                         : 'Show confirm password'
                     }
+                    aria-pressed={showConfirmPassword}
                     onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                    className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white cursor-pointer"
+                    className="absolute right-3.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                   >
                     {showConfirmPassword ? (
-                      <EyeOff size={17} />
+                      <EyeOff size={17} aria-hidden="true" />
                     ) : (
-                      <Eye size={17} />
+                      <Eye size={17} aria-hidden="true" />
                     )}
                   </button>
                 </div>
                 {passwordsMismatch && (
-                  <p className="text-[11px] text-rose-600 dark:text-rose-400">
+                  <p
+                    id="auth-confirm-mismatch"
+                    role="alert"
+                    className="text-[11px] text-rose-600 dark:text-rose-400"
+                  >
                     Passwords do not match yet.
                   </p>
                 )}
@@ -869,7 +952,7 @@ export function AuthView({
                     type="checkbox"
                     checked={rememberMe}
                     onChange={(e) => setRememberMe(e.target.checked)}
-                    className="w-4 h-4 rounded border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black accent-violet-600 cursor-pointer"
+                    className="w-4 h-4 rounded border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black accent-violet-600 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                   />
                   <span>Remember encrypted session (7d)</span>
                 </label>
@@ -877,9 +960,13 @@ export function AuthView({
                 {isLogin && (
                   <button
                     type="button"
+                    disabled={loadingAction !== null}
                     aria-pressed={passwordlessDemo}
-                    onClick={() => setPasswordlessDemo(!passwordlessDemo)}
-                    className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                    onClick={() => {
+                      setPasswordlessDemo(!passwordlessDemo);
+                      setError('');
+                    }}
+                    className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                       passwordlessDemo
                         ? 'bg-violet-600/15 border-violet-500/50 text-violet-700 dark:text-violet-300'
                         : 'bg-white dark:bg-black border-[#e4ddf5] dark:border-[#26193f] text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white'
@@ -896,11 +983,16 @@ export function AuthView({
             <button
               type="submit"
               disabled={loadingAction !== null}
-              className="w-full bg-[#140f1f] dark:bg-[#120b1f] hover:bg-violet-700 dark:hover:bg-violet-600 border border-violet-500/40 text-white font-semibold py-3 px-4 rounded-xl flex items-center justify-center gap-2 transition-all disabled:opacity-60 cursor-pointer"
+              aria-busy={loadingAction === 'submit'}
+              className="w-full bg-[#140f1f] dark:bg-[#120b1f] hover:bg-violet-700 dark:hover:bg-violet-600 border border-violet-500/40 text-white font-semibold py-3 px-4 rounded-xl flex items-center justify-center gap-2 transition-all disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 focus-visible:ring-offset-[#faf8ff] dark:focus-visible:ring-offset-[#08050f]"
             >
               {loadingAction === 'submit' ? (
                 <>
-                  <Loader2 size={18} className="animate-spin" />
+                  <Loader2
+                    size={18}
+                    aria-hidden="true"
+                    className="animate-spin"
+                  />
                   <span>
                     {isForgotPassword
                       ? 'Checking encrypted vault...'
@@ -912,7 +1004,11 @@ export function AuthView({
               ) : (
                 <>
                   {!isForgotPassword &&
-                    (isLogin ? <LogIn size={18} /> : <UserPlus size={18} />)}
+                    (isLogin ? (
+                      <LogIn size={18} aria-hidden="true" />
+                    ) : (
+                      <UserPlus size={18} aria-hidden="true" />
+                    ))}
                   <span>
                     {isForgotPassword
                       ? 'Show Local Recovery Info'
@@ -930,8 +1026,11 @@ export function AuthView({
           <div className="pt-2 text-center border-t border-[#e4ddf5] dark:border-[#26193f]">
             <button
               type="button"
+              disabled={loadingAction !== null}
               onClick={() => {
                 clearForgotTimer();
+                setShowPassword(false);
+                setShowConfirmPassword(false);
                 if (isForgotPassword) {
                   setIsForgotPassword(false);
                   setError('');
@@ -945,7 +1044,7 @@ export function AuthView({
                   setConfirmPassword('');
                 }
               }}
-              className="text-xs font-medium text-[#5a5170] dark:text-[#a69cbe] hover:text-violet-700 dark:hover:text-violet-400 transition-colors cursor-pointer pt-2"
+              className="rounded px-1 text-xs font-medium text-[#5a5170] dark:text-[#a69cbe] hover:text-violet-700 dark:hover:text-violet-400 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer pt-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
             >
               {isForgotPassword
                 ? 'Back to Sign In'
