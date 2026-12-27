@@ -389,6 +389,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/live/LiveInterviewerStage.tsx`
 - **What Changed**: Tracked `failedAvatarSrc` per portrait URL so switching interviewer voice gender retries the new portrait instead of staying stuck on fallback initials; aligned `statusIndicator` with `openingError` when no opening question is loaded; guarded `turnCount`, `roundType`, and empty question text; consolidated duplicate mobile and desktop `role="status"` live regions into a single `sr-only` announcer and surfaced the turn count on mobile; honored `prefersReducedMotion` on the speaking equalizer bars; added `disabled:cursor-not-allowed`, muted-state tooltip copy, `aria-busy` on follow-up thinking and retry controls, `focus-visible` rings on action buttons, and `aria-hidden` on decorative icons, equalizer bars, avatar fallback, and loading skeletons.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-69` — Live Media & Transcript Input Bounds, Log Semantics & Accessibility (`LiveMediaTranscriptPane.tsx`)
+- **Files Modified**: `src/components/live/LiveMediaTranscriptPane.tsx`
+- **What Changed**: Added `maxLength={MAX_LIVE_ANSWER_CHARS}`, `aria-describedby` linking to the shortcut/auto-send hint, and a near-limit character counter on the answer textarea; guarded `devices`, `history`, and `silencePatienceMs` against invalid values; added `role="alert"` on the camera error fallback card; added `disabled:opacity-40`, `disabled:cursor-not-allowed`, `flex-wrap`, and `focus-visible` rings across camera, mic, hint, and send controls; upgraded the scrollable conversation transcript to a keyboard-focusable `role="log"` region with `aria-live="polite"`, `aria-label`, and safe word wrapping (`whitespace-pre-wrap break-words`) for long messages, scratchpads, and drafts; and marked decorative icons and overlays `aria-hidden`.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
 
 
 
