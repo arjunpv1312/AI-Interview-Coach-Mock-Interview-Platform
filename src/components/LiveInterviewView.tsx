@@ -9,6 +9,7 @@ import { useSpeechSynthesis } from '../hooks/useSpeechSynthesis';
 import { useAudioVisualizer } from '../hooks/useAudioVisualizer';
 import { getNowMs, useLiveTurnController } from '../hooks/useLiveTurnController';
 import {
+  hasSystemModifierKey,
   isComposingShortcutEvent,
   isSubmitShortcutEvent,
 } from '../lib/keyboardShortcuts';
@@ -25,7 +26,7 @@ import { LiveResumeDrawer } from './live/LiveResumeDrawer';
 import { LiveMediaTranscriptPane } from './live/LiveMediaTranscriptPane';
 import { LiveScratchpadControlsPane } from './live/LiveScratchpadControlsPane';
 import { Building2, Clock } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 
 interface SpeechRecognitionAlternativeLike {
   transcript?: string | null;
@@ -77,13 +78,21 @@ export function LiveInterviewView({
   onComplete,
   onCancel,
 }: LiveInterviewViewProps) {
+  const prefersReducedMotion = useReducedMotion();
   const playbook = getCompanyPlaybook(config.company);
   const calibration = getLevelCalibration(config.experience, config.difficulty);
-  const silencePatienceMs = calibration.silencePatienceMs;
+  const silencePatienceMs =
+    Number.isFinite(calibration.silencePatienceMs) &&
+    calibration.silencePatienceMs > 0
+      ? calibration.silencePatienceMs
+      : 4000;
+  const initialSeconds =
+    Number.isFinite(calibration.recommendedMinutes) &&
+    calibration.recommendedMinutes > 0
+      ? Math.round(calibration.recommendedMinutes * 60)
+      : 1800;
 
-  const [timeLeft, setTimeLeft] = useState(
-    () => calibration.recommendedMinutes * 60
-  );
+  const [timeLeft, setTimeLeft] = useState(initialSeconds);
   const [answerText, setAnswerText] = useState('');
   const [scratchpadMode, setScratchpadMode] = useState<'code' | 'notes'>(() =>
     config.type === 'System Design' || config.type === 'Behavioural'
@@ -98,6 +107,7 @@ export function LiveInterviewView({
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
   const [webcamError, setWebcamError] = useState(false);
   const [webcamErrorMessage, setWebcamErrorMessage] = useState('');
+  const [micNotice, setMicNotice] = useState<string | null>(null);
 
   // Session Control Toggles
   const [isMicOn, setIsMicOn] = useState(true);
@@ -126,6 +136,7 @@ export function LiveInterviewView({
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const webcamStreamRef = useRef<MediaStream | null>(null);
+  const cameraEnabledRef = useRef(true);
   const isUnmountedRef = useRef(false);
   const hasTerminatedRef = useRef(false);
 
@@ -158,6 +169,8 @@ export function LiveInterviewView({
       },
       onFinishSpeaking: () => {
         if (
+          !isUnmountedRef.current &&
+          !hasTerminatedRef.current &&
           recognitionRef.current &&
           isMicOnRef.current &&
           !isThinkingRef.current &&
@@ -305,6 +318,7 @@ export function LiveInterviewView({
   }, [refreshVideoDevices, stopWebcamStream]);
 
   useEffect(() => {
+    cameraEnabledRef.current = cameraEnabled;
     if (!cameraEnabled) {
       stopWebcamStream();
     }
@@ -322,6 +336,20 @@ export function LiveInterviewView({
   };
 
   const handleWebcamSuccess = (stream: MediaStream) => {
+    if (
+      isUnmountedRef.current ||
+      hasTerminatedRef.current ||
+      !cameraEnabledRef.current
+    ) {
+      stream.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {
+          // ignore track stop failure
+        }
+      });
+      return;
+    }
     if (webcamStreamRef.current && webcamStreamRef.current !== stream) {
       stopWebcamStream();
     }
@@ -346,11 +374,11 @@ export function LiveInterviewView({
     }
     if (liveTranscriptEndRef.current) {
       liveTranscriptEndRef.current.scrollIntoView({
-        behavior: 'smooth',
+        behavior: prefersReducedMotion ? 'auto' : 'smooth',
         block: 'end',
       });
     }
-  }, [answerText, history]);
+  }, [answerText, history, prefersReducedMotion]);
 
   useEffect(() => {
     isMicOnRef.current = isMicOn;
@@ -358,7 +386,13 @@ export function LiveInterviewView({
     isSpeakingRef.current = isSpeaking;
 
     if (recognitionRef.current) {
-      if (isMicOn && !isThinking && !isSpeaking) {
+      if (
+        !isUnmountedRef.current &&
+        !hasTerminatedRef.current &&
+        isMicOn &&
+        !isThinking &&
+        !isSpeaking
+      ) {
         if (!isRecognizingRef.current) {
           try {
             recognitionRef.current.start();
@@ -491,12 +525,22 @@ export function LiveInterviewView({
 
       recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
         isRecognizingRef.current = false;
-        if (
-          event.error === 'not-allowed' ||
-          event.error === 'audio-capture' ||
-          event.error === 'network'
-        ) {
+        if (isUnmountedRef.current || hasTerminatedRef.current) return;
+        if (event.error === 'not-allowed') {
           setIsMicOn(false);
+          setMicNotice(
+            'Microphone access was blocked. Allow microphone permission in your browser or continue typing your answer.'
+          );
+        } else if (event.error === 'audio-capture') {
+          setIsMicOn(false);
+          setMicNotice(
+            'No working microphone was detected. Check your input device or type your answer instead.'
+          );
+        } else if (event.error === 'network') {
+          setIsMicOn(false);
+          setMicNotice(
+            'Speech recognition lost its network connection. Toggle the microphone to retry or continue typing.'
+          );
         }
       };
 
@@ -538,11 +582,12 @@ export function LiveInterviewView({
   }, [isSpeakingRef, stopSpeech]);
 
   useEffect(() => {
+    if (openingError || hasTerminatedRef.current) return;
     const timer = setInterval(() => {
       setTimeLeft((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [openingError]);
 
   const cleanupBeforeExit = useCallback(() => {
     hasTerminatedRef.current = true;
@@ -557,7 +602,12 @@ export function LiveInterviewView({
   }, [abortActiveRequests, stopRecognition, stopSpeech, stopWebcamStream]);
 
   useEffect(() => {
-    if (timeLeft === 0 && !isThinking && !hasTerminatedRef.current) {
+    if (
+      timeLeft === 0 &&
+      !openingError &&
+      !isThinking &&
+      !hasTerminatedRef.current
+    ) {
       cleanupBeforeExit();
       onComplete(history, { baseTier, finalTier: activeTier, peakTier });
     }
@@ -568,6 +618,7 @@ export function LiveInterviewView({
     history,
     isThinking,
     onComplete,
+    openingError,
     peakTier,
     timeLeft,
   ]);
@@ -582,20 +633,20 @@ export function LiveInterviewView({
     e: React.KeyboardEvent<HTMLTextAreaElement>
   ) => {
     if (isComposingShortcutEvent(e.nativeEvent)) return;
-    if (e.key === 'Tab') {
+    if (e.key === 'Tab' && !hasSystemModifierKey(e.nativeEvent)) {
       e.preventDefault();
       const target = e.currentTarget;
+      const currentValue = target.value;
       const start = target.selectionStart;
       const end = target.selectionEnd;
       const updated = clampLiveScratchpad(
-        scratchpadText.substring(0, start) +
-          '  ' +
-          scratchpadText.substring(end)
+        currentValue.substring(0, start) + '  ' + currentValue.substring(end)
       );
+      const nextCaret = Math.min(start + 2, updated.length);
       setScratchpadText(updated);
       requestAnimationFrame(() => {
-        if (!isUnmountedRef.current) {
-          target.selectionStart = target.selectionEnd = start + 2;
+        if (!isUnmountedRef.current && !hasTerminatedRef.current) {
+          target.selectionStart = target.selectionEnd = nextCaret;
         }
       });
     } else if (
@@ -625,10 +676,14 @@ export function LiveInterviewView({
       {/* Top Studio Header Bar */}
       <div className="amoled-surface rounded-2xl p-4 sm:px-6 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
         <div className="flex items-center gap-4 min-w-0">
-          <div className="w-11 h-11 rounded-xl bg-violet-100 dark:bg-violet-600/20 border border-violet-300 dark:border-violet-500/35 flex items-center justify-center shrink-0">
+          <div
+            aria-hidden="true"
+            className="w-11 h-11 rounded-xl bg-violet-100 dark:bg-violet-600/20 border border-violet-300 dark:border-violet-500/35 flex items-center justify-center shrink-0"
+          >
             <Building2
               className="text-violet-700 dark:text-violet-400"
               size={22}
+              aria-hidden="true"
             />
           </div>
           <div className="min-w-0">
@@ -665,9 +720,15 @@ export function LiveInterviewView({
         </div>
 
         <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto justify-between lg:justify-end shrink-0">
-          <div className="flex items-center gap-2 bg-white dark:bg-black px-3.5 py-2 rounded-xl border border-[#e4ddf5] dark:border-[#26193f]">
+          <div
+            role="timer"
+            aria-live="off"
+            aria-label={`Time remaining: ${formatTime(timeLeft)}`}
+            className="flex items-center gap-2 bg-white dark:bg-black px-3.5 py-2 rounded-xl border border-[#e4ddf5] dark:border-[#26193f]"
+          >
             <Clock
               size={15}
+              aria-hidden="true"
               className="text-violet-700 dark:text-violet-400"
             />
             <span
@@ -689,7 +750,7 @@ export function LiveInterviewView({
                 cleanupBeforeExit();
                 onCancel();
               }}
-              className="px-3.5 py-2 rounded-xl text-xs font-semibold text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="px-3.5 py-2 rounded-xl text-xs font-semibold text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
             >
               Discard
             </button>
@@ -704,7 +765,7 @@ export function LiveInterviewView({
                   peakTier,
                 });
               }}
-              className="amoled-btn-primary text-white px-5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0"
+              className="amoled-btn-primary text-white px-5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-black"
             >
               End &amp; Evaluate
             </button>
@@ -731,15 +792,24 @@ export function LiveInterviewView({
       />
 
       <AnimatePresence>
-        {errorToast && !openingError && (
+        {(errorToast || micNotice) && !openingError && (
           <motion.div
             role="alert"
-            initial={{ opacity: 0, y: -8 }}
+            initial={prefersReducedMotion ? false : { opacity: 0, y: -8 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -8 }}
-            className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-center text-xs font-medium"
+            exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -8 }}
+            className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-700 dark:text-rose-300 flex items-center justify-between gap-3 text-xs font-medium"
           >
-            {errorToast}
+            <span className="flex-1 text-center">{errorToast || micNotice}</span>
+            {!errorToast && micNotice && (
+              <button
+                type="button"
+                onClick={() => setMicNotice(null)}
+                className="rounded px-1.5 py-0.5 text-xs font-semibold text-rose-700 dark:text-rose-300 hover:underline shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+              >
+                Dismiss
+              </button>
+            )}
           </motion.div>
         )}
       </AnimatePresence>
@@ -790,7 +860,10 @@ export function LiveInterviewView({
             setAnswerText(bounded);
             persistedTranscriptRef.current = bounded;
           }}
-          onToggleMic={() => setIsMicOn((prev) => !prev)}
+          onToggleMic={() => {
+            setMicNotice(null);
+            setIsMicOn((prev) => !prev);
+          }}
           onRequestHint={handleStuck}
           onSubmitAnswer={() => submitCandidateInteraction()}
         />
