@@ -35,6 +35,7 @@ import { CalendarWidget } from './CalendarWidget';
 import { DailyGoalTracker } from './DailyGoalTracker';
 import {
   buildRecommendedDrill,
+  clampScore,
   computeCompetencyAverages,
   getEffectiveScoreHistory,
   getFirstDisplayName,
@@ -58,12 +59,15 @@ export function DashboardView({
   onLaunchPrefill,
 }: DashboardViewProps) {
   const isDark = colorMode === 'dark';
-  const prefersReducedMotion = useReducedMotion();
+  const prefersReducedMotion = Boolean(useReducedMotion());
 
   const formatTimeSpent = (seconds?: number) => {
-    if (!seconds) return '0m';
-    const h = Math.floor(seconds / 3600);
-    const m = Math.floor((seconds % 3600) / 60);
+    if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) {
+      return '0m';
+    }
+    const wholeSeconds = Math.floor(seconds);
+    const h = Math.floor(wholeSeconds / 3600);
+    const m = Math.floor((wholeSeconds % 3600) / 60);
     if (h > 0) {
       if (m > 0) return `${h}h ${m}m`;
       return `${h}h`;
@@ -72,43 +76,47 @@ export function DashboardView({
   };
 
   const getRankInfo = (interviews: number) => {
-    if (interviews < 5)
+    const safeInterviews =
+      typeof interviews === 'number' && Number.isFinite(interviews) && interviews > 0
+        ? Math.floor(interviews)
+        : 0;
+    if (safeInterviews < 5)
       return {
         level: 1,
         rank: 'Foundation',
         next: 'Practitioner',
         max: 5,
-        current: interviews,
+        current: safeInterviews,
         color: 'text-[#362f47] dark:text-[#d8d0ea]',
         bg: 'bg-violet-600',
       };
-    if (interviews < 13)
+    if (safeInterviews < 13)
       return {
         level: 2,
         rank: 'Practitioner',
         next: 'Specialist',
         max: 13,
-        current: interviews,
+        current: safeInterviews,
         color: 'text-violet-700 dark:text-violet-400',
         bg: 'bg-violet-600',
       };
-    if (interviews < 20)
+    if (safeInterviews < 20)
       return {
         level: 3,
         rank: 'Specialist',
         next: 'Principal',
         max: 20,
-        current: interviews,
+        current: safeInterviews,
         color: 'text-purple-700 dark:text-purple-400',
         bg: 'bg-purple-600',
       };
-    if (interviews < 50)
+    if (safeInterviews < 50)
       return {
         level: 4,
         rank: 'Principal',
         next: 'Distinguished',
         max: 50,
-        current: interviews,
+        current: safeInterviews,
         color: 'text-violet-800 dark:text-violet-300',
         bg: 'bg-violet-500',
       };
@@ -117,20 +125,50 @@ export function DashboardView({
       rank: 'Distinguished',
       next: 'Fellow',
       max: 100,
-      current: Math.min(interviews, 100),
+      current: Math.min(safeInterviews, 100),
       color: 'text-emerald-700 dark:text-emerald-400',
       bg: 'bg-emerald-500',
     };
   };
 
-  const rankInfo = getRankInfo(user.totalInterviews);
+  const safeTotalInterviews =
+    typeof user.totalInterviews === 'number' &&
+    Number.isFinite(user.totalInterviews) &&
+    user.totalInterviews > 0
+      ? Math.floor(user.totalInterviews)
+      : 0;
+  const rankInfo = getRankInfo(safeTotalInterviews);
+  const rankPercent = Math.min(
+    100,
+    Math.max(0, Math.round((rankInfo.current / rankInfo.max) * 100))
+  );
   const resume = user.resumeProfile;
-  const savedCount = user.bookmarkedQuestionIds?.length || 0;
+  const savedCount = Array.isArray(user.bookmarkedQuestionIds)
+    ? user.bookmarkedQuestionIds.length
+    : 0;
 
   const effectiveScoreHistory = useMemo(
     () => getEffectiveScoreHistory(user),
     [user]
   );
+
+  const chartData = useMemo(
+    () =>
+      effectiveScoreHistory.map((score, i) => ({
+        name: `#${i + 1}`,
+        score: clampScore(Number(score)),
+      })),
+    [effectiveScoreHistory]
+  );
+
+  const chartSummary = useMemo(() => {
+    if (chartData.length === 0) return 'No interview score history yet.';
+    const scores = chartData.map((d) => d.score);
+    const min = Math.min(...scores);
+    const max = Math.max(...scores);
+    const latest = scores[scores.length - 1];
+    return `Score progression across ${chartData.length} session${chartData.length === 1 ? '' : 's'}. Latest score ${latest} percent, ranging from ${min} to ${max} percent.`;
+  }, [chartData]);
 
   const competencyBreakdown = useMemo(
     () => computeCompetencyAverages(user.pastSessions),
@@ -176,6 +214,7 @@ export function DashboardView({
             >
               <HelpCircle
                 size={17}
+                aria-hidden="true"
                 className="text-violet-700 dark:text-violet-400"
               />
               <span>Platform Guide</span>
@@ -186,7 +225,7 @@ export function DashboardView({
             onClick={() => onNavigate('setup')}
             className="flex items-center gap-2 amoled-btn-primary text-white px-6 py-3 rounded-xl font-bold text-sm transition-all cursor-pointer whitespace-nowrap"
           >
-            <PlayCircle size={18} />
+            <PlayCircle size={18} aria-hidden="true" />
             <span>Start Practice</span>
           </button>
         </div>
@@ -196,7 +235,7 @@ export function DashboardView({
       <div className="amoled-surface rounded-2xl p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div className="flex items-start sm:items-center gap-4">
           <div className="w-11 h-11 rounded-xl bg-violet-100 dark:bg-violet-600/20 border border-violet-300 dark:border-violet-500/35 flex items-center justify-center text-violet-700 dark:text-violet-400 shrink-0">
-            <FileText size={20} />
+            <FileText size={20} aria-hidden="true" />
           </div>
           <div>
             {resume ? (
@@ -204,14 +243,16 @@ export function DashboardView({
                 <div className="flex items-center gap-2 text-sm font-bold text-[#140f1f] dark:text-white">
                   <CheckCircle2
                     size={15}
-                    className="text-emerald-700 dark:text-emerald-400"
+                    aria-hidden="true"
+                    className="text-emerald-700 dark:text-emerald-400 shrink-0"
                   />
                   <span>Active Resume: {resume.fileName}</span>
                 </div>
                 <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] mt-0.5">
-                  {resume.candidateName} · {resume.skills.length} skills ·{' '}
-                  {resume.projects.length} projects ready for tailored opening
-                  questions
+                  {resume.candidateName} ·{' '}
+                  {Array.isArray(resume.skills) ? resume.skills.length : 0} skills ·{' '}
+                  {Array.isArray(resume.projects) ? resume.projects.length : 0}{' '}
+                  projects ready for tailored opening questions
                 </p>
               </>
             ) : (
@@ -232,7 +273,7 @@ export function DashboardView({
           onClick={() => onNavigate('setup')}
           className="px-4 py-2 rounded-xl bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border border-violet-400/50 text-xs font-semibold text-violet-700 dark:text-violet-300 flex items-center gap-2 transition-colors shrink-0 cursor-pointer whitespace-nowrap"
         >
-          <Upload size={14} />
+          <Upload size={14} aria-hidden="true" />
           <span>{resume ? 'Manage Resume' : 'Upload Resume'}</span>
         </button>
       </div>
@@ -242,6 +283,7 @@ export function DashboardView({
         <motion.div
           initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
+          transition={prefersReducedMotion ? { duration: 0 } : undefined}
           className="amoled-surface rounded-2xl p-6"
         >
           <div className="flex justify-between items-end mb-2">
@@ -260,10 +302,19 @@ export function DashboardView({
               / {rankInfo.max} to {rankInfo.next}
             </div>
           </div>
-          <div className="h-2.5 w-full bg-[#f3effb] dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-full overflow-hidden mt-4">
+          <div
+            role="progressbar"
+            aria-label={`Readiness Tier ${rankInfo.level}: ${rankInfo.rank}, ${rankInfo.current} of ${rankInfo.max} toward ${rankInfo.next}`}
+            aria-valuenow={rankInfo.current}
+            aria-valuemin={0}
+            aria-valuemax={rankInfo.max}
+            className="h-2.5 w-full bg-[#f3effb] dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-full overflow-hidden mt-4"
+          >
             <div
-              className={`h-full rounded-full transition-all duration-700 ${rankInfo.bg}`}
-              style={{ width: `${(rankInfo.current / rankInfo.max) * 100}%` }}
+              className={`h-full rounded-full ${
+                prefersReducedMotion ? '' : 'transition-all duration-700'
+              } ${rankInfo.bg}`}
+              style={{ width: `${rankPercent}%` }}
             />
           </div>
         </motion.div>
@@ -280,7 +331,7 @@ export function DashboardView({
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-violet-700 dark:text-violet-400 flex items-center gap-1.5">
-                <Sparkles size={14} />
+                <Sparkles size={14} aria-hidden="true" />
                 <span>Recommended Next Drill</span>
               </span>
               <span className="text-[11px] font-mono text-[#5a5170] dark:text-[#a69cbe] tabular-nums">
@@ -305,7 +356,7 @@ export function DashboardView({
             className="w-full py-2.5 px-4 rounded-xl amoled-btn-primary text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-all"
           >
             <span>Configure &amp; Launch Drill</span>
-            <ArrowRight size={14} />
+            <ArrowRight size={14} aria-hidden="true" />
           </button>
         </div>
 
@@ -351,24 +402,34 @@ export function DashboardView({
                   label: 'Problem Solving',
                   val: competencyBreakdown.averages.problemSolving,
                 },
-              ].map((item) => (
-                <div key={item.label} className="space-y-1">
-                  <div className="flex justify-between text-xs">
-                    <span className="text-[#362f47] dark:text-[#d8d0ea]">
-                      {item.label}
-                    </span>
-                    <span className="font-mono tabular-nums font-semibold text-violet-700 dark:text-violet-300">
-                      {item.val}%
-                    </span>
-                  </div>
-                  <div className="h-1.5 bg-[#f3effb] dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-full overflow-hidden">
+              ].map((item) => {
+                const clampedVal = clampScore(Number(item.val));
+                return (
+                  <div key={item.label} className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-[#362f47] dark:text-[#d8d0ea]">
+                        {item.label}
+                      </span>
+                      <span className="font-mono tabular-nums font-semibold text-violet-700 dark:text-violet-300">
+                        {clampedVal}%
+                      </span>
+                    </div>
                     <div
-                      className="h-full bg-gradient-to-r from-violet-600 to-purple-500 rounded-full"
-                      style={{ width: `${Math.min(100, item.val)}%` }}
-                    />
+                      role="progressbar"
+                      aria-label={`${item.label}: ${clampedVal} percent`}
+                      aria-valuenow={clampedVal}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      className="h-1.5 bg-[#f3effb] dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-full overflow-hidden"
+                    >
+                      <div
+                        className="h-full bg-gradient-to-r from-violet-600 to-purple-500 rounded-full"
+                        style={{ width: `${clampedVal}%` }}
+                      />
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           ) : (
             <div className="rounded-xl bg-white dark:bg-black/60 border border-dashed border-[#e4ddf5] dark:border-[#26193f] p-4 text-xs text-[#5a5170] dark:text-[#a69cbe] leading-relaxed">
@@ -390,7 +451,7 @@ export function DashboardView({
             />
           }
           title="Mock Interviews"
-          value={user.totalInterviews.toString()}
+          value={safeTotalInterviews.toString()}
         />
         <StatCard
           icon={
@@ -400,7 +461,11 @@ export function DashboardView({
             />
           }
           title="Average Score"
-          value={user.totalInterviews > 0 ? `${user.averageScore}%` : '—'}
+          value={
+            safeTotalInterviews > 0 && Number.isFinite(user.averageScore)
+              ? `${clampScore(user.averageScore)}%`
+              : '—'
+          }
         />
         <StatCard
           icon={
@@ -421,7 +486,7 @@ export function DashboardView({
           }
           title="Companies"
           value={
-            user.companiesInterviewed
+            Array.isArray(user.companiesInterviewed)
               ? user.companiesInterviewed.length.toString()
               : '0'
           }
@@ -437,9 +502,10 @@ export function DashboardView({
             Score Progression
           </h2>
           <div className="flex-1 min-h-[250px] w-full relative">
-            {effectiveScoreHistory.length === 0 ? (
+            {chartData.length === 0 ? (
               <div className="absolute inset-0 flex flex-col items-center justify-center border border-dashed border-[#e4ddf5] dark:border-[#26193f] rounded-xl text-[#5a5170] dark:text-[#a69cbe] bg-[#faf8ff] dark:bg-black/50">
                 <Target
+                  aria-hidden="true"
                   className="mb-2 text-violet-700 dark:text-violet-400"
                   size={28}
                 />
@@ -451,14 +517,13 @@ export function DashboardView({
                 </p>
               </div>
             ) : (
-              <div className="absolute inset-0">
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart
-                    data={effectiveScoreHistory.map((score, i) => ({
-                      name: `#${i + 1}`,
-                      score,
-                    }))}
-                  >
+              <div
+                role="img"
+                aria-label={chartSummary}
+                className="absolute inset-0"
+              >
+                <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                  <AreaChart data={chartData}>
                     <defs>
                       <linearGradient
                         id="colorScore"
@@ -499,7 +564,10 @@ export function DashboardView({
                       domain={[0, 100]}
                     />
                     <Tooltip
-                      formatter={(value) => [`${value}%`, 'Score']}
+                      formatter={(value) => [
+                        value != null ? `${value}%` : '—',
+                        'Score',
+                      ]}
                       contentStyle={{
                         backgroundColor: isDark ? '#08050f' : '#ffffff',
                         border: isDark
@@ -516,6 +584,7 @@ export function DashboardView({
                     <Area
                       type="monotone"
                       dataKey="score"
+                      isAnimationActive={!prefersReducedMotion}
                       stroke={isDark ? '#a855f7' : '#7c3aed'}
                       strokeWidth={2.5}
                       fillOpacity={1}
@@ -599,7 +668,7 @@ export function DashboardView({
 
           <div className="amoled-surface rounded-2xl p-6 space-y-3">
             <div className="flex items-center gap-2 text-violet-700 dark:text-violet-400">
-              <Lightbulb size={18} />
+              <Lightbulb size={18} aria-hidden="true" />
               <h2 className="text-base font-bold text-[#140f1f] dark:text-white">
                 Interview Strategy Tips
               </h2>
@@ -621,6 +690,7 @@ export function DashboardView({
       <div>
         <h2 className="text-lg font-bold text-[#140f1f] dark:text-white mb-4 flex items-center gap-2">
           <CalendarIcon
+            aria-hidden="true"
             className="text-violet-700 dark:text-violet-400"
             size={18}
           />
@@ -630,9 +700,7 @@ export function DashboardView({
           user={user}
           onNavigate={onNavigate}
           onUpdateUser={onUpdateUser}
-          onLaunchSession={(prefill) =>
-            onLaunchPrefill ? onLaunchPrefill(prefill) : onNavigate('setup')
-          }
+          onLaunchSession={handleLaunch}
         />
       </div>
     </div>
@@ -654,9 +722,12 @@ function QuickActionBtn({
     <button
       type="button"
       onClick={onClick}
-      className="kinetic-card flex items-center gap-3 p-3.5 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] transition-all text-left cursor-pointer"
+      className="kinetic-card flex items-center gap-3 p-3.5 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 transition-all text-left cursor-pointer"
     >
-      <div className="p-2 rounded-lg bg-[#faf8ff] dark:bg-[#120b1f] border border-[#e4ddf5] dark:border-[#26193f] shrink-0">
+      <div
+        aria-hidden="true"
+        className="p-2 rounded-lg bg-[#faf8ff] dark:bg-[#120b1f] border border-[#e4ddf5] dark:border-[#26193f] shrink-0"
+      >
         {icon}
       </div>
       <div className="min-w-0">
@@ -682,7 +753,10 @@ function StatCard({
 }) {
   return (
     <div className="amoled-surface rounded-2xl p-5 flex items-center gap-4">
-      <div className="p-3 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl shrink-0">
+      <div
+        aria-hidden="true"
+        className="p-3 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl shrink-0"
+      >
         {icon}
       </div>
       <div>
