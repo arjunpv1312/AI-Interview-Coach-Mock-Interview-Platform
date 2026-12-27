@@ -27,6 +27,10 @@ import {
   normalizeScheduledSessions,
   removeScheduledSession,
 } from '../lib/scheduleManager';
+import {
+  hasSystemModifierKey,
+  isComposingShortcutEvent,
+} from '../lib/keyboardShortcuts';
 
 interface CalendarWidgetProps {
   user: User;
@@ -54,6 +58,8 @@ export function CalendarWidget({
   const [newTime, setNewTime] = useState('18:00');
   const [formError, setFormError] = useState('');
   const revokeTimersRef = useRef<number[]>([]);
+  const scheduleToggleRef = useRef<HTMLButtonElement | null>(null);
+  const shouldRestoreToggleFocusRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -65,9 +71,42 @@ export function CalendarWidget({
   }, []);
 
   useEffect(() => {
+    shouldRestoreToggleFocusRef.current = false;
     setShowScheduleForm(false);
+    setNewCompany('Google');
+    setNewRole('Software Engineer');
+    setNewType('Technical');
+    setNewTime('18:00');
     setFormError('');
   }, [user.id]);
+
+  useEffect(() => {
+    if (!showScheduleForm && shouldRestoreToggleFocusRef.current) {
+      shouldRestoreToggleFocusRef.current = false;
+      scheduleToggleRef.current?.focus();
+    }
+  }, [showScheduleForm]);
+
+  useEffect(() => {
+    if (!showScheduleForm) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key !== 'Escape' ||
+        e.repeat ||
+        isComposingShortcutEvent(e) ||
+        hasSystemModifierKey(e)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      shouldRestoreToggleFocusRef.current = true;
+      setShowScheduleForm(false);
+      setFormError('');
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showScheduleForm]);
 
   const daysInMonth = (year: number, month: number) =>
     new Date(year, month + 1, 0).getDate();
@@ -86,12 +125,16 @@ export function CalendarWidget({
     () => normalizeScheduledSessions(user.scheduledSessions),
     [user.scheduledSessions]
   );
+  const pastSessionsList = useMemo(
+    () => (Array.isArray(user.pastSessions) ? user.pastSessions : []),
+    [user.pastSessions]
+  );
   const selectedDateStr = toLocalDateKey(selectedDate) || '';
   const isAtScheduleCap = scheduledSessions.length >= MAX_SCHEDULED_SESSIONS;
 
   const handleAddSchedule = (e: React.FormEvent) => {
     e.preventDefault();
-    if (isAtScheduleCap) return;
+    if (!onUpdateUser || isAtScheduleCap) return;
     const isoDate = buildLocalScheduleTimestamp(selectedDateStr, newTime);
     if (!isoDate) {
       setFormError('Please select a valid date and time (HH:MM) before saving.');
@@ -106,39 +149,45 @@ export function CalendarWidget({
       type: newType,
     };
     const updated = addScheduledSession(scheduledSessions, newSession);
-    onUpdateUser?.({ scheduledSessions: updated });
+    onUpdateUser({ scheduledSessions: updated });
+    shouldRestoreToggleFocusRef.current = true;
     setShowScheduleForm(false);
   };
 
   const handleDeleteScheduled = (id: string) => {
+    if (!onUpdateUser) return;
     const updated = removeScheduledSession(scheduledSessions, id);
-    onUpdateUser?.({ scheduledSessions: updated });
+    onUpdateUser({ scheduledSessions: updated });
   };
 
   const handleDownloadIcs = (session: ScheduledSession) => {
-    const icsContent = buildScheduledSessionIcs(session);
-    const blob = new Blob([icsContent], {
-      type: 'text/calendar;charset=utf-8',
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    const datePart = sanitizeDownloadFilename(
-      toLocalDateKey(session.date) || 'session',
-      'session'
-    );
-    const companyPart = sanitizeDownloadFilename(session.company, 'Interview');
-    link.download = `InterviewCoach_${companyPart}_${datePart}.ics`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    const timerId = window.setTimeout(() => {
-      URL.revokeObjectURL(url);
-      revokeTimersRef.current = revokeTimersRef.current.filter(
-        (id) => id !== timerId
+    try {
+      const icsContent = buildScheduledSessionIcs(session);
+      const blob = new Blob([icsContent], {
+        type: 'text/calendar;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      const datePart = sanitizeDownloadFilename(
+        toLocalDateKey(session.date) || 'session',
+        'session'
       );
-    }, 1000);
-    revokeTimersRef.current.push(timerId);
+      const companyPart = sanitizeDownloadFilename(session.company, 'Interview');
+      link.download = `InterviewCoach_${companyPart}_${datePart}.ics`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      const timerId = window.setTimeout(() => {
+        URL.revokeObjectURL(url);
+        revokeTimersRef.current = revokeTimersRef.current.filter(
+          (id) => id !== timerId
+        );
+      }, 1000);
+      revokeTimersRef.current.push(timerId);
+    } catch {
+      setFormError('Could not download the calendar invite. Please try again.');
+    }
   };
 
   const renderCalendar = () => {
@@ -158,7 +207,7 @@ export function CalendarWidget({
       const dateObj = new Date(year, month, day);
       const dateStr = toLocalDateKey(dateObj) || '';
 
-      const hasPast = user.pastSessions?.some(
+      const hasPast = pastSessionsList.some(
         (s) => toLocalDateKey(s.date) === dateStr
       );
       const hasUpcoming = scheduledSessions.some(
@@ -167,19 +216,24 @@ export function CalendarWidget({
 
       const isSelected = selectedDateStr === dateStr;
       const isToday = todayKey === dateStr;
+      const labelParts = [`Select ${dateObj.toDateString()}`];
+      if (isToday) labelParts.push('today');
+      if (hasPast) labelParts.push('has completed sessions');
+      if (hasUpcoming) labelParts.push('has scheduled sessions');
 
       return (
         <button
           type="button"
           key={day}
-          aria-label={`Select ${dateObj.toDateString()}`}
+          aria-label={labelParts.join(', ')}
           aria-pressed={isSelected}
+          aria-current={isToday ? 'date' : undefined}
           onClick={() => {
             setSelectedDate(dateObj);
             setShowScheduleForm(false);
             setFormError('');
           }}
-          className={`h-9 w-9 flex items-center justify-center rounded-xl text-xs font-mono tabular-nums transition-all relative mx-auto cursor-pointer ${
+          className={`h-9 w-9 flex items-center justify-center rounded-xl text-xs font-mono tabular-nums transition-all relative mx-auto cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
             isSelected
               ? 'bg-violet-600 text-white font-bold'
               : 'hover:bg-[#f3effb] dark:hover:bg-[#120b1f] text-[#362f47] dark:text-[#d8d0ea]'
@@ -187,7 +241,7 @@ export function CalendarWidget({
         >
           <span>{day}</span>
           {(hasPast || hasUpcoming) && (
-            <span className="absolute bottom-1 flex gap-1">
+            <span aria-hidden="true" className="absolute bottom-1 flex gap-1">
               {hasPast && (
                 <span className="w-1 h-1 rounded-full bg-emerald-500" />
               )}
@@ -213,9 +267,9 @@ export function CalendarWidget({
     ));
   };
 
-  const selectedPast =
-    user.pastSessions?.filter((s) => toLocalDateKey(s.date) === selectedDateStr) ||
-    [];
+  const selectedPast = pastSessionsList.filter(
+    (s) => toLocalDateKey(s.date) === selectedDateStr
+  );
   const selectedUpcoming = scheduledSessions.filter(
     (s) => toLocalDateKey(s.date) === selectedDateStr
   );
@@ -230,11 +284,15 @@ export function CalendarWidget({
             type="button"
             onClick={prevMonth}
             aria-label="Previous month"
-            className="p-1.5 hover:bg-[#f3effb] dark:hover:bg-[#120b1f] rounded-lg text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white transition-colors cursor-pointer"
+            className="p-1.5 hover:bg-[#f3effb] dark:hover:bg-[#120b1f] rounded-lg text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 transition-colors cursor-pointer"
           >
-            <ChevronLeft size={18} />
+            <ChevronLeft size={18} aria-hidden="true" />
           </button>
-          <div className="text-sm font-bold text-[#140f1f] dark:text-white">
+          <div
+            id="calendar-month-label"
+            aria-live="polite"
+            className="text-sm font-bold text-[#140f1f] dark:text-white"
+          >
             {currentDate.toLocaleString('default', { month: 'long' })}{' '}
             {currentDate.getFullYear()}
           </div>
@@ -242,13 +300,16 @@ export function CalendarWidget({
             type="button"
             onClick={nextMonth}
             aria-label="Next month"
-            className="p-1.5 hover:bg-[#f3effb] dark:hover:bg-[#120b1f] rounded-lg text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white transition-colors cursor-pointer"
+            className="p-1.5 hover:bg-[#f3effb] dark:hover:bg-[#120b1f] rounded-lg text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 transition-colors cursor-pointer"
           >
-            <ChevronRight size={18} />
+            <ChevronRight size={18} aria-hidden="true" />
           </button>
         </div>
 
-        <div className="grid grid-cols-7 gap-1 w-full text-center text-[11px] font-semibold text-[#5a5170] dark:text-[#a69cbe] mb-2">
+        <div
+          aria-hidden="true"
+          className="grid grid-cols-7 gap-1 w-full text-center text-[11px] font-semibold text-[#5a5170] dark:text-[#a69cbe] mb-2"
+        >
           <div>Mo</div>
           <div>Tu</div>
           <div>We</div>
@@ -258,7 +319,13 @@ export function CalendarWidget({
           <div>Su</div>
         </div>
 
-        <div className="w-full flex-1 space-y-1">{renderCalendar()}</div>
+        <div
+          role="group"
+          aria-labelledby="calendar-month-label"
+          className="w-full flex-1 space-y-1"
+        >
+          {renderCalendar()}
+        </div>
 
         <div className="flex items-center justify-between pt-4 mt-4 border-t border-[#e4ddf5] dark:border-[#26193f] text-xs text-[#5a5170] dark:text-[#a69cbe]">
           <span>Emerald mark: Completed</span>
@@ -272,6 +339,7 @@ export function CalendarWidget({
           <div className="flex items-center gap-2.5 text-[#140f1f] dark:text-white">
             <CalendarIcon
               size={18}
+              aria-hidden="true"
               className="text-violet-700 dark:text-violet-400"
             />
             <h3 className="text-base font-bold">
@@ -283,20 +351,29 @@ export function CalendarWidget({
             </h3>
           </div>
           <button
+            ref={scheduleToggleRef}
             type="button"
+            disabled={!onUpdateUser}
+            aria-expanded={showScheduleForm}
+            aria-controls="calendar-schedule-form"
             onClick={() => {
               setShowScheduleForm((prev) => !prev);
               setFormError('');
             }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border border-violet-400/50 text-xs font-semibold text-violet-700 dark:text-violet-300 transition-colors cursor-pointer whitespace-nowrap"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border border-violet-400/50 text-xs font-semibold text-violet-700 dark:text-violet-300 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
           >
-            {showScheduleForm ? <X size={14} /> : <Plus size={14} />}
+            {showScheduleForm ? (
+              <X size={14} aria-hidden="true" />
+            ) : (
+              <Plus size={14} aria-hidden="true" />
+            )}
             <span>{showScheduleForm ? 'Cancel' : 'Schedule Session'}</span>
           </button>
         </div>
 
         {showScheduleForm && (
           <form
+            id="calendar-schedule-form"
             onSubmit={handleAddSchedule}
             className="mb-5 p-4 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] space-y-3"
           >
@@ -340,6 +417,7 @@ export function CalendarWidget({
               </select>
               <input
                 aria-label="Scheduled time"
+                aria-invalid={Boolean(formError)}
                 type="time"
                 value={newTime}
                 onChange={(e) => {
@@ -359,7 +437,7 @@ export function CalendarWidget({
             )}
             <button
               type="submit"
-              disabled={isAtScheduleCap}
+              disabled={!onUpdateUser || isAtScheduleCap}
               className="amoled-btn-primary text-white text-xs font-bold px-4 py-2 rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isAtScheduleCap
@@ -373,6 +451,7 @@ export function CalendarWidget({
           <div className="flex-1 flex flex-col items-center justify-center text-center py-8">
             <CalendarIcon
               size={36}
+              aria-hidden="true"
               className="mb-3 text-violet-700 dark:text-violet-400"
             />
             <p className="text-sm font-semibold text-[#140f1f] dark:text-white">
@@ -382,11 +461,15 @@ export function CalendarWidget({
               Schedule a practice session on this date or launch a live mock
               interview right now.
             </p>
-            <div className="flex items-center gap-3 mt-5">
+            <div className="flex flex-wrap items-center justify-center gap-3 mt-5">
               <button
                 type="button"
-                onClick={() => setShowScheduleForm(true)}
-                className="px-4 py-2 rounded-xl bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#140f1f] dark:text-white transition-colors cursor-pointer"
+                disabled={!onUpdateUser}
+                onClick={() => {
+                  setFormError('');
+                  setShowScheduleForm(true);
+                }}
+                className="px-4 py-2 rounded-xl bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#140f1f] dark:text-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Add to Schedule
               </button>
@@ -401,10 +484,18 @@ export function CalendarWidget({
           </div>
         ) : (
           <div className="space-y-5">
+            {formError && !showScheduleForm && (
+              <p
+                role="alert"
+                className="text-xs text-rose-700 dark:text-rose-400"
+              >
+                {formError}
+              </p>
+            )}
             {selectedUpcoming.length > 0 && (
               <div className="space-y-3">
                 <div className="flex items-center gap-2 text-xs font-bold text-purple-700 dark:text-purple-400">
-                  <Clock size={14} />
+                  <Clock size={14} aria-hidden="true" />
                   <span>Scheduled Practice</span>
                 </div>
                 {selectedUpcoming.map((session) => (
@@ -413,8 +504,11 @@ export function CalendarWidget({
                     className="p-4 rounded-xl border border-violet-500/35 bg-white dark:bg-black flex flex-col sm:flex-row sm:items-center justify-between gap-4"
                   >
                     <div className="flex items-start gap-3">
-                      <div className="p-2 rounded-lg bg-violet-100 dark:bg-violet-600/20 text-violet-700 dark:text-violet-400 shrink-0">
-                        <Building size={16} />
+                      <div
+                        aria-hidden="true"
+                        className="p-2 rounded-lg bg-violet-100 dark:bg-violet-600/20 text-violet-700 dark:text-violet-400 shrink-0"
+                      >
+                        <Building size={16} aria-hidden="true" />
                       </div>
                       <div>
                         <div className="text-sm font-bold text-[#140f1f] dark:text-white">
@@ -442,7 +536,7 @@ export function CalendarWidget({
                         }
                         className="px-3 py-1.5 rounded-lg amoled-btn-primary text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                       >
-                        <PlayCircle size={13} />
+                        <PlayCircle size={13} aria-hidden="true" />
                         <span>Launch</span>
                       </button>
                       <button
@@ -450,18 +544,19 @@ export function CalendarWidget({
                         onClick={() => handleDownloadIcs(session)}
                         aria-label={`Export ${session.company} calendar invite`}
                         title="Download .ics calendar invite"
-                        className="p-1.5 rounded-lg bg-[#faf8ff] dark:bg-[#08050f] border border-[#e4ddf5] dark:border-[#26193f] text-[#5a5170] dark:text-[#a69cbe] hover:text-violet-700 dark:hover:text-violet-300 transition-colors cursor-pointer"
+                        className="p-1.5 rounded-lg bg-[#faf8ff] dark:bg-[#08050f] border border-[#e4ddf5] dark:border-[#26193f] text-[#5a5170] dark:text-[#a69cbe] hover:text-violet-700 dark:hover:text-violet-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 transition-colors cursor-pointer"
                       >
-                        <Download size={14} />
+                        <Download size={14} aria-hidden="true" />
                       </button>
                       <button
                         type="button"
+                        disabled={!onUpdateUser}
                         onClick={() => handleDeleteScheduled(session.id)}
                         aria-label={`Delete scheduled ${session.company} session`}
-                        className="p-1.5 rounded-lg bg-[#faf8ff] dark:bg-[#08050f] border border-[#e4ddf5] dark:border-[#26193f] text-[#5a5170] dark:text-[#a69cbe] hover:text-rose-700 dark:hover:text-rose-400 transition-colors cursor-pointer"
+                        className="p-1.5 rounded-lg bg-[#faf8ff] dark:bg-[#08050f] border border-[#e4ddf5] dark:border-[#26193f] text-[#5a5170] dark:text-[#a69cbe] hover:text-rose-700 dark:hover:text-rose-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         title="Remove scheduled session"
                       >
-                        <Trash2 size={14} />
+                        <Trash2 size={14} aria-hidden="true" />
                       </button>
                     </div>
                   </div>
@@ -472,7 +567,7 @@ export function CalendarWidget({
             {selectedPast.length > 0 && (
               <div className="space-y-3">
                 <div className="flex items-center gap-2 text-xs font-bold text-emerald-700 dark:text-emerald-400">
-                  <CheckCircle2 size={14} />
+                  <CheckCircle2 size={14} aria-hidden="true" />
                   <span>Completed Sessions</span>
                 </div>
                 {selectedPast.map((session) => (
@@ -490,8 +585,13 @@ export function CalendarWidget({
                         </div>
                       </div>
                       <div className="text-sm font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
-                        <Target size={13} />
-                        <span>{clampScore(Math.round(session.score))}%</span>
+                        <Target size={13} aria-hidden="true" />
+                        <span>
+                          {Number.isFinite(Number(session.score))
+                            ? clampScore(Math.round(Number(session.score)))
+                            : 0}
+                          %
+                        </span>
                       </div>
                     </div>
                     {session.overallSummary && (
