@@ -401,6 +401,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/live/LiveResumeDrawer.tsx`
 - **What Changed**: Guarded `skills`, `projects`, and `tailoredAngles` with `Array.isArray` and non-empty string filters plus `"None parsed"` empty-state fallbacks; added fallback header labels when candidate name or filename is blank; added `role="region"` with `aria-labelledby` (`useId`), IME/repeat/modifier-safe `Escape` closing when focus is inside the drawer, `useReducedMotion` transitions, truncation/wrapping safety for long names and text, a `focus-visible` ring on the close button, and `aria-hidden` on decorative icons.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-72` — Live Audio Waveform Telemetry Guards, Pause Consistency & Accessibility (`AudioWaveformVisualizer.tsx`)
+- **Files Modified**: `src/components/live/AudioWaveformVisualizer.tsx`
+- **What Changed**: Clamped `rmsLevel` safely to `[0, 1]` with finite checks and added fallback labels for blank or paused `dbLabel` values; zeroed the meter bar while `isThinking`, `isSpeaking`, or `paused` so it matches paused status copy; honored `useReducedMotion` on the level meter bar transition; wrapped the widget in `role="region"` with `aria-label`, added a discrete `sr-only` `role="status"` announcer that skips rapid voice-level flicker, expanded `min-w-[4rem]` for longer labels like `Unavailable`, added `min-w-0` overflow guards, and marked decorative icons `aria-hidden`.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
 
 
 
