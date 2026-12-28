@@ -25,7 +25,10 @@ import {
   Lightbulb,
   Shuffle,
   RotateCcw,
+  X,
 } from 'lucide-react';
+
+const MAX_OUTLINE_CHARS = 1500;
 
 interface QuestionBankViewProps {
   user?: User | null;
@@ -52,6 +55,7 @@ export function QuestionBankView({
     () => user?.questionNotes ?? {}
   );
   const [savingQuestionId, setSavingQuestionId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const latestNotesRef = useRef<Record<string, string>>(outlineNotes);
   latestNotesRef.current = outlineNotes;
@@ -74,6 +78,7 @@ export function QuestionBankView({
       latestNotesRef.current = incomingNotes;
       setOutlineNotes(incomingNotes);
       setSavingQuestionId(null);
+      setActionError(null);
       setExpandedTipsId(null);
       return;
     }
@@ -95,9 +100,13 @@ export function QuestionBankView({
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
         if (onUpdateUserRef.current) {
-          onUpdateUserRef.current({
-            questionNotes: normalizeQuestionNotes(latestNotesRef.current) ?? {},
-          });
+          try {
+            onUpdateUserRef.current({
+              questionNotes: normalizeQuestionNotes(latestNotesRef.current) ?? {},
+            });
+          } catch {
+            // Avoid throwing during unmount cleanup.
+          }
         }
       }
     };
@@ -105,18 +114,25 @@ export function QuestionBankView({
 
   const persistOutlineNotes = (nextNotes: Record<string, string>) => {
     if (!onUpdateUserRef.current) return;
-    const normalized = normalizeQuestionNotes(nextNotes) ?? {};
-    onUpdateUserRef.current({ questionNotes: normalized });
-    setSavingQuestionId(null);
+    try {
+      const normalized = normalizeQuestionNotes(nextNotes) ?? {};
+      onUpdateUserRef.current({ questionNotes: normalized });
+      setActionError(null);
+    } catch {
+      setActionError('Could not save your approach outline. Please try again.');
+    } finally {
+      setSavingQuestionId(null);
+    }
   };
 
   const handleOutlineChange = (questionId: string, value: string) => {
     const nextNotes = {
       ...latestNotesRef.current,
-      [questionId]: value.slice(0, 1500),
+      [questionId]: value.slice(0, MAX_OUTLINE_CHARS),
     };
     latestNotesRef.current = nextNotes;
     setOutlineNotes(nextNotes);
+    setActionError(null);
     if (!onUpdateUserRef.current) return;
     setSavingQuestionId(questionId);
     if (saveTimerRef.current !== null) {
@@ -137,7 +153,7 @@ export function QuestionBankView({
   };
 
   const bookmarkedIds = useMemo(
-    () => user?.bookmarkedQuestionIds || [],
+    () => (Array.isArray(user?.bookmarkedQuestionIds) ? user.bookmarkedQuestionIds : []),
     [user?.bookmarkedQuestionIds]
   );
   const savedInBankCount = useMemo(
@@ -147,11 +163,16 @@ export function QuestionBankView({
 
   const toggleBookmark = (id: string) => {
     if (!onUpdateUser) return;
-    const exists = bookmarkedIds.includes(id);
-    const updated = exists
-      ? bookmarkedIds.filter((item) => item !== id)
-      : [...bookmarkedIds, id];
-    onUpdateUser({ bookmarkedQuestionIds: updated });
+    try {
+      const exists = bookmarkedIds.includes(id);
+      const updated = exists
+        ? bookmarkedIds.filter((item) => item !== id)
+        : [...bookmarkedIds, id];
+      onUpdateUser({ bookmarkedQuestionIds: updated });
+      setActionError(null);
+    } catch {
+      setActionError('Could not update bookmark. Please try again.');
+    }
   };
 
   const filtered = useMemo(
@@ -214,7 +235,11 @@ export function QuestionBankView({
     e: React.KeyboardEvent<HTMLButtonElement>,
     currentTab: 'all' | 'saved'
   ) => {
-    if (isComposingShortcutEvent(e.nativeEvent) || hasSystemModifierKey(e.nativeEvent)) {
+    if (
+      e.nativeEvent.repeat ||
+      isComposingShortcutEvent(e.nativeEvent) ||
+      hasSystemModifierKey(e.nativeEvent)
+    ) {
       return;
     }
     const mappedKey =
@@ -288,8 +313,9 @@ export function QuestionBankView({
         <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
+            disabled={mockQuestions.length === 0}
             onClick={handleRandomDrill}
-            className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#140f1f] dark:text-violet-200 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#140f1f] dark:text-violet-200 transition-colors flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
           >
             <Shuffle size={14} aria-hidden="true" />
             <span>Random Drill</span>
@@ -297,20 +323,37 @@ export function QuestionBankView({
           <button
             type="button"
             onClick={() => onNavigate('simulation')}
-            className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#140f1f] dark:text-violet-200 transition-colors cursor-pointer whitespace-nowrap"
+            className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#140f1f] dark:text-violet-200 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
           >
             AI Question Generator
           </button>
           <button
             type="button"
             onClick={() => onNavigate('setup')}
-            className="flex items-center gap-2 px-5 py-2.5 amoled-btn-primary text-white text-xs font-bold rounded-xl transition-all cursor-pointer whitespace-nowrap"
+            className="flex items-center gap-2 px-5 py-2.5 amoled-btn-primary text-white text-xs font-bold rounded-xl transition-all cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
           >
             <PlayCircle size={16} aria-hidden="true" />
             <span>Start Mock Interview</span>
           </button>
         </div>
       </div>
+
+      {actionError && (
+        <div
+          role="alert"
+          className="rounded-xl px-4 py-3 text-xs font-medium flex items-center justify-between gap-3 border bg-rose-500/10 border-rose-500/40 text-rose-700 dark:text-rose-300"
+        >
+          <span>{actionError}</span>
+          <button
+            type="button"
+            aria-label="Dismiss error"
+            onClick={() => setActionError(null)}
+            className="p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 shrink-0"
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {/* Filters & Segmented Tabs */}
       <div className="amoled-surface rounded-2xl p-5 space-y-4">
@@ -332,7 +375,7 @@ export function QuestionBankView({
               tabIndex={activeTab === 'all' ? 0 : -1}
               onClick={() => setActiveTab('all')}
               onKeyDown={(e) => handleTabKeyDown(e, 'all')}
-              className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                 activeTab === 'all'
                   ? 'bg-violet-600 text-white'
                   : 'text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white'
@@ -352,7 +395,7 @@ export function QuestionBankView({
               tabIndex={activeTab === 'saved' ? 0 : -1}
               onClick={() => setActiveTab('saved')}
               onKeyDown={(e) => handleTabKeyDown(e, 'saved')}
-              className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                 activeTab === 'saved'
                   ? 'bg-violet-600 text-white'
                   : 'text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white'
@@ -361,12 +404,12 @@ export function QuestionBankView({
               Saved Bookmarks ({savedInBankCount})
             </button>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             {hasActiveFilters && (
               <button
                 type="button"
                 onClick={clearFilters}
-                className="text-xs font-semibold text-violet-700 dark:text-violet-300 hover:underline flex items-center gap-1 cursor-pointer"
+                className="text-xs font-semibold text-violet-700 dark:text-violet-300 hover:underline flex items-center gap-1 cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
               >
                 <RotateCcw size={12} aria-hidden="true" />
                 <span>Clear filters</span>
@@ -398,7 +441,9 @@ export function QuestionBankView({
               if (
                 e.key === 'Escape' &&
                 searchTerm &&
-                !isComposingShortcutEvent(e.nativeEvent)
+                !e.nativeEvent.repeat &&
+                !isComposingShortcutEvent(e.nativeEvent) &&
+                !hasSystemModifierKey(e.nativeEvent)
               ) {
                 e.stopPropagation();
                 setSearchTerm('');
@@ -410,7 +455,7 @@ export function QuestionBankView({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <select
             aria-label="Filter by category"
-            className="bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-violet-100 text-xs rounded-xl p-3 outline-none focus:border-violet-500 cursor-pointer"
+            className="bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-violet-100 text-xs rounded-xl p-3 outline-none focus:border-violet-500 focus-visible:ring-2 focus-visible:ring-violet-500 cursor-pointer"
             value={filterCategory}
             onChange={(e) => setFilterCategory(e.target.value)}
           >
@@ -421,7 +466,7 @@ export function QuestionBankView({
           </select>
           <select
             aria-label="Filter by company"
-            className="bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-violet-100 text-xs rounded-xl p-3 outline-none focus:border-violet-500 cursor-pointer"
+            className="bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-violet-100 text-xs rounded-xl p-3 outline-none focus:border-violet-500 focus-visible:ring-2 focus-visible:ring-violet-500 cursor-pointer"
             value={filterCompany}
             onChange={(e) => setFilterCompany(e.target.value)}
           >
@@ -434,7 +479,7 @@ export function QuestionBankView({
           </select>
           <select
             aria-label="Filter by role"
-            className="bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-violet-100 text-xs rounded-xl p-3 outline-none focus:border-violet-500 cursor-pointer"
+            className="bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-violet-100 text-xs rounded-xl p-3 outline-none focus:border-violet-500 focus-visible:ring-2 focus-visible:ring-violet-500 cursor-pointer"
             value={filterRole}
             onChange={(e) => setFilterRole(e.target.value)}
           >
@@ -447,7 +492,7 @@ export function QuestionBankView({
           </select>
           <select
             aria-label="Filter by career level"
-            className="bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-violet-100 text-xs rounded-xl p-3 outline-none focus:border-violet-500 cursor-pointer"
+            className="bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-violet-100 text-xs rounded-xl p-3 outline-none focus:border-violet-500 focus-visible:ring-2 focus-visible:ring-violet-500 cursor-pointer"
             value={filterLevel}
             onChange={(e) =>
               setFilterLevel(e.target.value as '' | ExperienceTier)
@@ -462,7 +507,7 @@ export function QuestionBankView({
           </select>
           <select
             aria-label="Filter by difficulty"
-            className="bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-violet-100 text-xs rounded-xl p-3 outline-none focus:border-violet-500 cursor-pointer"
+            className="bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-violet-100 text-xs rounded-xl p-3 outline-none focus:border-violet-500 focus-visible:ring-2 focus-visible:ring-violet-500 cursor-pointer"
             value={filterDiff}
             onChange={(e) => setFilterDiff(e.target.value)}
           >
@@ -500,12 +545,23 @@ export function QuestionBankView({
         {filtered.map((q) => {
           const isSaved = bookmarkedIds.includes(q.id);
           const isExpanded = expandedTipsId === q.id;
+          const safeTips = Array.isArray(q.tips)
+            ? q.tips
+                .filter((tip): tip is string => typeof tip === 'string')
+                .map((tip) => tip.trim())
+                .filter((tip) => tip.length > 0)
+            : [];
+          const noteValue = outlineNotes[q.id] || '';
+          const noteLen = noteValue.length;
+          const rawAsked = Number(q.timesAsked);
+          const safeAsked =
+            Number.isFinite(rawAsked) && rawAsked > 0 ? Math.round(rawAsked) : 0;
           return (
             <div
               key={q.id}
-              className="amoled-surface rounded-2xl p-6 flex flex-col justify-between gap-5 hover:border-violet-500/50 transition-colors"
+              className="amoled-surface rounded-2xl p-6 flex flex-col justify-between gap-5 hover:border-violet-500/50 transition-colors min-w-0"
             >
-              <div className="space-y-3">
+              <div className="space-y-3 min-w-0">
                 {/* Quiet unboxed metadata line */}
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#5a5170] dark:text-[#a69cbe]">
                   <div className="flex flex-wrap items-center gap-2">
@@ -538,7 +594,7 @@ export function QuestionBankView({
                   </div>
                 )}
 
-                <h3 className="text-base font-bold text-[#140f1f] dark:text-white leading-snug">
+                <h3 className="text-base font-bold text-[#140f1f] dark:text-white leading-snug break-words">
                   {q.text}
                 </h3>
 
@@ -547,15 +603,20 @@ export function QuestionBankView({
                     id={`prep-panel-${q.id}`}
                     className="p-3.5 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] space-y-3"
                   >
-                    {q.tips && q.tips.length > 0 && (
+                    {safeTips.length > 0 && (
                       <div className="space-y-1.5">
                         <div className="flex items-center gap-1.5 text-xs font-semibold text-violet-700 dark:text-purple-400">
                           <Lightbulb size={13} aria-hidden="true" />
                           <span>Interviewer Hints &amp; Key Signals</span>
                         </div>
                         <ul className="space-y-1 text-xs text-[#362f47] dark:text-[#d8d0ea]">
-                          {q.tips.map((tip, idx) => (
-                            <li key={idx}>• {tip}</li>
+                          {safeTips.map((tip, idx) => (
+                            <li key={idx} className="flex gap-2">
+                              <span aria-hidden="true" className="text-violet-700 dark:text-violet-400">
+                                •
+                              </span>
+                              <span className="break-words">{tip}</span>
+                            </li>
                           ))}
                         </ul>
                       </div>
@@ -576,7 +637,7 @@ export function QuestionBankView({
                           >
                             {savingQuestionId === q.id
                               ? 'Saving draft...'
-                              : (outlineNotes[q.id] || '').trim()
+                              : noteValue.trim()
                                 ? 'Saved to encrypted profile'
                                 : ''}
                           </span>
@@ -584,9 +645,10 @@ export function QuestionBankView({
                       </div>
                       <textarea
                         id={`outline-${q.id}`}
+                        aria-describedby={`outline-meta-${q.id}`}
                         rows={2}
-                        maxLength={1500}
-                        value={outlineNotes[q.id] || ''}
+                        maxLength={MAX_OUTLINE_CHARS}
+                        value={noteValue}
                         onChange={(e) =>
                           handleOutlineChange(q.id, e.target.value)
                         }
@@ -594,7 +656,9 @@ export function QuestionBankView({
                         onKeyDown={(e) => {
                           if (
                             e.key === 'Escape' &&
-                            !isComposingShortcutEvent(e.nativeEvent)
+                            !e.nativeEvent.repeat &&
+                            !isComposingShortcutEvent(e.nativeEvent) &&
+                            !hasSystemModifierKey(e.nativeEvent)
                           ) {
                             e.stopPropagation();
                             flushOutlineNotes();
@@ -603,8 +667,25 @@ export function QuestionBankView({
                           }
                         }}
                         placeholder="Key invariants, complexity goal, or STAR outcome..."
-                        className="w-full rounded-lg bg-[#faf8ff] dark:bg-[#08050f] border border-[#e4ddf5] dark:border-[#26193f] px-3 py-2 text-xs text-[#140f1f] dark:text-white focus:ring-1 focus:ring-violet-500 outline-none resize-none"
+                        className="w-full rounded-lg bg-[#faf8ff] dark:bg-[#08050f] border border-[#e4ddf5] dark:border-[#26193f] px-3 py-2 text-xs text-[#140f1f] dark:text-white focus:ring-2 focus:ring-violet-500 outline-none resize-none"
                       />
+                      <div
+                        id={`outline-meta-${q.id}`}
+                        className="flex items-center justify-between gap-2 text-[11px] text-[#5a5170] dark:text-[#a69cbe]"
+                      >
+                        <span>Press Escape to close and return focus.</span>
+                        {noteLen >= 1200 && (
+                          <span
+                            className={`font-mono tabular-nums font-medium ${
+                              noteLen >= 1450
+                                ? 'text-rose-700 dark:text-rose-400'
+                                : 'text-amber-700 dark:text-amber-300'
+                            }`}
+                          >
+                            {noteLen}/{MAX_OUTLINE_CHARS}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
                 )}
@@ -612,9 +693,9 @@ export function QuestionBankView({
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#e4ddf5] dark:border-[#26193f]">
                 <span className="text-xs text-[#5a5170] dark:text-[#a69cbe] font-mono tabular-nums">
-                  {q.timesAsked || 0} candidate runs
+                  {safeAsked} {safeAsked === 1 ? 'candidate run' : 'candidate runs'}
                 </span>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     ref={(el) => {
                       prepButtonRefs.current[q.id] = el;
@@ -623,7 +704,7 @@ export function QuestionBankView({
                     aria-expanded={isExpanded}
                     aria-controls={`prep-panel-${q.id}`}
                     onClick={() => toggleExpandedTips(q.id)}
-                    className="px-3 py-1.5 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-xs font-medium text-[#362f47] dark:text-[#d8d0ea] hover:text-[#140f1f] dark:hover:text-white flex items-center gap-1 cursor-pointer"
+                    className="px-3 py-1.5 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-xs font-medium text-[#362f47] dark:text-[#d8d0ea] hover:text-[#140f1f] dark:hover:text-white flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                   >
                     <span>{isExpanded ? 'Close Prep' : 'Prep & Outline'}</span>
                     {isExpanded ? (
@@ -637,7 +718,7 @@ export function QuestionBankView({
                     aria-pressed={isSaved}
                     disabled={!onUpdateUser}
                     onClick={() => toggleBookmark(q.id)}
-                    className={`px-3 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                       isSaved
                         ? 'bg-violet-600/15 border-violet-500/40 text-violet-700 dark:text-violet-300'
                         : 'bg-white dark:bg-black border-[#e4ddf5] dark:border-[#26193f] text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white'
@@ -660,7 +741,7 @@ export function QuestionBankView({
                   <button
                     type="button"
                     onClick={() => launchQuestion(q)}
-                    className="px-3 py-1.5 rounded-lg amoled-btn-primary text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+                    className="px-3 py-1.5 rounded-lg amoled-btn-primary text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                   >
                     <PlayCircle size={14} aria-hidden="true" />
                     <span>Practice</span>
@@ -680,12 +761,12 @@ export function QuestionBankView({
                   ? 'No saved bookmarks match your current filters.'
                   : 'No questions match your current filters.'}
             </p>
-            <div className="flex items-center justify-center gap-2">
+            <div className="flex flex-wrap items-center justify-center gap-2">
               {hasActiveFilters && (
                 <button
                   type="button"
                   onClick={clearFilters}
-                  className="px-4 py-2 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#140f1f] dark:text-white cursor-pointer"
+                  className="px-4 py-2 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#140f1f] dark:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                 >
                   Reset Filters
                 </button>
@@ -694,7 +775,7 @@ export function QuestionBankView({
                 <button
                   type="button"
                   onClick={() => setActiveTab('all')}
-                  className="px-4 py-2 rounded-xl bg-white dark:bg-black border border-violet-500/40 text-xs font-semibold text-violet-700 dark:text-violet-300 cursor-pointer"
+                  className="px-4 py-2 rounded-xl bg-white dark:bg-black border border-violet-500/40 text-xs font-semibold text-violet-700 dark:text-violet-300 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                 >
                   Browse All Questions
                 </button>

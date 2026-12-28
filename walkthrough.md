@@ -409,6 +409,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/HistoryView.tsx`
 - **What Changed**: Added inline dismissible `actionNotice` banners (`role="alert"`/`role="status"`) and `try/catch` error handling for both session deletion and CSV/Markdown Blob exports (with safe cleanup and timer cancellation on unmount/account switch); guarded `pastSessions`, `improvements`, `studyTopics`, scores (`normalizeScore` clamped to `0–100`), and blank company/role/outcome strings; locked modal close, Escape, backdrop click, and row checkboxes while deletion is active (`aria-busy`); added `hasSystemModifierKey` and repeat guards on Escape handlers; honored `prefersReducedMotion` on modal backdrop/dialog transitions; added `focus-visible` rings, `disabled:cursor-not-allowed`, `aria-hidden` bullets, and `break-words`/`min-w-0` overflow safety.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-74` — Question Bank Save Error Handling, Outline Counter & Keyboard Polish (`QuestionBankView.tsx`)
+- **Files Modified**: `src/components/QuestionBankView.tsx`
+- **What Changed**: Added `try/catch` error handling with a dismissible `role="alert"` banner for outline saves, bookmarks, and unmount flushes; added `aria-describedby` helper copy and a near-limit character counter (`>= 1200` / `1500`) on the approach outline textarea; guarded `bookmarkedQuestionIds`, `tips`, and `timesAsked` (with singular/plural grammar); added repeat and modifier-key guards on tab navigation and Escape handlers; disabled `Random Drill` when empty; added `flex-wrap`, `min-w-0`/`break-words`, `aria-hidden` hint bullets, and `focus-visible` rings across all controls.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
 
 
 
