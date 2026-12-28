@@ -127,16 +127,22 @@ sequenceDiagram
 - **Resilient Extraction + Smart Text Fallback**: Uses a **45-second** Gemini timeout on structured resume extraction. If upstream quota (`429`) or transient timeouts occur on DOCX/TXT uploads, `buildFallbackProfileFromText` extracts skills, projects, years of experience, and custom probe angles directly from the parsed document text and surfaces a transparent warning banner.
 - **Volatile Memory Wipe**: `buffer.fill(0)` and request payload scrubbing execute inside a deterministic `finally` block—zero files are ever written to disk.
 
-### 4. Instant Launch Pre-Warming & Live Interview Studio (`src/lib/interviewPrewarm.ts`, `src/components/LiveInterviewView.tsx`)
+### 4. Instant Launch Pre-Warming & Live Interview Studio (`src/lib/interviewPrewarm.ts`, `src/components/LiveInterviewView.tsx`, `src/components/live/`)
 - **Pre-Warming**: Fires Turn 1 opening prompt generation asynchronously with quota-safe backoff when launching a session so the interviewer begins immediately without awkward dead air.
-- **Multimodal Controls**: Supports browser Web Speech API voice recognition (STT), neural voice synthesis readout (TTS), optional focus webcam preview (`react-webcam`), real-time text editor/submission, and mid-session pause/restart controls.
+- **Modular Live Studio**:
+  - `LiveInterviewerStage.tsx`: Interviewer portrait/fallback stage, active speaking equalizer, turn counter, and retry handling.
+  - `LiveMediaTranscriptPane.tsx`: Optional focus webcam preview (`react-webcam`), Web Speech API voice recognition (STT), neural readout (TTS), bounded answer editor with shortcut hints, and keyboard-scrollable live transcript log (`role="log"`).
+  - `LiveScratchpadControlsPane.tsx`: Accessible tabbed `Code Pad` / `Architecture Notes` scratchpad with bounded template insertion, voice selector, and grouped session controls.
+  - `LiveResumeDrawer.tsx`: Slide-over resume context drawer with empty-state guards and `Escape` close support.
+  - `AudioWaveformVisualizer.tsx`: Real-time microphone monitor with safe level clamping, pause-state consistency, reduced-motion support, and discrete screen-reader status announcements.
 
 ### 5. Comprehensive Evaluation, Analytics, Learner & Certificates
 - **Circular 5-Axis Scorecard (`ResultsView.tsx`)**: Scores **Technical Depth**, **Resume Alignment**, **System Architecture**, **Communication**, and **Problem Solving**, alongside **Crack Probability**, per-question verdicts (`Strong` / `Partial` / `Needs Depth`), **Ideal Benchmark Answers**, targeted improvement areas, and one-click **PDF Export** (`jspdf` + `html-to-image`).
-- **Simulation Mode (`SimulationView.tsx`)**: Full-loop pressure simulator mirroring multi-round pacing.
-- **AI Career Insights (`SuggestionsView.tsx`)**: Longitudinal cross-session synthesis of strengths, blind spots, and multi-week prep plans via `/api/insights`.
+- **AI Question Simulation (`SimulationView.tsx`)**: Generates 5 tailored interview prompts calibrated to company, role, experience tier, and optional resume context, featuring local caching, rate-limit cooldown countdowns, cancel support, and one-click handoff into the Live Studio.
+- **Resume Quality & Diagnostics (`ResumeQualityChecker.tsx`, `ResumeDiagnosticLogs.tsx`)**: Deterministic client-side resume review checklists, exportable Markdown reports, and filterable parsing diagnostics.
+- **AI Career Insights (`SuggestionsView.tsx`)**: Longitudinal cross-session synthesis of strengths, growth areas, and study plans via `/api/insights` with caching, cooldown handling, cancel support, and empty-state fallbacks.
 - **Auto-Learner (`LearnerView.tsx`)**: Generates structured topic masterclasses and interview drills via `/api/learner`.
-- **Question Bank (`QuestionBankView.tsx`) & History (`HistoryView.tsx`)**: Searchable curated questions with bookmark persistence and full past-session inspection.
+- **Question Bank (`QuestionBankView.tsx`) & History (`HistoryView.tsx`)**: Searchable curated scenarios with debounced outline notes, bookmarks, multi-select bulk deletion with inline error feedback, CSV/Markdown export, and accessible session summary modals.
 - **Verifiable Certificates (`CertificateView.tsx` & `PublicCertificateView.tsx`)**: Generates shareable completion certificates for high-scoring interview tracks.
 
 ### 6. Year 5026 Horizon Lab & D3 Temporal Database (`HorizonLabView.tsx`, `TemporalDatabaseD3.tsx`, `QuantumChronosTransition.tsx`)
@@ -255,15 +261,18 @@ Any tampering with `ct` or `iv` causes Web Crypto's GCM authentication tag verif
 
 ## API Reference
 
-All `/api/*` endpoints enforce `Cache-Control: no-store, private`, recursive payload sanitization, and a `60 req/min` per-IP sliding-window rate limit.
+All `/api/*` endpoints enforce `Cache-Control: no-store, private`, recursive payload sanitization, and a `60 req/min` per-IP sliding-window rate limit (excluding `/api/health`).
 
 | Endpoint | Method | Request / Behavior | Response |
 | :--- | :--- | :--- | :--- |
+| `/api/session` | `GET` | Issues/refreshes the ephemeral API session token cookie/header | `{ token, expiresIn }` |
+| `/api/health` | `GET` | Lightweight liveness check (rate-limit exempt) | `{ status: "ok", ... }` |
 | `/api/security-status` | `GET` | Queries live server transport, headers, and rate quota | `{ tlsEncrypted, hstsEnabled, cspEnabled, zeroRetentionResumeProcessing, rateLimit, headersActive, checkedAt }` |
 | `/api/parse-resume` | `POST` | Zero-retention PDF/DOCX/TXT parser (`<= 8 MB`, magic-byte checks, 45s timeout, DOCX/TXT smart fallback, buffer wipe) | `{ extractionMode, warning?, profile: ResumeProfile }` |
 | `/api/interact` | `POST` | Generates adaptive interviewer turn calibrated to playbook, tier (`1–10`), history, and resume | `{ reply, tierInfo, tierShift, adaptiveReason, meta }` |
+| `/api/simulate-questions` | `POST` | Synthesizes 5 tailored interview prompts for a target company, role, level, and optional resume | `{ questions, difficultyTier?, tierLabel?, fallback? }` |
 | `/api/evaluate` | `POST` | Grades full session transcript across 5 axes, crack probability, per-question reviews, and study topics | `{ crackProbability, overallScore, skillScores, questionReviews, improvements, studyTopics }` |
-| `/api/insights` | `POST` | Synthesizes multi-session performance trends and longitudinal recommendations | `{ strengths, gaps, studyPlan, companyReadiness }` |
+| `/api/insights` | `POST` | Synthesizes multi-session performance trends and longitudinal coaching recommendations | `{ strengths, weaknesses, studyPlan, overallAdvice }` |
 | `/api/learner` | `POST` | Generates interactive study briefs and coding/architecture drills for a requested engineering topic | `{ summary, keyConcepts, commonPitfalls, practiceQuestions }` |
 | `/api/horizon-research` | `POST` | Synthesizes a Year 5026 research dossier for any `topic` / `domainTopic` | `{ topic, eraTitle, substrateShift, algorithmBreakthrough, applicationForm, humanAiSymbiosis, paradigmComparisons, frontierInterviewQuestions }` |
 
@@ -273,37 +282,61 @@ All `/api/*` endpoints enforce `Cache-Control: no-store, private`, recursive pay
 
 ```text
 .
-├── server.ts                         # Express entry point, security middleware, Vite dev mount, & /api/* Gemini routes
+├── server.ts                         # Express entry point, security middleware, & Vite dev mount
 ├── metadata.json                     # App metadata & camera/microphone permission declarations
-├── package.json                      # Dependencies & build/dev/lint scripts
+├── package.json                      # Dependencies & dev/lint/test/build/verify scripts
 ├── .env.example                      # Environment variable template (GEMINI_API_KEY, EXTRA_GEMINI_API_KEYS, APP_URL)
 ├── index.html                        # Document shell, favicon, & OpenGraph/SEO metadata
+├── scripts/
+│   └── verify-release.ts             # Release integrity verification pipeline
+├── tests/                            # Automated unit, security, & integration test suite (136 tests)
 └── src/
     ├── App.tsx                       # Root state machine, theme controller, inactivity auto-lock, & view router
     ├── index.css                     # Tailwind CSS v4 tokens & Pure Black / Crisp White + Violet themes
-    ├── types.ts                      # Core TypeScript domain models (User, ResumeProfile, InterviewSession, etc.)
+    ├── types.ts                      # Core TypeScript domain models (User, ResumeProfile, PastSession, etc.)
     ├── data.ts                       # Seed question bank & benchmark role/company catalogs
     ├── data/
     │   └── horizon5026.ts            # Year 5026 pillars, complexity benchmarks, & 16-node D3 Temporal Database
-    ├── lib/
+    ├── server/
+    │   ├── securityMiddleware.ts     # Headers, CSRF/session token, rate limiting, /api/session, /api/health, & status
+    │   └── routes/
+    │       ├── resumeRoutes.ts       # /api/parse-resume ephemeral parser & buffer wipe
+    │       ├── interviewRoutes.ts    # /api/interact, /api/simulate-questions, & /api/evaluate
+    │       └── coachingRoutes.ts     # /api/insights, /api/learner, & /api/horizon-research
+    ├── lib/                          # Domain logic, caches, vault, playbooks, keyboard/transcript/speech helpers
     │   ├── CryptoVault.ts            # Web Crypto AES-256-GCM + IndexedDB key custody + PBKDF2-SHA-256 vault
     │   ├── DifficultyOrchestrator.ts # 10-tier experience calibration & dynamic mid-interview tier stepping
     │   ├── interviewPlaybooks.ts     # Company-authentic loops, coding/design bars, & rubric red flags
     │   ├── interviewPrewarm.ts       # Quota-aware Turn 1 prompt pre-warmer
-    │   └── ApiManager.ts             # Multi-key rotation & 429/403 resiliency manager
+    │   ├── ApiManager.ts             # Multi-key rotation & 429/403 resiliency manager
+    │   ├── keyboardShortcuts.ts      # Shared IME/modifier/repeat guards & menu/tablist focus navigation
+    │   ├── liveTranscript.ts         # Bounded answer/scratchpad helpers & speech delta merging
+    │   ├── resumeQuality.ts          # Deterministic resume quality checklist & Markdown export
+    │   └── ...                       # Analytics, caching, cooldown, speech, PDF export, & session utilities
     └── components/
-        ├── AuthView.tsx              # Sign-in, registration, entropy meter, guest demo, & unlock animation
+        ├── layout/
+        │   ├── AppHeader.tsx         # Top navigation bar, theme menu, guide trigger, & account controls
+        │   └── AppFooter.tsx         # Application footer
+        ├── live/
+        │   ├── LiveInterviewerStage.tsx      # Interviewer portrait, equalizer, & status announcer
+        │   ├── LiveMediaTranscriptPane.tsx   # Webcam/STT controls, answer box, & live transcript log
+        │   ├── LiveScratchpadControlsPane.tsx # Tabbed Code Pad / Architecture Notes & session controls
+        │   ├── LiveResumeDrawer.tsx          # Collapsible resume context drawer
+        │   └── AudioWaveformVisualizer.tsx   # Real-time microphone monitor & waveform canvas
+        ├── AuthView.tsx              # Sign-in, registration, entropy meter, guest demo, & unlock flow
         ├── DashboardView.tsx         # Hub overview, streaks, calendar, & recent sessions
         ├── SetupView.tsx             # Playbooks, experience slider, & 8 MB PDF/DOCX/TXT resume uploader
+        ├── ResumeQualityChecker.tsx  # Filterable resume audit checklist & Markdown download
+        ├── ResumeDiagnosticLogs.tsx  # Copyable resume parsing diagnostics panel
         ├── LiveInterviewView.tsx     # Voice/text studio, focus webcam, & live tier shift display
         ├── ResultsView.tsx           # 5-axis circular scorecard, ideal benchmarks, & PDF export
-        ├── SimulationView.tsx        # Multi-round loop pressure simulator
+        ├── SimulationView.tsx        # 5-prompt AI Question Generator with caching & cooldowns
         ├── SecurityView.tsx          # Live AES-256-GCM audit, ciphertext proof, key rotation, & vault wipe
         ├── HorizonLabView.tsx        # Year 5026 Horizon Lab (Tracks, Evolution Lab, Temporal DB, Research AI)
         ├── TemporalDatabaseD3.tsx    # Interactive D3 SVG lineage timeline & discovery explorer (2026–5026)
         ├── QuantumChronosTransition.tsx # motion/react radial particle distortion transition
-        ├── QuestionBankView.tsx      # Searchable company/category question explorer with bookmarks
-        ├── HistoryView.tsx           # Encrypted past-session archive
+        ├── QuestionBankView.tsx      # Searchable question bank, outline notes, & bookmarks
+        ├── HistoryView.tsx           # Encrypted past-session archive with export & bulk delete
         ├── SuggestionsView.tsx       # AI longitudinal insights across past interviews
         ├── LearnerView.tsx           # On-demand AI topic curriculum generator
         ├── CertificateView.tsx       # Verifiable completion certificates
@@ -311,7 +344,8 @@ All `/api/*` endpoints enforce `Cache-Control: no-store, private`, recursive pay
         ├── DailyGoalTracker.tsx      # Daily interview cadence tracker
         ├── CalendarWidget.tsx        # Session scheduling widget
         ├── Badges.tsx                # Achievement & milestone badges
-        ├── GuideModal.tsx            # Interactive platform guide & accessibility shortcut modal
+        ├── ErrorBoundary.tsx         # React error boundary fallback
+        ├── GuideModal.tsx            # Accessible platform guide & keyboard shortcut modal
         └── Logo.tsx                  # Brand emblem component
 ```
 
@@ -344,9 +378,19 @@ npm run dev
 # 3. Run TypeScript type check
 npm run lint
 
-# 4. Build production frontend (dist/) and bundled server (dist/server.cjs)
+# 4. Run automated unit, security, and integration tests (136 tests)
+npm test
+
+# 5. Run full release integrity verification (lint, supply chain, tests, & production build)
+npm run verify:release
+
+# 6. Build production frontend (dist/) and bundled server (dist/server.cjs)
 npm run build
 
-# 5. Start production server
+# 7. Start production server
 npm start
 ```
+
+### Testing & Verification
+
+The automated test suite (`tests/*.test.ts`, executed via `tsx --test`) covers security middleware, ephemeral Express routes, resume parsing and validation, vault encryption and concurrency, adaptive difficulty orchestration, caching/cooldown contracts, speech utilities, keyboard shortcuts, and D3 temporal lineage helpers. Run `npm run verify:release` before shipping changes to confirm every release integrity gate passes.

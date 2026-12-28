@@ -425,6 +425,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/SuggestionsView.tsx`
 - **What Changed**: Added synchronous `isFetchingRef` lock on user-triggered refreshes and retries, a `Cancel` button during active loading, and a discrete `sr-only` `role="status"` announcer; safely caught sync/async rejections when persisting cached insights in the background; resynced `cooldownSeconds` on account changes; added `Array.isArray` and blank-string guards across `scoreHistory`, `pastSessions`, `improvements`, resume `skills`/`fileName`, and insight sections plus an empty-content fallback state; and added `min-w-0`/`break-words` overflow protection and `focus-visible` rings across all controls.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-78` — Documentation & Project Reference Synchronization (`README.md`)
+- **Files Modified**: `README.md`
+- **What Changed**: Updated the Live Studio breakdown to reflect modular `src/components/live/` components; corrected the `SimulationView.tsx` description to AI Question Simulation (5 tailored prompts with local caching, cooldowns, and cancel support); documented `ResumeQualityChecker.tsx`, `ResumeDiagnosticLogs.tsx`, and updated `SuggestionsView.tsx`, `QuestionBankView.tsx`, and `HistoryView.tsx` details; synced the API Reference table to all 10 live endpoints (including `/api/session`, rate-limit-exempt `/api/health`, `/api/security-status`, `/api/simulate-questions`, and updated `/api/insights` keys); refreshed the Project Structure tree (`scripts/verify-release.ts`, `tests/`, `src/server/`, new `src/lib/` helpers, `src/components/layout/`, `src/components/live/`, and `ErrorBoundary.tsx`); and added `npm test`, `npm run verify:release`, and a Testing & Verification summary to the development commands section.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
 
 
 
