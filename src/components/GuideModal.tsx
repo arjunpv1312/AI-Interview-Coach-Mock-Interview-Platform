@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import {
   X,
   BookOpen,
@@ -11,7 +11,11 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { ViewState } from '../types';
-import { getNextMenuFocusIndex } from '../lib/keyboardShortcuts';
+import {
+  getNextMenuFocusIndex,
+  hasSystemModifierKey,
+  isComposingShortcutEvent,
+} from '../lib/keyboardShortcuts';
 
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -27,6 +31,21 @@ interface GuideModalProps {
 
 type GuideSectionId = 'workflow' | 'resume' | 'studio' | 'security' | 'a11y';
 
+const VALID_GUIDE_SECTIONS: readonly GuideSectionId[] = [
+  'workflow',
+  'resume',
+  'studio',
+  'security',
+  'a11y',
+];
+
+function resolveGuideSection(value: unknown): GuideSectionId {
+  return typeof value === 'string' &&
+    VALID_GUIDE_SECTIONS.includes(value as GuideSectionId)
+    ? (value as GuideSectionId)
+    : 'workflow';
+}
+
 export function GuideModal({
   isOpen,
   initialSection = 'workflow',
@@ -35,8 +54,14 @@ export function GuideModal({
   colorMode,
   onToggleColorMode,
 }: GuideModalProps) {
-  const [activeSection, setActiveSection] =
-    useState<GuideSectionId>(initialSection);
+  const baseId = useId();
+  const titleId = `${baseId}-title`;
+  const panelId = `${baseId}-panel`;
+  const getTabId = (id: GuideSectionId) => `${baseId}-tab-${id}`;
+
+  const [activeSection, setActiveSection] = useState<GuideSectionId>(() =>
+    resolveGuideSection(initialSection)
+  );
   const dialogRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -51,7 +76,7 @@ export function GuideModal({
 
   useEffect(() => {
     if (isOpen) {
-      setActiveSection(initialSection);
+      setActiveSection(resolveGuideSection(initialSection));
     }
   }, [isOpen, initialSection]);
 
@@ -84,7 +109,9 @@ export function GuideModal({
         : null;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (isComposingShortcutEvent(e) || hasSystemModifierKey(e)) return;
       if (e.key === 'Escape') {
+        if (e.repeat) return;
         e.preventDefault();
         e.stopPropagation();
         onCloseRef.current();
@@ -130,6 +157,7 @@ export function GuideModal({
         previousFocusRef.current.focus();
       }
       previousFocusRef.current = null;
+      skipRestoreFocusRef.current = false;
     };
   }, [isOpen]);
 
@@ -148,6 +176,13 @@ export function GuideModal({
   ];
 
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (
+      e.nativeEvent.repeat ||
+      isComposingShortcutEvent(e.nativeEvent) ||
+      hasSystemModifierKey(e.nativeEvent)
+    ) {
+      return;
+    }
     if (
       e.key !== 'ArrowRight' &&
       e.key !== 'ArrowLeft' &&
@@ -171,7 +206,9 @@ export function GuideModal({
     if (nextIndex === null) return;
     e.preventDefault();
     setActiveSection(sections[nextIndex].id);
-    tabRefs.current[nextIndex]?.focus();
+    const nextTab = tabRefs.current[nextIndex];
+    nextTab?.focus();
+    nextTab?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   };
 
   const jumpTo = (view: ViewState) => {
@@ -185,7 +222,7 @@ export function GuideModal({
       className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
-      aria-labelledby="guide-modal-title"
+      aria-labelledby={titleId}
       onClick={onClose}
     >
       <div
@@ -195,18 +232,18 @@ export function GuideModal({
       >
         {/* Header */}
         <div className="px-6 py-5 border-b border-[#e4ddf5] dark:border-[#26193f] flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-violet-100 dark:bg-violet-600/20 border border-violet-300 dark:border-violet-500/40 flex items-center justify-center text-violet-700 dark:text-violet-300">
-              <BookOpen size={18} />
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-violet-100 dark:bg-violet-600/20 border border-violet-300 dark:border-violet-500/40 flex items-center justify-center text-violet-700 dark:text-violet-300 shrink-0">
+              <BookOpen size={18} aria-hidden="true" />
             </div>
-            <div>
+            <div className="min-w-0">
               <h2
-                id="guide-modal-title"
-                className="text-lg font-bold text-[#140f1f] dark:text-white"
+                id={titleId}
+                className="text-lg font-bold text-[#140f1f] dark:text-white break-words"
               >
                 Platform Guide &amp; Accessibility Reference
               </h2>
-              <p className="text-xs text-[#5a5170] dark:text-[#a69cbe]">
+              <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] break-words">
                 Step-by-step operating guide, privacy architecture, and keyboard
                 navigation
               </p>
@@ -218,9 +255,9 @@ export function GuideModal({
             type="button"
             onClick={onClose}
             aria-label="Close guide"
-            className="p-2 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white hover:bg-[#f3effb] dark:hover:bg-[#120b1f] transition-colors cursor-pointer"
+            className="p-2 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white hover:bg-[#f3effb] dark:hover:bg-[#120b1f] transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
           >
-            <X size={18} />
+            <X size={18} aria-hidden="true" />
           </button>
         </div>
 
@@ -239,14 +276,14 @@ export function GuideModal({
                   tabRefs.current[idx] = el;
                 }}
                 key={sec.id}
-                id={`guide-tab-${sec.id}`}
+                id={getTabId(sec.id)}
                 type="button"
                 role="tab"
                 aria-selected={active}
-                aria-controls="guide-modal-tabpanel"
+                aria-controls={panelId}
                 tabIndex={active ? 0 : -1}
                 onClick={() => setActiveSection(sec.id)}
-                className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                   active
                     ? 'amoled-btn-primary text-white'
                     : 'text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white hover:bg-[#f3effb] dark:hover:bg-[#120b1f]'
@@ -261,11 +298,12 @@ export function GuideModal({
 
         {/* Body */}
         <div
-          id="guide-modal-tabpanel"
+          id={panelId}
           ref={bodyRef}
           role="tabpanel"
-          aria-labelledby={`guide-tab-${activeSection}`}
-          className="p-6 overflow-y-auto space-y-5 text-sm text-[#362f47] dark:text-[#d8d0ea] custom-scrollbar"
+          aria-labelledby={getTabId(activeSection)}
+          tabIndex={0}
+          className="p-6 overflow-y-auto space-y-5 text-sm text-[#362f47] dark:text-[#d8d0ea] custom-scrollbar focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500"
         >
           {activeSection === 'workflow' && (
             <div className="space-y-4">
@@ -308,22 +346,22 @@ export function GuideModal({
                 <button
                   type="button"
                   onClick={() => jumpTo('setup')}
-                  className="px-4 py-2 rounded-xl amoled-btn-primary text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  className="px-4 py-2 rounded-xl amoled-btn-primary text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                 >
                   <span>Go to Session Setup</span>
-                  <ArrowRight size={14} />
+                  <ArrowRight size={14} aria-hidden="true" />
                 </button>
                 <button
                   type="button"
                   onClick={() => jumpTo('bank')}
-                  className="px-4 py-2 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black text-[#140f1f] dark:text-white text-xs font-semibold hover:border-violet-500 cursor-pointer"
+                  className="px-4 py-2 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black text-[#140f1f] dark:text-white text-xs font-semibold hover:border-violet-500 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                 >
                   Open Study Bank
                 </button>
                 <button
                   type="button"
                   onClick={() => jumpTo('horizon')}
-                  className="px-4 py-2 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black text-violet-700 dark:text-violet-300 text-xs font-semibold hover:border-violet-500 cursor-pointer"
+                  className="px-4 py-2 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black text-violet-700 dark:text-violet-300 text-xs font-semibold hover:border-violet-500 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                 >
                   Open Year 5026 Horizon Lab
                 </button>
@@ -340,6 +378,7 @@ export function GuideModal({
                 <li className="flex items-start gap-2.5 p-3.5 rounded-xl bg-[#faf8ff] dark:bg-black border border-[#e4ddf5] dark:border-[#26193f]">
                   <CheckCircle2
                     size={16}
+                    aria-hidden="true"
                     className="text-violet-600 dark:text-violet-400 shrink-0 mt-0.5"
                   />
                   <span>
@@ -354,6 +393,7 @@ export function GuideModal({
                 <li className="flex items-start gap-2.5 p-3.5 rounded-xl bg-[#faf8ff] dark:bg-black border border-[#e4ddf5] dark:border-[#26193f]">
                   <CheckCircle2
                     size={16}
+                    aria-hidden="true"
                     className="text-violet-600 dark:text-violet-400 shrink-0 mt-0.5"
                   />
                   <span>
@@ -368,6 +408,7 @@ export function GuideModal({
                 <li className="flex items-start gap-2.5 p-3.5 rounded-xl bg-[#faf8ff] dark:bg-black border border-[#e4ddf5] dark:border-[#26193f]">
                   <CheckCircle2
                     size={16}
+                    aria-hidden="true"
                     className="text-violet-600 dark:text-violet-400 shrink-0 mt-0.5"
                   />
                   <span>
@@ -437,9 +478,9 @@ export function GuideModal({
               <button
                 type="button"
                 onClick={() => jumpTo('security')}
-                className="px-4 py-2 rounded-xl border border-violet-500/40 bg-violet-500/10 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                className="px-4 py-2 rounded-xl border border-violet-500/40 bg-violet-500/10 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
               >
-                <ShieldCheck size={14} />
+                <ShieldCheck size={14} aria-hidden="true" />
                 <span>Inspect Live Security Audit</span>
               </button>
             </div>
@@ -466,9 +507,9 @@ export function GuideModal({
                 <button
                   type="button"
                   onClick={onToggleColorMode}
-                  className="px-3.5 py-2 rounded-xl amoled-btn-primary text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  className="px-3.5 py-2 rounded-xl amoled-btn-primary text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                 >
-                  <SunMoon size={14} />
+                  <SunMoon size={14} aria-hidden="true" />
                   <span>
                     Switch to {colorMode === 'dark' ? 'White Mode' : 'Dark Mode'}
                   </span>

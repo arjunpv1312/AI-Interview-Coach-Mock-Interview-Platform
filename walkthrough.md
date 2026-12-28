@@ -413,6 +413,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/QuestionBankView.tsx`
 - **What Changed**: Added `try/catch` error handling with a dismissible `role="alert"` banner for outline saves, bookmarks, and unmount flushes; added `aria-describedby` helper copy and a near-limit character counter (`>= 1200` / `1500`) on the approach outline textarea; guarded `bookmarkedQuestionIds`, `tips`, and `timesAsked` (with singular/plural grammar); added repeat and modifier-key guards on tab navigation and Escape handlers; disabled `Random Drill` when empty; added `flex-wrap`, `min-w-0`/`break-words`, `aria-hidden` hint bullets, and `focus-visible` rings across all controls.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-75` — Quick Guide Modal Keyboard Safety, Unique ARIA IDs & Focus Polish (`GuideModal.tsx`)
+- **Files Modified**: `src/components/GuideModal.tsx`
+- **What Changed**: Added unique `useId`-based ARIA relationships for the dialog title, tabs, and tabpanel; guarded `initialSection` with `resolveGuideSection` falling back to `'workflow'`; added IME, system-modifier, and repeat guards on both `Escape` and arrow-key tab navigation; scrolled newly focused tabs into view on narrow screens; made the scrollable tabpanel keyboard-focusable (`tabIndex={0}`); reset `skipRestoreFocusRef` on cleanup; added `focus-visible` rings, `min-w-0`/`break-words` guards, and `aria-hidden` on decorative icons.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
 
 
 
