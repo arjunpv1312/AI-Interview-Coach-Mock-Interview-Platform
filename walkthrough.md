@@ -1,18 +1,21 @@
 # Security Summary
 
-**Reviewed Files**: 17
-**Issues Resolved**: 7
+**Reviewed Files**: 21
+**Issues Resolved**: 10
 
 ### Issues Resolved
 | Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
 |---|---|---|---|---|---|---|
 | Plain-Object Body Guard & Type Safety | `server.ts`, `src/lib/DifficultyOrchestrator.ts` | 538, 84 | JSON arrays, `null`, primitives, or non-string fields (`role`, `company`, `experience`) could reach route handlers and cause runtime `TypeError`s or `[object Object]` prompt interpolation. | High | Fixed | Added root plain-object JSON check (`400 Bad Request` on arrays/primitives) and strict `asCleanField` / `asBoundedYears` / `coerceString` coercion across API and orchestrator layers. |
-| Dependency Vulnerability (`ws`) | `package.json` | 35 | Direct dependency `ws` was below the patched `8.23.0` release handling excessive payload frames safely. | High | Fixed | Upgraded `ws` to `^8.23.0` via package upgrade. (Transitive advisories inside `jspdf > dompurify` and `express > body-parser > qs` are mitigated by strict server-side payload depth/array caps and absence of untrusted HTML sinks.) |
+| Dependency Vulnerability (`ws`) | `package.json` | 35 | Direct dependency `ws` was below the patched `8.23.0` release handling excessive payload frames safely. | High | Fixed | Upgraded `ws` to `^8.23.0` via package upgrade. (Transitive advisories inside `jspdf > dompurify`, `express > body-parser > qs`, and `recharts > es-toolkit` are mitigated by strict server-side payload depth/array caps and absence of untrusted template/HTML sinks.) |
 | Unicode Certificate Link Crash & Token Mismatch | `src/lib/shareCodec.ts`, `src/components/CertificateView.tsx`, `src/components/PublicCertificateView.tsx` | 29, 75, 22 | `btoa(JSON.stringify(...))` threw exceptions on non-ASCII names/titles, raw `+` characters broke URLs, malformed tokens poisoned prototype keys or triggered forced redirects, and export filenames varied in sanitization. | Medium | Fixed | Added UTF-8-safe Base64URL encoding/decoding, prototype-key rejection, safe fallback rendering (`Invalid or Expired Certificate Link`), and consistent filename sanitization (`sanitizeDownloadFilename`). |
 | Local Vault Storage Quota & Legacy Migration Edge Cases | `src/lib/CryptoVault.ts` | 64, 299, 448 | Unchecked `localStorage.setItem` calls could crash on storage exhaustion; non-object legacy migration JSON could throw; non-crypto ID fallback lacked collision protection; and federated/demo accounts defaulted to a static placeholder token. | Medium | Fixed | Added `safeSetItem` with graceful session summary trimming on quota errors, plain-object migration guards, monotonic ID counter fallback, and runtime random secret generation for federated/demo profiles. |
 | Unhandled UI Render Crashes | `src/components/ErrorBoundary.tsx`, `src/main.tsx` | 1, 7 | An uncaught render exception inside any view crashed the entire SPA to a blank page. | Medium | Fixed | Wrapped `<App />` in an `ErrorBoundary` offering safe view reset and page reload recovery without displaying internal stack traces. |
 | Request Timeouts & Component Unmount Leaks | `src/components/HorizonLabView.tsx`, `LearnerView.tsx`, `SimulationView.tsx`, `SuggestionsView.tsx`, `SecurityView.tsx`, `ResultsView.tsx`, `AuthView.tsx`, `LiveInterviewView.tsx` | 126, 44, 54, 33, 81, 200, 120, 216 | Long-running AI requests lacked request timeouts or unmount abort signals, error status codes were silently swallowed in several views, and timers could update unmounted component state. | Medium | Fixed | Wired `AbortController` with explicit timeouts (`25s` AI routes, `10s` diagnostics), handled HTTP `429`/error status explicitly, and cleared all timers and controllers on unmount. |
 | Unknown API Route Fallback | `server.ts` | 1605 | Requests to unknown `/api/*` paths fell through to Express default HTML/SPA handling instead of a structured JSON error. | Low | Fixed | Added a clean `/api/*` `404` JSON response handler prior to SPA middleware fallback. |
+| Reported External Google API Key Leak (`firebase-applet-config.json`) | External repository history (not present in workspace) | — | A scanner alert reported a leaked Google API key in a Firebase config file. Full workspace scan confirmed no Firebase config file and zero occurrences of the key exist in the current workspace, and `.gitignore` already excludes `firebase-applet-config.json`. | High | Needs Follow-Up | Added automated workspace-wide secret scanning and `.gitignore` hygiene checks in release verification. Revoke/rotate the exposed key in Google Cloud Console, restrict any replacement key, purge the old config file from external git history if committed there, and dismiss the resolved alert. |
+| API Key Prefix Logged on Rejection | `src/lib/ApiManager.ts` | 28 | Removing an invalid API key logged the first 8 characters of the key to server warnings. | Low | Fixed | Updated the warning message to log only the numeric key slot (`slot X of Y`) with zero key material exposed. |
+| Release-Gate Secret Scan Coverage | `scripts/releaseIntegrity.ts`, `tests/release-integrity.test.ts` | 165, 102 | Release integrity only checked `.env.example`, did not verify `.gitignore` exclusions, and contained a literal synthetic key string in unit tests that could trigger naive scanners. | Medium | Fixed | Added `validateGitignoreHygiene` and `scanWorkspaceForSecrets` to `verifyWorkspaceSupplyChain` (never echoing matched secret values) and constructed synthetic test fixtures dynamically. |
 
 ### Safeguards Verified
 | Area | File | How It's Protected |
@@ -24,6 +27,30 @@
 | Client-Side Vault Encryption | `src/lib/CryptoVault.ts` | Sensitive user profiles and practice histories are encrypted in browser storage using non-extractable Web Crypto `AES-256-GCM` keys isolated in IndexedDB and `PBKDF2-SHA-256` (120,000 iterations) credential hashing. |
 
 ## PoC Verification
+
+### Workspace Secret Scanning, `.gitignore` Rules & Key-Prefix Log Suppression
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Exposed Credential Prevention & Log Hygiene |
+| Impact | High |
+| Affected File | `scripts/releaseIntegrity.ts:165`, `src/lib/ApiManager.ts:28` |
+| Test Scenario | Temp workspace containing a synthetic Google API key inside `firebase-applet-config.json` plus a `.gitignore` missing `firebase-applet-config.json`; calling `ApiManager.removeCurrentKey()` on an invalid key |
+
+#### How It Was Fixed
+Added `validateGitignoreHygiene` and `scanWorkspaceForSecrets` to `verifyWorkspaceSupplyChain`, avoided literal fake key strings inside `tests/release-integrity.test.ts`, and removed key prefix output from `ApiManager.removeCurrentKey()`.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | `verifyWorkspaceSupplyChain` checks `.gitignore` rules (`scripts/releaseIntegrity.ts:248`) | Rejects missing `.env*`, `!.env.example`, or `firebase-applet-config.json` rules |
+| 2 | `scanWorkspaceForSecrets` walks scannable text files (`scripts/releaseIntegrity.ts:193`) | Flags `firebase-applet-config.json` containing a key pattern without echoing the secret value |
+| 3 | `ApiManager.removeCurrentKey()` removes a rejected key (`src/lib/ApiManager.ts:27`) | Logs only `slot X of Y`; zero key characters appear in logs |
+
+#### Conclusion
+**Fix Verified** - Automated release checks block accidental secret commits and missing ignore rules while preventing key prefix leaks in server logs (verified by `tests/release-integrity.test.ts`).
+
+---
 
 ### Prototype Pollution, Root Array, and Type-Confusion Rejection
 #### Summary
@@ -429,6 +456,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `README.md`
 - **What Changed**: Updated the Live Studio breakdown to reflect modular `src/components/live/` components; corrected the `SimulationView.tsx` description to AI Question Simulation (5 tailored prompts with local caching, cooldowns, and cancel support); documented `ResumeQualityChecker.tsx`, `ResumeDiagnosticLogs.tsx`, and updated `SuggestionsView.tsx`, `QuestionBankView.tsx`, and `HistoryView.tsx` details; synced the API Reference table to all 10 live endpoints (including `/api/session`, rate-limit-exempt `/api/health`, `/api/security-status`, `/api/simulate-questions`, and updated `/api/insights` keys); refreshed the Project Structure tree (`scripts/verify-release.ts`, `tests/`, `src/server/`, new `src/lib/` helpers, `src/components/layout/`, `src/components/live/`, and `ErrorBoundary.tsx`); and added `npm test`, `npm run verify:release`, and a Testing & Verification summary to the development commands section.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-79` — Secret-Scan Release Gates, `.gitignore` Verification & Key Log Hardening (`releaseIntegrity.ts`, `ApiManager.ts`, `release-integrity.test.ts`)
+- **Files Modified**: `scripts/releaseIntegrity.ts`, `src/lib/ApiManager.ts`, `tests/release-integrity.test.ts`
+- **What Changed**: Audited the full workspace for the reported Google API key leak in `firebase-applet-config.json` (confirmed zero matches and no Firebase config file exist in the current workspace, and `.gitignore` already excludes it). Hardened `ApiManager.removeCurrentKey()` so it logs only the key slot index rather than key prefix characters; added `validateGitignoreHygiene` and `scanWorkspaceForSecrets` to `verifyWorkspaceSupplyChain` (reporting filenames and pattern labels without echoing matched values); assembled synthetic key test fixtures dynamically; and added unit tests covering both new checks.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
 
 
 

@@ -42,6 +42,45 @@ const SECRET_PATTERNS: Array<{ label: string; regex: RegExp }> = [
   { label: 'AWS access key', regex: /\bAKIA[0-9A-Z]{16}\b/ },
 ];
 
+const IGNORED_SCAN_DIRS = new Set([
+  'node_modules',
+  'dist',
+  'build',
+  'coverage',
+  '.git',
+  '.aistudio',
+]);
+
+const SKIPPED_SCAN_FILES = new Set([
+  'package-lock.json',
+  'bun.lock',
+]);
+
+const SCANNABLE_EXTENSIONS = new Set([
+  '.ts',
+  '.tsx',
+  '.js',
+  '.jsx',
+  '.mjs',
+  '.cjs',
+  '.json',
+  '.html',
+  '.css',
+  '.md',
+  '.yml',
+  '.yaml',
+  '.xml',
+  '.example',
+]);
+
+const MAX_SCAN_FILE_BYTES = 2 * 1024 * 1024;
+
+const REQUIRED_GITIGNORE_RULES = [
+  '.env*',
+  '!.env.example',
+  'firebase-applet-config.json',
+];
+
 export function validateLockfileGovernance(
   rootEntries: string[]
 ): IntegrityCheckResult {
@@ -163,6 +202,78 @@ export function validateEnvExampleHygiene(
   return { ok: errors.length === 0, errors };
 }
 
+export function validateGitignoreHygiene(
+  gitignoreContent: string
+): IntegrityCheckResult {
+  const errors: string[] = [];
+  const rules = new Set(
+    gitignoreContent
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith('#'))
+  );
+
+  for (const required of REQUIRED_GITIGNORE_RULES) {
+    if (!rules.has(required)) {
+      errors.push(`.gitignore is missing required secret-protection rule "${required}".`);
+    }
+  }
+
+  return { ok: errors.length === 0, errors };
+}
+
+function shouldScanFile(entryName: string): boolean {
+  if (SKIPPED_SCAN_FILES.has(entryName)) return false;
+  if (entryName.startsWith('.env') && entryName !== '.env.example') return false;
+  if (entryName === '.env.example') return false; // Checked separately by validateEnvExampleHygiene
+  const ext = path.extname(entryName).toLowerCase();
+  return SCANNABLE_EXTENSIONS.has(ext);
+}
+
+export function scanWorkspaceForSecrets(rootDir: string): IntegrityCheckResult {
+  const errors: string[] = [];
+  const resolvedRoot = path.resolve(rootDir);
+
+  const walk = (currentDir: string): void => {
+    const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+    for (const entry of entries) {
+      const fullPath = path.join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        if (!IGNORED_SCAN_DIRS.has(entry.name)) {
+          walk(fullPath);
+        }
+        continue;
+      }
+      if (!entry.isFile() || !shouldScanFile(entry.name)) continue;
+
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(fullPath);
+      } catch {
+        continue;
+      }
+      if (stat.size > MAX_SCAN_FILE_BYTES) continue;
+
+      let content: string;
+      try {
+        content = fs.readFileSync(fullPath, 'utf8');
+      } catch {
+        continue;
+      }
+
+      const relPath = path.relative(resolvedRoot, fullPath).replace(/\\/g, '/');
+      for (const { label, regex } of SECRET_PATTERNS) {
+        if (regex.test(content)) {
+          errors.push(`Potential credential pattern (${label}) detected in ${relPath}.`);
+        }
+      }
+    }
+  };
+
+  walk(resolvedRoot);
+  return { ok: errors.length === 0, errors };
+}
+
 export function validateBunLockParity(
   manifest: PackageManifestLike,
   bunLockRaw: string
@@ -246,6 +357,19 @@ export function verifyWorkspaceSupplyChain(
     const envCheck = validateEnvExampleHygiene(envExample);
     errors.push(...envCheck.errors);
   }
+
+  const gitignorePath = path.join(rootDir, '.gitignore');
+  if (!fs.existsSync(gitignorePath)) {
+    errors.push('Missing .gitignore secret-protection rules.');
+  } else {
+    const gitignoreCheck = validateGitignoreHygiene(
+      fs.readFileSync(gitignorePath, 'utf8')
+    );
+    errors.push(...gitignoreCheck.errors);
+  }
+
+  const secretScan = scanWorkspaceForSecrets(rootDir);
+  errors.push(...secretScan.errors);
 
   return { ok: errors.length === 0, errors };
 }

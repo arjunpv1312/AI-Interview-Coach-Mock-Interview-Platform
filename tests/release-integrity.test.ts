@@ -1,9 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
+  scanWorkspaceForSecrets,
   validateBunLockParity,
   validateEnvExampleHygiene,
+  validateGitignoreHygiene,
   validateLockfileGovernance,
   validatePackageLockParity,
   verifyWorkspaceSupplyChain,
@@ -100,10 +104,47 @@ test('validateEnvExampleHygiene rejects hardcoded credential patterns while allo
     true
   );
 
+  const syntheticGoogleKey = ['AIza', 'SyDUMMY', '1234567890ABCDEFGHIJ'].join('');
   const leakedGoogleKey = validateEnvExampleHygiene(
-    'GEMINI_API_KEY="AIzaSyDUMMY1234567890ABCDEFGHIJ"'
+    `GEMINI_API_KEY="${syntheticGoogleKey}"`
   );
   assert.equal(leakedGoogleKey.ok, false);
+});
+
+test('validateGitignoreHygiene enforces .env* and firebase-applet-config.json ignore rules', () => {
+  const valid = validateGitignoreHygiene(
+    'node_modules/\n.env*\n!.env.example\nfirebase-applet-config.json\n'
+  );
+  assert.equal(valid.ok, true);
+
+  const missingFirebase = validateGitignoreHygiene('.env*\n!.env.example\n');
+  assert.equal(missingFirebase.ok, false);
+  assert.ok(missingFirebase.errors.some((e) => e.includes('firebase-applet-config.json')));
+});
+
+test('scanWorkspaceForSecrets flags embedded key patterns without echoing secret values', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ic-secret-scan-'));
+  try {
+    const syntheticKey = ['AIza', 'SyTEST', '0987654321ZYXWVUTSRQ'].join('');
+    fs.writeFileSync(
+      path.join(tmpDir, 'firebase-applet-config.json'),
+      JSON.stringify({ apiKey: syntheticKey }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, '.env'),
+      `GEMINI_API_KEY="${syntheticKey}"\n`,
+      'utf8'
+    );
+
+    const scan = scanWorkspaceForSecrets(tmpDir);
+    assert.equal(scan.ok, false);
+    assert.ok(scan.errors.some((e) => e.includes('firebase-applet-config.json')));
+    assert.ok(!scan.errors.some((e) => e.includes('.env')));
+    assert.ok(!scan.errors.some((e) => e.includes(syntheticKey)));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('verifyWorkspaceSupplyChain passes on live repository with single package-lock.json and full dependency parity', () => {

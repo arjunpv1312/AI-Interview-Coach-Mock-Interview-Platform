@@ -25,7 +25,7 @@ export class ApiManager {
   public removeCurrentKey(): void {
     if (this.keys.length > 0) {
       console.warn(
-        `ApiManager: Removing invalid API key (starts with ${this.keys[this.currentIndex].substring(0, 8)}...)`
+        `ApiManager: Removing invalid API key at slot ${this.currentIndex + 1} of ${this.keys.length}.`
       );
       this.keys.splice(this.currentIndex, 1);
       if (this.keys.length > 0) {
