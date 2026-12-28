@@ -405,6 +405,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/live/AudioWaveformVisualizer.tsx`
 - **What Changed**: Clamped `rmsLevel` safely to `[0, 1]` with finite checks and added fallback labels for blank or paused `dbLabel` values; zeroed the meter bar while `isThinking`, `isSpeaking`, or `paused` so it matches paused status copy; honored `useReducedMotion` on the level meter bar transition; wrapped the widget in `role="region"` with `aria-label`, added a discrete `sr-only` `role="status"` announcer that skips rapid voice-level flicker, expanded `min-w-[4rem]` for longer labels like `Unavailable`, added `min-w-0` overflow guards, and marked decorative icons `aria-hidden`.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-73` — Practice History Error Handling, Data Guards & Modal Safety (`HistoryView.tsx`)
+- **Files Modified**: `src/components/HistoryView.tsx`
+- **What Changed**: Added inline dismissible `actionNotice` banners (`role="alert"`/`role="status"`) and `try/catch` error handling for both session deletion and CSV/Markdown Blob exports (with safe cleanup and timer cancellation on unmount/account switch); guarded `pastSessions`, `improvements`, `studyTopics`, scores (`normalizeScore` clamped to `0–100`), and blank company/role/outcome strings; locked modal close, Escape, backdrop click, and row checkboxes while deletion is active (`aria-busy`); added `hasSystemModifierKey` and repeat guards on Escape handlers; honored `prefersReducedMotion` on modal backdrop/dialog transitions; added `focus-visible` rings, `disabled:cursor-not-allowed`, `aria-hidden` bullets, and `break-words`/`min-w-0` overflow safety.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
 
 
 
