@@ -460,6 +460,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `scripts/releaseIntegrity.ts`, `src/lib/ApiManager.ts`, `tests/release-integrity.test.ts`
 - **What Changed**: Audited the full workspace for the reported Google API key leak in `firebase-applet-config.json` (confirmed zero matches and no Firebase config file exist in the current workspace, and `.gitignore` already excludes it). Hardened `ApiManager.removeCurrentKey()` so it logs only the key slot index rather than key prefix characters; added `validateGitignoreHygiene` and `scanWorkspaceForSecrets` to `verifyWorkspaceSupplyChain` (reporting filenames and pattern labels without echoing matched values); assembled synthetic key test fixtures dynamically; and added unit tests covering both new checks.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+### `L3-80` — Learning Hub Request Guards, Empty-State Fallbacks & Accessibility (`LearnerView.tsx`)
+- **Files Modified**: `src/components/LearnerView.tsx`
+- **What Changed**: Added an `inFlightKeyRef` lock to ignore duplicate rapid clicks for the same topic/mode while still allowing instant switching to another topic; added a `Cancel` button during loading that aborts the request and clears loading state cleanly; added a discrete `sr-only` `role="status"` live announcer; resynced `cooldownSeconds` on account changes; replaced internal cache copy (`no extra API call`) with `Cached locally`; added `Array.isArray` and blank-string guards for `resumeProfile.skills`, `title`, `lastUpdated`, `trends`, `resources`, and `newQuestions` plus an empty-content fallback state; wired `aria-labelledby` (`useId`) on the module `<section>`, honored `prefersReducedMotion` on exit transitions, and added `min-w-0`/`break-words`, `disabled:cursor-not-allowed`, and `focus-visible` rings across all controls.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
 
 
 
