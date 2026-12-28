@@ -417,6 +417,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/GuideModal.tsx`
 - **What Changed**: Added unique `useId`-based ARIA relationships for the dialog title, tabs, and tabpanel; guarded `initialSection` with `resolveGuideSection` falling back to `'workflow'`; added IME, system-modifier, and repeat guards on both `Escape` and arrow-key tab navigation; scrolled newly focused tabs into view on narrow screens; made the scrollable tabpanel keyboard-focusable (`tabIndex={0}`); reset `skipRestoreFocusRef` on cleanup; added `focus-visible` rings, `min-w-0`/`break-words` guards, and `aria-hidden` on decorative icons.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-76` — Question Generator Request Lock, Cancel Escape Hatch & Accessibility (`SimulationView.tsx`)
+- **Files Modified**: `src/components/SimulationView.tsx`
+- **What Changed**: Added synchronous `isGeneratingRef` lock to block rapid double-click duplicate requests; added a `Cancel` button during active generation that aborts cleanly and announces cancellation; resynced `cooldownSeconds` on configuration changes; added a discrete `sr-only` `role="status"` announcer for generated/cached/canceled states; replaced the masking `aria-label` on the experience slider with `aria-valuetext` pairing years and tier; added blank resume filename fallback; replaced internal API copy (`no extra API call`) with `Cached locally`; added `flex-wrap`, `min-w-0`/`break-words`, and `focus-visible` rings across all controls.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
 
 
 

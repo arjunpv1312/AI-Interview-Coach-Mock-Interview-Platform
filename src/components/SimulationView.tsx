@@ -58,8 +58,10 @@ export function SimulationView({
     getSimulationCooldownRemainingSeconds()
   );
   const [error, setError] = useState('');
+  const [statusAnnouncement, setStatusAnnouncement] = useState('');
   const abortRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef(0);
+  const isGeneratingRef = useRef(false);
   const isMountedRef = useRef(true);
   const isCooldownErrorRef = useRef(false);
   const userIdRef = useRef<string | undefined>(user?.id);
@@ -97,6 +99,7 @@ export function SimulationView({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      isGeneratingRef.current = false;
       requestIdRef.current += 1;
       abortRef.current?.abort();
       abortRef.current = null;
@@ -105,10 +108,12 @@ export function SimulationView({
 
   useEffect(() => {
     requestIdRef.current += 1;
+    isGeneratingRef.current = false;
     abortRef.current?.abort();
     abortRef.current = null;
     setLoading(false);
     isCooldownErrorRef.current = false;
+    setCooldownSeconds(getSimulationCooldownRemainingSeconds());
 
     const cached = getCachedSimulation(cacheKey);
     if (cached) {
@@ -148,8 +153,18 @@ export function SimulationView({
 
   const isFormValid = Boolean(config.company && config.role);
 
+  const handleCancelGenerate = () => {
+    if (!isGeneratingRef.current) return;
+    requestIdRef.current += 1;
+    isGeneratingRef.current = false;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setLoading(false);
+    setStatusAnnouncement('Question generation canceled.');
+  };
+
   const handleGenerate = async (forceRefresh = false) => {
-    if (!isFormValid || loading) return;
+    if (!isFormValid || loading || isGeneratingRef.current) return;
 
     if (!forceRefresh) {
       const cached = getCachedSimulation(cacheKey);
@@ -158,6 +173,7 @@ export function SimulationView({
         setFromCache(true);
         setUsedFallback(false);
         setError('');
+        setStatusAnnouncement(`Loaded ${cached.questions.length} cached interview questions.`);
         return;
       }
     }
@@ -177,6 +193,7 @@ export function SimulationView({
     const startedUserId = user?.id;
     const controller = new AbortController();
     abortRef.current = controller;
+    isGeneratingRef.current = true;
     let timedOut = false;
     const timeoutId = window.setTimeout(() => {
       timedOut = true;
@@ -186,6 +203,7 @@ export function SimulationView({
     isCooldownErrorRef.current = false;
     setLoading(true);
     setError('');
+    setStatusAnnouncement('Generating interview questions.');
     try {
       const response = await apiFetch('/api/simulate-questions', {
         method: 'POST',
@@ -217,6 +235,9 @@ export function SimulationView({
         setQuestions(sanitized);
         setFromCache(false);
         setUsedFallback(isFallback);
+        setStatusAnnouncement(
+          `Generated ${sanitized.length} interview ${sanitized.length === 1 ? 'question' : 'questions'}.`
+        );
         setCachedSimulation(cacheKey, {
           questions: sanitized,
           difficultyTier:
@@ -264,6 +285,9 @@ export function SimulationView({
       if (abortRef.current === controller) {
         abortRef.current = null;
       }
+      if (requestIdRef.current === myRequestId) {
+        isGeneratingRef.current = false;
+      }
       if (
         isMountedRef.current &&
         requestIdRef.current === myRequestId &&
@@ -276,13 +300,16 @@ export function SimulationView({
 
   return (
     <div className="max-w-5xl mx-auto space-y-6 pb-12">
+      <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {statusAnnouncement}
+      </span>
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#e4ddf5] dark:border-[#26193f] pb-6">
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-4 min-w-0">
           <button
             type="button"
             aria-label="Back to Dashboard"
             onClick={() => onNavigate('dashboard')}
-            className="p-2.5 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500/50 rounded-xl text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white transition-colors cursor-pointer"
+            className="p-2.5 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500/50 rounded-xl text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
           >
             <ArrowLeft size={18} aria-hidden="true" />
           </button>
@@ -320,7 +347,7 @@ export function SimulationView({
             </label>
             <select
               id="sim-company"
-              className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-white text-sm rounded-xl p-3 focus:border-violet-500 outline-none cursor-pointer"
+              className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-white text-sm rounded-xl p-3 focus:border-violet-500 focus-visible:ring-2 focus-visible:ring-violet-500 outline-none cursor-pointer"
               value={config.company}
               onChange={(e) =>
                 setConfig((prev) => ({ ...prev, company: e.target.value }))
@@ -348,7 +375,7 @@ export function SimulationView({
             </label>
             <select
               id="sim-role"
-              className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-white text-sm rounded-xl p-3 focus:border-violet-500 outline-none cursor-pointer"
+              className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-white text-sm rounded-xl p-3 focus:border-violet-500 focus-visible:ring-2 focus-visible:ring-violet-500 outline-none cursor-pointer"
               value={config.role}
               onChange={(e) =>
                 setConfig((prev) => ({ ...prev, role: e.target.value }))
@@ -384,7 +411,7 @@ export function SimulationView({
               type="range"
               min="0"
               max="25"
-              aria-label="Years of experience"
+              aria-valuetext={`${calibration.yearsDisplay}, Tier ${orchestrated.tier} of 10`}
               value={config.experience}
               onChange={(e) =>
                 setConfig((prev) => ({
@@ -392,7 +419,7 @@ export function SimulationView({
                   experience: clampExperienceYears(e.target.value, prev.experience),
                 }))
               }
-              className="w-full accent-violet-600 h-2 bg-[#ece5fb] dark:bg-[#1a112d] rounded-lg cursor-pointer"
+              className="w-full accent-violet-600 h-2 bg-[#ece5fb] dark:bg-[#1a112d] rounded-lg cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
             />
             <div className="flex justify-between text-[11px] text-[#5a5170] dark:text-[#a69cbe]">
               <span>0y Entry</span>
@@ -422,7 +449,7 @@ export function SimulationView({
                   onClick={() =>
                     setConfig((prev) => ({ ...prev, difficulty: diff }))
                   }
-                  className={`py-2 px-3 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                  className={`py-2 px-3 rounded-xl text-xs font-semibold border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                     config.difficulty === diff
                       ? diff === 'Easy'
                         ? 'bg-emerald-500/15 border-emerald-500 text-emerald-700 dark:text-emerald-300'
@@ -461,7 +488,7 @@ export function SimulationView({
                     Ground in Active Resume
                   </div>
                   <div className="text-[11px] text-[#5a5170] dark:text-[#a69cbe] truncate">
-                    {user.resumeProfile.fileName}
+                    {user.resumeProfile.fileName?.trim() || 'Active resume'}
                   </div>
                 </div>
               </div>
@@ -471,7 +498,7 @@ export function SimulationView({
                 onChange={(e) =>
                   setConfig((prev) => ({ ...prev, useResume: e.target.checked }))
                 }
-                className="w-4 h-4 accent-violet-600 cursor-pointer shrink-0"
+                className="w-4 h-4 accent-violet-600 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 rounded"
               />
             </label>
           ) : (
@@ -486,7 +513,7 @@ export function SimulationView({
             onClick={() => void handleGenerate(false)}
             disabled={!isFormValid || loading || cooldownSeconds > 0}
             aria-busy={loading}
-            className={`w-full py-3.5 rounded-xl flex justify-center items-center gap-2 text-sm font-bold transition-all cursor-pointer ${
+            className={`w-full py-3.5 rounded-xl flex justify-center items-center gap-2 text-sm font-bold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
               !isFormValid || loading || cooldownSeconds > 0
                 ? 'bg-[#f4f0fb] dark:bg-[#140e24] text-[#5a5170] dark:text-[#a69cbe] border border-[#e4ddf5] dark:border-[#26193f] cursor-not-allowed'
                 : 'amoled-btn-primary text-white'
@@ -546,20 +573,27 @@ export function SimulationView({
               <p className="text-sm font-medium text-violet-700 dark:text-violet-300">
                 Synthesizing interviewer prompt set...
               </p>
+              <button
+                type="button"
+                onClick={handleCancelGenerate}
+                className="mt-1 px-4 py-1.5 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+              >
+                Cancel
+              </button>
             </div>
           )}
 
           {questions.length > 0 && !loading && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#e4ddf5] dark:border-[#26193f]">
-                <div>
+                <div className="min-w-0">
                   <h2 className="text-base font-bold text-[#140f1f] dark:text-white">
                     Generated Prompt Set
                   </h2>
-                  <p className="text-[11px] text-[#5a5170] dark:text-[#a69cbe] mt-0.5">
+                  <p className="text-[11px] text-[#5a5170] dark:text-[#a69cbe] mt-0.5 break-words">
                     {config.company} · {config.role}
                     {fromCache
-                      ? ' · Cached set (no extra API call)'
+                      ? ' · Cached locally'
                       : usedFallback
                         ? ' · Offline playbook fallback'
                         : ''}
@@ -569,7 +603,7 @@ export function SimulationView({
                   type="button"
                   onClick={() => void handleGenerate(true)}
                   disabled={loading || cooldownSeconds > 0}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-700 dark:text-violet-300 hover:text-violet-900 dark:hover:text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-700 dark:text-violet-300 hover:text-violet-900 dark:hover:text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                 >
                   <RefreshCw size={13} aria-hidden="true" />
                   <span>
@@ -584,9 +618,9 @@ export function SimulationView({
                 {questions.map((q, i) => (
                   <div
                     key={i}
-                    className="bg-white dark:bg-black p-4 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] space-y-3"
+                    className="bg-white dark:bg-black p-4 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] space-y-3 min-w-0"
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-mono tabular-nums font-bold text-violet-700 dark:text-violet-400">
                         {String(i + 1).padStart(2, '0')}. Prompt
                       </span>
@@ -603,12 +637,12 @@ export function SimulationView({
                               })
                             : onNavigate('setup')
                         }
-                        className="text-xs font-semibold text-violet-700 dark:text-purple-400 hover:text-violet-900 dark:hover:text-purple-300 cursor-pointer"
+                        className="text-xs font-semibold text-violet-700 dark:text-purple-400 hover:text-violet-900 dark:hover:text-purple-300 cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                       >
                         Practice in Live Studio <span aria-hidden="true">→</span>
                       </button>
                     </div>
-                    <p className="text-sm text-[#140f1f] dark:text-[#d8d0ea] leading-relaxed font-medium">
+                    <p className="text-sm text-[#140f1f] dark:text-[#d8d0ea] leading-relaxed font-medium break-words">
                       {q}
                     </p>
                   </div>
@@ -627,7 +661,7 @@ export function SimulationView({
                       })
                     : onNavigate('setup')
                 }
-                className="w-full py-3.5 amoled-btn-primary text-white rounded-xl text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full py-3.5 amoled-btn-primary text-white rounded-xl text-sm font-bold flex items-center justify-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
               >
                 <PlayCircle size={18} aria-hidden="true" />
                 <span>Launch Full Live Interview</span>
