@@ -421,6 +421,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/SimulationView.tsx`
 - **What Changed**: Added synchronous `isGeneratingRef` lock to block rapid double-click duplicate requests; added a `Cancel` button during active generation that aborts cleanly and announces cancellation; resynced `cooldownSeconds` on configuration changes; added a discrete `sr-only` `role="status"` announcer for generated/cached/canceled states; replaced the masking `aria-label` on the experience slider with `aria-valuetext` pairing years and tier; added blank resume filename fallback; replaced internal API copy (`no extra API call`) with `Cached locally`; added `flex-wrap`, `min-w-0`/`break-words`, and `focus-visible` rings across all controls.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-77` — Insights & Suggestions Request Guards, Cache Safety & Accessibility (`SuggestionsView.tsx`)
+- **Files Modified**: `src/components/SuggestionsView.tsx`
+- **What Changed**: Added synchronous `isFetchingRef` lock on user-triggered refreshes and retries, a `Cancel` button during active loading, and a discrete `sr-only` `role="status"` announcer; safely caught sync/async rejections when persisting cached insights in the background; resynced `cooldownSeconds` on account changes; added `Array.isArray` and blank-string guards across `scoreHistory`, `pastSessions`, `improvements`, resume `skills`/`fileName`, and insight sections plus an empty-content fallback state; and added `min-w-0`/`break-words` overflow protection and `focus-visible` rings across all controls.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
 
 
 

@@ -50,8 +50,10 @@ export function SuggestionsView({
   const [cooldownSeconds, setCooldownSeconds] = useState(() =>
     getInsightsCooldownRemainingSeconds()
   );
+  const [statusAnnouncement, setStatusAnnouncement] = useState('');
   const abortRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef(0);
+  const isFetchingRef = useRef(false);
   const isMountedRef = useRef(true);
   const isCooldownErrorRef = useRef(false);
   const lastUserIdRef = useRef(user.id);
@@ -73,7 +75,18 @@ export function SuggestionsView({
     return () => window.clearInterval(timerId);
   }, [cooldownSeconds]);
 
-  const fetchInsights = useCallback(async () => {
+  const handleCancelInsights = useCallback(() => {
+    if (!isFetchingRef.current) return;
+    requestIdRef.current += 1;
+    isFetchingRef.current = false;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setLoading(false);
+    setStatusAnnouncement('Coaching analysis canceled.');
+  }, []);
+
+  const fetchInsights = useCallback(async (fromUserAction = false) => {
+    if (fromUserAction && isFetchingRef.current) return;
     const activeCooldown = getInsightsCooldownRemainingSeconds();
     if (activeCooldown > 0) {
       setCooldownSeconds(activeCooldown);
@@ -89,6 +102,7 @@ export function SuggestionsView({
     const myRequestId = ++requestIdRef.current;
     const controller = new AbortController();
     abortRef.current = controller;
+    isFetchingRef.current = true;
     let timedOut = false;
     const timeoutId = window.setTimeout(() => {
       timedOut = true;
@@ -102,24 +116,37 @@ export function SuggestionsView({
     setLoading(true);
     isCooldownErrorRef.current = false;
     setErrorMessage(null);
+    setStatusAnnouncement('Analyzing interview patterns and resume alignment.');
 
     try {
+      const safeScoreHistory = Array.isArray(currentUser.scoreHistory)
+        ? currentUser.scoreHistory.filter((v) => Number.isFinite(Number(v)))
+        : [];
       const userDetails = `
         Name: ${currentUser.fullName || 'Candidate'}
         Total Interviews: ${currentUser.totalInterviews}
         Average Score: ${currentUser.averageScore}
-        Score Trajectory: ${currentUser.scoreHistory ? currentUser.scoreHistory.join(', ') : 'None'}
+        Score Trajectory: ${safeScoreHistory.length > 0 ? safeScoreHistory.join(', ') : 'None'}
       `;
 
       let historyStr =
         'No past sessions yet. Focus guidance on the candidate resume and core interview readiness.';
-      if (currentUser.pastSessions && currentUser.pastSessions.length > 0) {
+      if (
+        Array.isArray(currentUser.pastSessions) &&
+        currentUser.pastSessions.length > 0
+      ) {
         historyStr = currentUser.pastSessions
           .slice(0, 5)
-          .map(
-            (s) =>
-              `Session [${s.company} - ${s.role}]: Score ${s.score}. Improvements: ${s.improvements?.join(', ')}`
-          )
+          .map((s) => {
+            const safeImprovements = Array.isArray(s.improvements)
+              ? s.improvements
+                  .filter((item): item is string => typeof item === 'string')
+                  .map((item) => item.trim())
+                  .filter(Boolean)
+                  .join(', ')
+              : '';
+            return `Session [${s.company || 'Mock Interview'} - ${s.role || 'Engineer'}]: Score ${s.score}. Improvements: ${safeImprovements || 'None listed'}`;
+          })
           .join('\n');
       }
 
@@ -184,13 +211,25 @@ export function SuggestionsView({
         setData(sanitized);
         isCooldownErrorRef.current = false;
         setErrorMessage(null);
-        void onUpdateUserRef.current?.({
-          cachedInsights: {
-            fingerprint: activeFingerprint,
-            generatedAt: new Date().toISOString(),
-            data: sanitized,
-          },
-        });
+        setStatusAnnouncement('Coaching insights ready.');
+        if (onUpdateUserRef.current) {
+          try {
+            const maybePromise = onUpdateUserRef.current({
+              cachedInsights: {
+                fingerprint: activeFingerprint,
+                generatedAt: new Date().toISOString(),
+                data: sanitized,
+              },
+            });
+            if (maybePromise && typeof maybePromise.then === 'function') {
+              void maybePromise.catch(() => {
+                // Keep freshly loaded insights visible even if cache persistence fails.
+              });
+            }
+          } catch {
+            // Keep freshly loaded insights visible even if cache persistence fails.
+          }
+        }
       }
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError' && !timedOut) return;
@@ -212,6 +251,9 @@ export function SuggestionsView({
       if (abortRef.current === controller) {
         abortRef.current = null;
       }
+      if (requestIdRef.current === myRequestId) {
+        isFetchingRef.current = false;
+      }
       if (
         isMountedRef.current &&
         requestIdRef.current === myRequestId &&
@@ -226,10 +268,12 @@ export function SuggestionsView({
     isMountedRef.current = true;
     const accountChanged = lastUserIdRef.current !== user.id;
     lastUserIdRef.current = user.id;
+    setCooldownSeconds(getInsightsCooldownRemainingSeconds());
     const validCached = resolveValidCachedInsights(userRef.current);
     if (validCached && validCached.fingerprint === fingerprint) {
       abortRef.current?.abort();
       abortRef.current = null;
+      isFetchingRef.current = false;
       requestIdRef.current += 1;
       setData(validCached.data);
       isCooldownErrorRef.current = false;
@@ -239,45 +283,69 @@ export function SuggestionsView({
       if (accountChanged) {
         abortRef.current?.abort();
         abortRef.current = null;
+        isFetchingRef.current = false;
         requestIdRef.current += 1;
         setData(null);
         isCooldownErrorRef.current = false;
         setErrorMessage(null);
       }
-      void fetchInsights();
+      void fetchInsights(false);
     }
     return () => {
       isMountedRef.current = false;
+      isFetchingRef.current = false;
       abortRef.current?.abort();
       abortRef.current = null;
     };
   }, [user.id, fingerprint, fetchInsights]);
 
+  const safeStrengths = Array.isArray(data?.strengths) ? data.strengths : [];
+  const safeWeaknesses = Array.isArray(data?.weaknesses) ? data.weaknesses : [];
+  const safeStudyPlan = Array.isArray(data?.studyPlan) ? data.studyPlan : [];
+  const safeAdvice =
+    typeof data?.overallAdvice === 'string' ? data.overallAdvice.trim() : '';
+  const hasAnyInsightContent =
+    safeStrengths.length > 0 ||
+    safeWeaknesses.length > 0 ||
+    safeStudyPlan.length > 0 ||
+    safeAdvice.length > 0;
+  const safeResumeSkills = Array.isArray(user.resumeProfile?.skills)
+    ? user.resumeProfile.skills
+        .filter((s): s is string => typeof s === 'string')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : [];
+  const safeResumeFileName =
+    user.resumeProfile?.fileName?.trim() || 'active resume';
+
   return (
     <div className="max-w-5xl mx-auto space-y-6 pb-12">
+      <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {statusAnnouncement}
+      </span>
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#e4ddf5] dark:border-[#26193f] pb-6">
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-4 min-w-0">
           <button
             type="button"
             aria-label="Back to Dashboard"
             onClick={() => onNavigate('dashboard')}
-            className="p-2.5 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500/50 rounded-xl text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white transition-colors cursor-pointer"
+            className="p-2.5 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500/50 rounded-xl text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
           >
             <ArrowLeft size={18} aria-hidden="true" />
           </button>
-          <div>
+          <div className="min-w-0">
             <h1 className="text-2xl sm:text-3xl font-bold text-[#140f1f] dark:text-white flex items-center gap-2.5">
               <Sparkles
                 aria-hidden="true"
-                className="text-violet-700 dark:text-violet-400"
+                className="text-violet-700 dark:text-violet-400 shrink-0"
                 size={24}
               />
               <span>AI Career Coach</span>
             </h1>
-            <p className="text-[#5a5170] dark:text-[#a69cbe] text-sm mt-1">
+            <p className="text-[#5a5170] dark:text-[#a69cbe] text-sm mt-1 break-words">
               Actionable coaching synthesized from your encrypted score history
               {user.resumeProfile
-                ? ` and active resume (${user.resumeProfile.fileName})`
+                ? ` and active resume (${safeResumeFileName})`
                 : ''}
               .
             </p>
@@ -286,10 +354,10 @@ export function SuggestionsView({
 
         <button
           type="button"
-          onClick={() => void fetchInsights()}
+          onClick={() => void fetchInsights(true)}
           disabled={loading || cooldownSeconds > 0}
           aria-busy={loading}
-          className="flex items-center gap-2 px-4 py-2.5 bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold rounded-xl transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+          className="flex items-center gap-2 px-4 py-2.5 bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold rounded-xl transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
         >
           <RefreshCcw
             size={14}
@@ -305,20 +373,19 @@ export function SuggestionsView({
       </div>
 
       {user.resumeProfile && (
-        <div className="amoled-surface rounded-2xl p-4 flex items-center gap-3 text-xs text-[#362f47] dark:text-[#d8d0ea]">
+        <div className="amoled-surface rounded-2xl p-4 flex items-center gap-3 text-xs text-[#362f47] dark:text-[#d8d0ea] min-w-0">
           <FileText
             size={16}
             aria-hidden="true"
             className="text-violet-700 dark:text-purple-400 shrink-0"
           />
-          <span>
+          <span className="min-w-0 break-words">
             Resume-grounded coaching active for{' '}
             <strong className="text-[#140f1f] dark:text-white">
               {user.resumeProfile.candidateName || user.fullName || 'Candidate'}
             </strong>
-            {Array.isArray(user.resumeProfile.skills) &&
-            user.resumeProfile.skills.length > 0
-              ? ` · ${user.resumeProfile.skills.slice(0, 6).join(', ')}`
+            {safeResumeSkills.length > 0
+              ? ` · ${safeResumeSkills.slice(0, 6).join(', ')}`
               : ''}
           </span>
         </div>
@@ -336,6 +403,13 @@ export function SuggestionsView({
           <p className="text-xs font-medium text-violet-700 dark:text-violet-300">
             Analyzing interview patterns and resume alignment...
           </p>
+          <button
+            type="button"
+            onClick={handleCancelInsights}
+            className="mt-1 px-4 py-1.5 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+          >
+            Cancel
+          </button>
         </div>
       ) : errorMessage && !data ? (
         <div
@@ -344,18 +418,32 @@ export function SuggestionsView({
         >
           <div className="flex items-center gap-3 min-w-0">
             <AlertCircle size={24} aria-hidden="true" className="shrink-0" />
-            <div>
+            <div className="min-w-0">
               <h3 className="font-bold text-sm">Analysis Unavailable</h3>
-              <p className="text-xs opacity-80">{errorMessage}</p>
+              <p className="text-xs opacity-80 break-words">{errorMessage}</p>
             </div>
           </div>
           <button
             type="button"
             disabled={loading || cooldownSeconds > 0}
-            onClick={() => void fetchInsights()}
-            className="px-4 py-2 rounded-lg bg-white dark:bg-black border border-rose-500/40 text-xs font-semibold text-[#140f1f] dark:text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+            onClick={() => void fetchInsights(true)}
+            className="px-4 py-2 rounded-lg bg-white dark:bg-black border border-rose-500/40 text-xs font-semibold text-[#140f1f] dark:text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
           >
             {cooldownSeconds > 0 ? `Retry in ${cooldownSeconds}s` : 'Retry'}
+          </button>
+        </div>
+      ) : data && !hasAnyInsightContent ? (
+        <div className="amoled-surface rounded-2xl p-8 text-center space-y-3">
+          <p className="text-sm font-semibold text-[#362f47] dark:text-[#d8d0ea]">
+            No coaching recommendations were returned yet.
+          </p>
+          <button
+            type="button"
+            disabled={loading || cooldownSeconds > 0}
+            onClick={() => void fetchInsights(true)}
+            className="px-4 py-2 rounded-xl bg-white dark:bg-black border border-violet-500/40 text-xs font-semibold text-violet-700 dark:text-violet-300 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+          >
+            {cooldownSeconds > 0 ? `Retry in ${cooldownSeconds}s` : 'Generate Coaching Insights'}
           </button>
         </div>
       ) : data ? (
@@ -365,34 +453,34 @@ export function SuggestionsView({
               role="alert"
               className="bg-rose-500/10 border border-rose-500/30 p-4 rounded-xl flex flex-wrap items-center justify-between gap-3 text-rose-700 dark:text-rose-300"
             >
-              <div className="flex items-center gap-2.5 text-xs font-medium">
+              <div className="flex items-center gap-2.5 text-xs font-medium min-w-0">
                 <AlertCircle size={16} aria-hidden="true" className="shrink-0" />
-                <span>{errorMessage}</span>
+                <span className="break-words">{errorMessage}</span>
               </div>
               <button
                 type="button"
                 disabled={loading || cooldownSeconds > 0}
-                onClick={() => void fetchInsights()}
-                className="px-3 py-1.5 rounded-lg bg-white dark:bg-black border border-rose-500/40 text-xs font-semibold text-[#140f1f] dark:text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                onClick={() => void fetchInsights(true)}
+                className="px-3 py-1.5 rounded-lg bg-white dark:bg-black border border-rose-500/40 text-xs font-semibold text-[#140f1f] dark:text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
               >
                 {cooldownSeconds > 0 ? `Wait ${cooldownSeconds}s` : 'Retry'}
               </button>
             </div>
           )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          {data.strengths.length > 0 && (
+          {safeStrengths.length > 0 && (
           <motion.div
             initial={prefersReducedMotion ? false : { y: 12, opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
             transition={prefersReducedMotion ? { duration: 0 } : undefined}
-            className="amoled-surface rounded-2xl p-6 space-y-4"
+            className="amoled-surface rounded-2xl p-6 space-y-4 min-w-0"
           >
             <h2 className="text-base font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-2">
               <TrendingUp size={18} aria-hidden="true" />
               <span>Core Strengths</span>
             </h2>
             <ul className="space-y-3 text-sm text-[#362f47] dark:text-[#d8d0ea]">
-              {data.strengths.map((str: string, i: number) => (
+              {safeStrengths.map((str: string, i: number) => (
                 <li key={i} className="flex gap-2.5 leading-relaxed">
                   <span
                     aria-hidden="true"
@@ -400,28 +488,28 @@ export function SuggestionsView({
                   >
                     •
                   </span>
-                  <span>{str}</span>
+                  <span className="break-words">{str}</span>
                 </li>
               ))}
             </ul>
           </motion.div>
           )}
 
-          {data.weaknesses.length > 0 && (
+          {safeWeaknesses.length > 0 && (
           <motion.div
             initial={prefersReducedMotion ? false : { y: 12, opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
             transition={
               prefersReducedMotion ? { duration: 0 } : { delay: 0.05 }
             }
-            className="amoled-surface rounded-2xl p-6 space-y-4"
+            className="amoled-surface rounded-2xl p-6 space-y-4 min-w-0"
           >
             <h2 className="text-base font-bold text-rose-700 dark:text-rose-400 flex items-center gap-2">
               <TrendingDown size={18} aria-hidden="true" />
               <span>Priority Growth Areas</span>
             </h2>
             <ul className="space-y-3 text-sm text-[#362f47] dark:text-[#d8d0ea]">
-              {data.weaknesses.map((wk: string, i: number) => (
+              {safeWeaknesses.map((wk: string, i: number) => (
                 <li key={i} className="flex gap-2.5 leading-relaxed">
                   <span
                     aria-hidden="true"
@@ -429,48 +517,48 @@ export function SuggestionsView({
                   >
                     •
                   </span>
-                  <span>{wk}</span>
+                  <span className="break-words">{wk}</span>
                 </li>
               ))}
             </ul>
           </motion.div>
           )}
 
-          {data.studyPlan.length > 0 && (
+          {safeStudyPlan.length > 0 && (
           <motion.div
             initial={prefersReducedMotion ? false : { y: 12, opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
             transition={
               prefersReducedMotion ? { duration: 0 } : { delay: 0.1 }
             }
-            className="md:col-span-2 amoled-surface rounded-2xl p-6 space-y-5"
+            className="md:col-span-2 amoled-surface rounded-2xl p-6 space-y-5 min-w-0"
           >
             <h2 className="text-base font-bold text-violet-700 dark:text-violet-400 flex items-center gap-2">
               <BookOpen size={18} aria-hidden="true" />
               <span>Targeted Study Plan</span>
             </h2>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {data.studyPlan.map((plan, i: number) => {
+              {safeStudyPlan.map((plan, i: number) => {
                 const normalizedTopic = normalizeFocusTopics(plan.topic);
                 return (
                 <div
                   key={i}
-                  className="bg-white dark:bg-black p-5 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] flex flex-col justify-between gap-4"
+                  className="bg-white dark:bg-black p-5 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] flex flex-col justify-between gap-4 min-w-0"
                 >
-                  <div className="space-y-2.5">
+                  <div className="space-y-2.5 min-w-0">
                     <div className="text-xs font-mono tabular-nums text-violet-700 dark:text-violet-400">
                       {String(i + 1).padStart(2, '0')}. Focus Area
                     </div>
-                    <h3 className="font-bold text-[#140f1f] dark:text-white text-base">
+                    <h3 className="font-bold text-[#140f1f] dark:text-white text-base break-words">
                       {plan.topic}
                     </h3>
                     {plan.reason && (
-                      <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] leading-relaxed">
+                      <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] leading-relaxed break-words">
                         {plan.reason}
                       </p>
                     )}
                     {plan.actionableSteps && (
-                      <div className="pt-2 border-t border-[#e4ddf5] dark:border-[#26193f] text-xs text-violet-700 dark:text-purple-300 leading-relaxed">
+                      <div className="pt-2 border-t border-[#e4ddf5] dark:border-[#26193f] text-xs text-violet-700 dark:text-purple-300 leading-relaxed break-words">
                         <span className="block text-[11px] font-semibold text-[#5a5170] dark:text-[#a69cbe] mb-1">
                           Recommended Action
                         </span>
@@ -489,7 +577,7 @@ export function SuggestionsView({
                           )
                         : onNavigate('setup')
                     }
-                    className="w-full py-2 rounded-lg bg-[#f6f3fd] dark:bg-[#0c0717] hover:bg-[#ece4fb] dark:hover:bg-[#170d2e] border border-violet-500/35 text-xs font-semibold text-violet-700 dark:text-violet-300 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    className="w-full py-2 rounded-lg bg-[#f6f3fd] dark:bg-[#0c0717] hover:bg-[#ece4fb] dark:hover:bg-[#170d2e] border border-violet-500/35 text-xs font-semibold text-violet-700 dark:text-violet-300 flex items-center justify-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                   >
                     <PlayCircle size={14} aria-hidden="true" />
                     <span>Practice This Focus</span>
@@ -501,20 +589,20 @@ export function SuggestionsView({
           </motion.div>
           )}
 
-          {data.overallAdvice && (
+          {safeAdvice && (
           <motion.div
             initial={prefersReducedMotion ? false : { y: 12, opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
             transition={
               prefersReducedMotion ? { duration: 0 } : { delay: 0.15 }
             }
-            className="md:col-span-2 amoled-surface rounded-2xl p-6 bg-gradient-to-r from-[#f6f1ff] via-white to-[#f9f5ff] dark:from-[#0e071c] dark:via-black dark:to-[#120724] border-violet-500/30"
+            className="md:col-span-2 amoled-surface rounded-2xl p-6 bg-gradient-to-r from-[#f6f1ff] via-white to-[#f9f5ff] dark:from-[#0e071c] dark:via-black dark:to-[#120724] border-violet-500/30 min-w-0"
           >
             <h2 className="text-sm font-bold text-violet-700 dark:text-violet-400 mb-2">
               Coach Recommendation
             </h2>
-            <p className="text-base text-[#140f1f] dark:text-[#f5f3ff] leading-relaxed">
-              {data.overallAdvice}
+            <p className="text-base text-[#140f1f] dark:text-[#f5f3ff] leading-relaxed break-words">
+              {safeAdvice}
             </p>
           </motion.div>
           )}
