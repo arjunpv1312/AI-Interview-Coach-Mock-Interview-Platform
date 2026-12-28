@@ -397,6 +397,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/live/LiveScratchpadControlsPane.tsx`
 - **What Changed**: Upgraded the `Code Pad` / `Architecture Notes` segmented control to a full WAI-ARIA tablist with unique IDs (`useId`), roving `tabIndex`, `aria-controls`, linked `role="tabpanel"`, and IME/repeat/modifier-safe keyboard arrow navigation (`ArrowLeft`/`ArrowRight`/`Home`/`End` via shared `getNextMenuFocusIndex`); added `maxLength={MAX_LIVE_SCRATCHPAD_CHARS}`, `aria-describedby` linking to the line/character counter, and a near-limit indicator on the scratchpad textarea; clamped inserted snippet templates with `clampLiveScratchpad` and disabled them at the limit; restored focus to the textarea after clearing scratchpad content; guarded `scratchpadText` and `silencePatienceMs` against invalid values; removed misleading `aria-pressed` semantics from the voice-gender cycle button in favor of a clear `aria-label`; grouped Session Controls with `role="group"`; added `focus-visible` rings across all controls; and marked decorative icons `aria-hidden`.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
+### `L3-71` — Live Resume Drawer Empty-State Guards, Escape Close & Accessibility (`LiveResumeDrawer.tsx`)
+- **Files Modified**: `src/components/live/LiveResumeDrawer.tsx`
+- **What Changed**: Guarded `skills`, `projects`, and `tailoredAngles` with `Array.isArray` and non-empty string filters plus `"None parsed"` empty-state fallbacks; added fallback header labels when candidate name or filename is blank; added `role="region"` with `aria-labelledby` (`useId`), IME/repeat/modifier-safe `Escape` closing when focus is inside the drawer, `useReducedMotion` transitions, truncation/wrapping safety for long names and text, a `focus-visible` ring on the close button, and `aria-hidden` on decorative icons.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test`, and `npm run verify:release`.
 
 
 
