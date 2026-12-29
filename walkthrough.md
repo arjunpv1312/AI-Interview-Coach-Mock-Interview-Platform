@@ -488,6 +488,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/Badges.tsx`
 - **What Changed**: Memoized `buildAchievementBadgesSummary(user)` and guarded `badges`, icon lookups (falling back to `Award`), and blank titles/statuses with an empty-state fallback; upgraded the container to `<section aria-labelledby>` (`useId`) and milestone cards to semantic `<ul>`/`<li>` markup; marked decorative icons `aria-hidden="true"`; added `sr-only` earned/in-progress labels before badge statuses; added `flex-wrap`, `min-w-0`/`break-words` overflow protection, and responsive padding; and added a `focus-visible` ring on the certificate navigation button.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+### `L3-87` — Daily Goal Tracker Error Guards, Grammar & Accessibility (`DailyGoalTracker.tsx`)
+- **Files Modified**: `src/components/DailyGoalTracker.tsx`
+- **What Changed**: Fixed singular/plural grammar (`session`/`sessions`); added `try/catch` error handling around goal updates with an inline `role="alert"` message and kept editing open on failure; added a discrete `sr-only` `role="status"` live announcer for saved, clamped, unchanged, and canceled edits; guarded `user.pastSessions` with `Array.isArray` and finite non-negative clamping; added repeat and system-modifier guards plus `maxLength={2}` on the goal input; upgraded the container to `<section aria-labelledby>` (`useId`) with `aria-hidden="true"` decorative icons; honored reduced-motion preferences on the progress bar (`motion-reduce:transition-none`); and added responsive `flex-wrap`, `min-w-0`/`break-words`, and `focus-visible` rings across all controls.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
 
 
 
