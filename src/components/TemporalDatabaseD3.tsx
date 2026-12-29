@@ -25,6 +25,7 @@ import {
   PlayCircle,
   Search,
   Sparkles,
+  X,
 } from 'lucide-react';
 
 interface TemporalDatabaseD3Props {
@@ -60,6 +61,7 @@ export function TemporalDatabaseD3({
     getDefaultTemporalNodeId(activeEraMode)
   );
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState('');
   const prevEraModeRef = useRef(activeEraMode);
   const pendingFocusNodeIdRef = useRef<string | null>(null);
 
@@ -273,7 +275,10 @@ export function TemporalDatabaseD3({
       const targetPos = nodePositions.get(node.id);
       if (!targetPos) continue;
 
-      for (const pid of node.prerequisiteIds) {
+      const prereqs = Array.isArray(node.prerequisiteIds)
+        ? node.prerequisiteIds
+        : [];
+      for (const pid of prereqs) {
         const sourcePos = nodePositions.get(pid);
         if (!sourcePos) continue;
 
@@ -517,8 +522,23 @@ export function TemporalDatabaseD3({
     (n) => n.maturity === 'Discovered' || n.maturity === 'Theoretical'
   ).length;
 
+  const handleSelectLineageNode = (nodeId: string, nodeName: string) => {
+    if (!visibleIdSet.has(nodeId)) {
+      setDomainFilter('all');
+      setSearchQuery('');
+      setStatusMessage(`Cleared filters to show ${nodeName}.`);
+    } else {
+      setStatusMessage(`Selected ${nodeName}.`);
+    }
+    setSelectedId(nodeId);
+  };
+
   return (
     <div className="space-y-6">
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {statusMessage}
+      </div>
+
       {/* Filter & Search Bar */}
       <div className="amoled-surface rounded-2xl p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -532,9 +552,11 @@ export function TemporalDatabaseD3({
               <span>Simulated Temporal Database · 2026 to 5026 Lineage</span>
             </h2>
             <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] tabular-nums">
-              {filteredNodes.length} indexed nodes · {discoveredCount}{' '}
-              discovered &amp; frontier breakthroughs · Click any node to trace
-              ancestors
+              {filteredNodes.length} indexed{' '}
+              {filteredNodes.length === 1 ? 'node' : 'nodes'} ·{' '}
+              {discoveredCount} discovered &amp; frontier{' '}
+              {discoveredCount === 1 ? 'breakthrough' : 'breakthroughs'} · Click
+              any node to trace ancestors
             </p>
           </div>
 
@@ -546,6 +568,7 @@ export function TemporalDatabaseD3({
             />
             <input
               type="text"
+              maxLength={80}
               aria-label="Filter temporal database discoveries"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -557,11 +580,25 @@ export function TemporalDatabaseD3({
                 ) {
                   e.stopPropagation();
                   setSearchQuery('');
+                  setStatusMessage('Search filter cleared.');
                 }
               }}
               placeholder="Search method, year, complexity..."
-              className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl py-2.5 pl-9 pr-3.5 text-xs text-[#140f1f] dark:text-white placeholder:text-[#5a5170] dark:placeholder:text-[#a69cbe] focus:outline-none focus:border-violet-500"
+              className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl py-2.5 pl-9 pr-9 text-xs text-[#140f1f] dark:text-white placeholder:text-[#5a5170] dark:placeholder:text-[#a69cbe] focus:outline-none focus:border-violet-500 focus-visible:ring-2 focus-visible:ring-violet-500"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                aria-label="Clear search query"
+                onClick={() => {
+                  setSearchQuery('');
+                  setStatusMessage('Search filter cleared.');
+                }}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -574,7 +611,7 @@ export function TemporalDatabaseD3({
             type="button"
             aria-pressed={domainFilter === 'all'}
             onClick={() => setDomainFilter('all')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
               domainFilter === 'all'
                 ? 'amoled-btn-primary border-transparent text-white'
                 : 'bg-white dark:bg-black border-[#e4ddf5] dark:border-[#26193f] text-[#362f47] dark:text-[#d8d0ea]'
@@ -588,7 +625,7 @@ export function TemporalDatabaseD3({
               type="button"
               aria-pressed={domainFilter === dom.id}
               onClick={() => setDomainFilter(dom.id)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                 domainFilter === dom.id
                   ? 'amoled-btn-primary border-transparent text-white'
                   : 'bg-white dark:bg-black border-[#e4ddf5] dark:border-[#26193f] text-[#362f47] dark:text-[#d8d0ea]'
@@ -628,7 +665,12 @@ export function TemporalDatabaseD3({
             </div>
           </div>
 
-          <div className="w-full overflow-x-auto rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] p-2">
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="Scrollable temporal lineage diagram"
+            className="w-full overflow-x-auto rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] p-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+          >
             <svg
               ref={svgRef}
               role="group"
@@ -639,17 +681,21 @@ export function TemporalDatabaseD3({
 
           {filteredNodes.length === 0 && (
             <div className="p-4 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] text-center space-y-2.5 text-xs text-[#5a5170] dark:text-[#a69cbe]">
-              <p>
-                No discoveries match “{searchQuery}”. Clear the search filter to
-                inspect the full 3,000-year timeline.
+              <p className="break-words">
+                No discoveries match{' '}
+                {searchQuery.trim()
+                  ? `“${searchQuery.trim()}”`
+                  : 'the active filters'}
+                . Clear filters to inspect the full 3,000-year timeline.
               </p>
               <button
                 type="button"
                 onClick={() => {
                   setSearchQuery('');
                   setDomainFilter('all');
+                  setStatusMessage('Cleared all temporal database filters.');
                 }}
-                className="px-3.5 py-1.5 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500/60 text-xs font-semibold text-violet-700 dark:text-violet-300 cursor-pointer"
+                className="px-3.5 py-1.5 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500/60 text-xs font-semibold text-violet-700 dark:text-violet-300 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
               >
                 Clear filters
               </button>
@@ -658,27 +704,27 @@ export function TemporalDatabaseD3({
         </div>
 
         {/* Discovery Explorer Panel (4 cols) */}
-        <div className="xl:col-span-4 amoled-surface rounded-2xl p-5 sm:p-6 space-y-5">
-          <div className="space-y-1.5 border-b border-[#e4ddf5] dark:border-[#26193f] pb-4">
-            <div className="text-xs font-mono tabular-nums text-violet-700 dark:text-violet-400">
+        <div className="xl:col-span-4 amoled-surface rounded-2xl p-5 sm:p-6 space-y-5 min-w-0">
+          <div className="space-y-1.5 border-b border-[#e4ddf5] dark:border-[#26193f] pb-4 min-w-0">
+            <div className="text-xs font-mono tabular-nums text-violet-700 dark:text-violet-400 break-words">
               Year {selectedNode.eraYear} · {selectedNode.domainLabel} ·{' '}
               {selectedNode.maturity}
             </div>
-            <h3 className="text-lg font-bold text-[#140f1f] dark:text-white leading-snug">
+            <h3 className="text-lg font-bold text-[#140f1f] dark:text-white leading-snug break-words">
               {selectedNode.name}
             </h3>
-            <div className="text-xs font-mono font-semibold text-purple-700 dark:text-purple-300 tabular-nums">
+            <div className="text-xs font-mono font-semibold text-purple-700 dark:text-purple-300 tabular-nums break-words">
               {selectedNode.complexityOrMetric}
             </div>
           </div>
 
           <div className="space-y-3 text-xs leading-relaxed text-[#362f47] dark:text-[#d8d0ea]">
-            <p>{selectedNode.summary}</p>
+            <p className="break-words">{selectedNode.summary}</p>
             <div className="p-3.5 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] space-y-1">
               <div className="font-bold text-[#140f1f] dark:text-white">
                 Discovered Mechanism
               </div>
-              <p className="text-[#5a5170] dark:text-[#a69cbe]">
+              <p className="text-[#5a5170] dark:text-[#a69cbe] break-words">
                 {selectedNode.breakthroughMechanism}
               </p>
             </div>
@@ -686,7 +732,7 @@ export function TemporalDatabaseD3({
               <div className="font-bold text-violet-800 dark:text-violet-300">
                 Application &amp; Web Evolution Impact
               </div>
-              <p className="text-[#140f1f] dark:text-[#f5f3ff]">
+              <p className="text-[#140f1f] dark:text-[#f5f3ff] break-words">
                 {selectedNode.applicationImpact}
               </p>
             </div>
@@ -710,8 +756,8 @@ export function TemporalDatabaseD3({
                       <button
                         key={p.id}
                         type="button"
-                        onClick={() => setSelectedId(p.id)}
-                        className="px-2.5 py-1 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500 text-[11px] font-medium text-[#140f1f] dark:text-white cursor-pointer"
+                        onClick={() => handleSelectLineageNode(p.id, p.name)}
+                        className="px-2.5 py-1 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500 text-[11px] font-medium text-[#140f1f] dark:text-white cursor-pointer text-left break-words max-w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                       >
                         {p.eraYear} · {p.name}
                       </button>
@@ -730,8 +776,8 @@ export function TemporalDatabaseD3({
                       <button
                         key={d.id}
                         type="button"
-                        onClick={() => setSelectedId(d.id)}
-                        className="px-2.5 py-1 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500 text-[11px] font-medium text-violet-700 dark:text-violet-300 cursor-pointer"
+                        onClick={() => handleSelectLineageNode(d.id, d.name)}
+                        className="px-2.5 py-1 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500 text-[11px] font-medium text-violet-700 dark:text-violet-300 cursor-pointer text-left break-words max-w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                       >
                         {d.eraYear} · {d.name}
                       </button>
@@ -745,7 +791,7 @@ export function TemporalDatabaseD3({
           <button
             type="button"
             onClick={() => onLaunchTrack(selectedNode.interviewPromptSeed)}
-            className="w-full py-2.5 px-4 rounded-xl amoled-btn-primary text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+            className="w-full py-2.5 px-4 rounded-xl amoled-btn-primary text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-black"
           >
             <PlayCircle size={15} aria-hidden="true" />
             <span>Launch {selectedNode.eraYear} Era Interview</span>
@@ -756,48 +802,58 @@ export function TemporalDatabaseD3({
 
       {/* Accessible Discovery Ledger Strip */}
       <div className="amoled-surface rounded-2xl p-5 space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-bold text-[#140f1f] dark:text-white flex items-center gap-2">
             <Sparkles
               size={15}
               aria-hidden="true"
-              className="text-violet-700 dark:text-violet-400"
+              className="text-violet-700 dark:text-violet-400 shrink-0"
             />
             <span>Indexed Discoveries Ledger</span>
           </h3>
           <span className="text-xs font-mono tabular-nums text-[#5a5170] dark:text-[#a69cbe]">
-            {filteredNodes.length} entries
+            {filteredNodes.length}{' '}
+            {filteredNodes.length === 1 ? 'entry' : 'entries'}
           </span>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-          {filteredNodes.map((node) => {
-            const active = node.id === selectedNode.id;
-            return (
-              <button
-                key={node.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setSelectedId(node.id)}
-                className={`text-left p-3.5 rounded-xl border transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-violet-600/12 border-violet-500'
-                    : 'bg-white dark:bg-black border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500/60'
-                }`}
-              >
-                <div className="text-[11px] font-mono tabular-nums text-violet-700 dark:text-violet-400">
-                  {node.eraYear} · {node.domainLabel} · {node.maturity}
-                </div>
-                <div className="text-xs font-bold text-[#140f1f] dark:text-white mt-1 truncate">
-                  {node.name}
-                </div>
-                <div className="text-[11px] text-[#5a5170] dark:text-[#a69cbe] mt-0.5 truncate">
-                  {node.complexityOrMetric}
-                </div>
-              </button>
-            );
-          })}
-        </div>
+        {filteredNodes.length === 0 ? (
+          <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] py-4 text-center">
+            No indexed discoveries match the current filters.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {filteredNodes.map((node) => {
+              const active = node.id === selectedNode.id;
+              return (
+                <button
+                  key={node.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    setSelectedId(node.id);
+                    setStatusMessage(`Selected ${node.name}.`);
+                  }}
+                  className={`text-left p-3.5 rounded-xl border transition-colors cursor-pointer min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
+                    active
+                      ? 'bg-violet-600/12 border-violet-500'
+                      : 'bg-white dark:bg-black border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500/60'
+                  }`}
+                >
+                  <div className="text-[11px] font-mono tabular-nums text-violet-700 dark:text-violet-400 truncate">
+                    {node.eraYear} · {node.domainLabel} · {node.maturity}
+                  </div>
+                  <div className="text-xs font-bold text-[#140f1f] dark:text-white mt-1 truncate">
+                    {node.name}
+                  </div>
+                  <div className="text-[11px] text-[#5a5170] dark:text-[#a69cbe] mt-0.5 truncate">
+                    {node.complexityOrMetric}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );
