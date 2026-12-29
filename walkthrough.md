@@ -476,6 +476,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/PublicCertificateView.tsx`
 - **What Changed**: Wrapped URL query parsing and share-token decoding in `try/catch`; preserved candidate name casing by removing forced `capitalize` styling and added blank-string fallbacks for `name`, `title`, and `date`; synced `document.title` for shared certificates with unmount restoration; moved the theme toggle into a top-row container so it never overlaps on narrow phones; added a discrete `sr-only` `role="status"` live announcer and a dismissible download error banner; switched landmarks to `<main>` and `<article aria-labelledby>` (`useId`); marked decorative icons `aria-hidden`; and added `min-w-0`/`break-words`, `break-all` on credential IDs, `flex-wrap`, and `focus-visible` rings across all controls.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+### `L3-84` — Certificate View Share Guards, Error Recovery & Accessibility (`CertificateView.tsx`)
+- **Files Modified**: `src/components/CertificateView.tsx`
+- **What Changed**: Preserved candidate name casing by removing forced `capitalize` styling; added a discrete `sr-only` `role="status"` live announcer for preview open/close, PNG download, and share-link outcomes; made both the error alert and manual share-link fallback banners dismissible; added `try/catch` guards around share-URL creation and copying plus disabled states when a share URL is unavailable; added repeat and system-modifier guards to the `Escape` preview shortcut; clamped progress bar values to finite `0–100` bounds and added an empty-state fallback when no certificates are available; upgraded the preview card to `<article aria-labelledby>` (`useId`) with responsive mobile padding; and added `min-w-0`/`break-words`/`break-all` overflow protection and `focus-visible` rings across all controls.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
 
 
 
