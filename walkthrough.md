@@ -480,6 +480,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/CertificateView.tsx`
 - **What Changed**: Preserved candidate name casing by removing forced `capitalize` styling; added a discrete `sr-only` `role="status"` live announcer for preview open/close, PNG download, and share-link outcomes; made both the error alert and manual share-link fallback banners dismissible; added `try/catch` guards around share-URL creation and copying plus disabled states when a share URL is unavailable; added repeat and system-modifier guards to the `Escape` preview shortcut; clamped progress bar values to finite `0–100` bounds and added an empty-state fallback when no certificates are available; upgraded the preview card to `<article aria-labelledby>` (`useId`) with responsive mobile padding; and added `min-w-0`/`break-words`/`break-all` overflow protection and `focus-visible` rings across all controls.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+### `L3-85` — Error Boundary Unique IDs, Safe Recovery Hooks & Accessibility (`ErrorBoundary.tsx`)
+- **Files Modified**: `src/components/ErrorBoundary.tsx`
+- **What Changed**: Replaced hardcoded ARIA IDs with per-instance unique IDs so multiple error boundaries cannot collide; wrapped both `onReset` callbacks and `window.location.reload()` in `try/catch` with an inline `role="status"` notice if the browser blocks automatic reload; sanitized console error logging to avoid exposing raw error objects or component stacks; restored focus to the recovery heading when escalating to repeat-crash guidance; upgraded the outer wrapper to `<main>` with responsive padding and `min-w-0`/`break-words` overflow protection; and added `focus-visible` rings across both recovery buttons.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
 
 
 
