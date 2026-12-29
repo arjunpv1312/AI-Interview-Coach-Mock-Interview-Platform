@@ -472,6 +472,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/TemporalDatabaseD3.tsx`
 - **What Changed**: Updated lineage link selection so clicking a hidden predecessor or descendant clears active filters automatically and announces the jump; added a `Clear search query` button and `maxLength={80}` on the search input; added a discrete `sr-only` `role="status"` live announcer; fixed singular/plural grammar for node, breakthrough, and ledger entry counts; guarded `node.prerequisiteIds` with `Array.isArray`; made the horizontally scrollable SVG container keyboard-focusable (`tabIndex={0}`, `role="region"`); added an empty-state message for the ledger when no nodes match; and added `min-w-0`/`break-words` overflow protection and `focus-visible` rings across all controls.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+### `L3-83` — Public Certificate View Casing Preservation, Responsive Layout & Accessibility (`PublicCertificateView.tsx`)
+- **Files Modified**: `src/components/PublicCertificateView.tsx`
+- **What Changed**: Wrapped URL query parsing and share-token decoding in `try/catch`; preserved candidate name casing by removing forced `capitalize` styling and added blank-string fallbacks for `name`, `title`, and `date`; synced `document.title` for shared certificates with unmount restoration; moved the theme toggle into a top-row container so it never overlaps on narrow phones; added a discrete `sr-only` `role="status"` live announcer and a dismissible download error banner; switched landmarks to `<main>` and `<article aria-labelledby>` (`useId`); marked decorative icons `aria-hidden`; and added `min-w-0`/`break-words`, `break-all` on credential IDs, `flex-wrap`, and `focus-visible` rings across all controls.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
 
 
 
