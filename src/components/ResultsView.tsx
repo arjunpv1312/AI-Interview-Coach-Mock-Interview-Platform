@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useId, useState, useRef, useCallback } from 'react';
 import {
   EvaluationResult,
   InterviewSession,
@@ -48,6 +48,12 @@ import {
   useReducedMotion,
 } from 'motion/react';
 
+function safeRoundedScore(value: unknown, fallback = 0): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return clampScore(Math.round(fallback));
+  return clampScore(Math.round(num));
+}
+
 function AnimatedScoreNumber({
   score,
   reducedMotion,
@@ -55,7 +61,7 @@ function AnimatedScoreNumber({
   score: number;
   reducedMotion: boolean;
 }) {
-  const target = clampScore(Math.round(score));
+  const target = safeRoundedScore(score);
   const count = useMotionValue(reducedMotion ? target : 0);
   const rounded = useTransform(count, Math.round);
 
@@ -96,7 +102,7 @@ const CircularCompetencyRing: React.FC<{
   index: number;
   reducedMotion: boolean;
 }> = ({ label, value, index, reducedMotion }) => {
-  const clamped = clampScore(Math.round(value));
+  const clamped = safeRoundedScore(value);
   const radius = 36;
   const circumference = 2 * Math.PI * radius;
   const targetOffset = circumference - (clamped / 100) * circumference;
@@ -180,8 +186,8 @@ const CircularCompetencyRing: React.FC<{
         </div>
       </div>
 
-      <div className="space-y-0.5">
-        <div className="text-xs font-bold text-[#140f1f] dark:text-white leading-snug">
+      <div className="space-y-0.5 min-w-0">
+        <div className="text-xs font-bold text-[#140f1f] dark:text-white leading-snug break-words">
           {label}
         </div>
         <div className={`text-[11px] font-semibold ${badgeTextColor}`}>
@@ -208,6 +214,7 @@ export function ResultsView({
   onSaveScore,
 }: ResultsViewProps) {
   const prefersReducedMotion = Boolean(useReducedMotion());
+  const idPrefix = useId();
   const [loading, setLoading] = useState(true);
   const [evaluation, setEvaluation] = useState<EvaluationResult | null>(null);
   const [evaluationError, setEvaluationError] = useState<string | null>(null);
@@ -232,15 +239,37 @@ export function ResultsView({
   const onSaveScoreRef = useRef(onSaveScore);
   onSaveScoreRef.current = onSaveScore;
 
-  const cacheKey = buildEvaluationCacheKey(session.id, session.history.length);
+  const safeHistory = Array.isArray(session.history) ? session.history : [];
+  const cacheKey = buildEvaluationCacheKey(session.id, safeHistory.length);
   const lastCacheKeyRef = useRef(cacheKey);
 
-  const hasCandidateAnswers = session.history.some(
+  const hasCandidateAnswers = safeHistory.some(
     (msg) =>
-      msg.role === 'candidate' &&
-      ((msg.text && msg.text.trim().length > 0) ||
-        (msg.scratchpad && msg.scratchpad.trim().length > 0))
+      msg?.role === 'candidate' &&
+      ((typeof msg.text === 'string' && msg.text.trim().length > 0) ||
+        (typeof msg.scratchpad === 'string' && msg.scratchpad.trim().length > 0))
   );
+
+  const tabId = (tab: SummaryTab) => `${idPrefix}-tab-${tab}`;
+  const panelId = (tab: SummaryTab) => `${idPrefix}-panel-${tab}`;
+  const qaTriggerId = (idx: number) => `${idPrefix}-qa-trigger-${idx}`;
+  const qaPanelId = (idx: number) => `${idPrefix}-qa-panel-${idx}`;
+
+  const tryPersistScore = (
+    saveScore: ((score: EvaluationResult) => void) | undefined,
+    result: EvaluationResult,
+    mode: 'live' | 'fallback'
+  ) => {
+    if (!saveScore) return;
+    try {
+      saveScore(result);
+      savedModeRef.current = mode;
+    } catch (err) {
+      console.warn('Could not persist interview evaluation:', {
+        name: err instanceof Error ? err.name : 'Error',
+      });
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -279,6 +308,7 @@ export function ResultsView({
     isCooldownErrorRef.current = false;
     setEvaluation(null);
     setEvaluationError(null);
+    setCooldownSeconds(getEvaluationCooldownRemainingSeconds());
     setActiveTab('scorecard');
     setExpandedReviewIdx(0);
     setDownloading(false);
@@ -307,11 +337,9 @@ export function ResultsView({
             isValidEvaluationScore(normalizedCached)
           ) {
             if (!isCachedFallback && savedModeRef.current !== 'live') {
-              savedModeRef.current = 'live';
-              saveScore(normalizedCached);
+              tryPersistScore(saveScore, normalizedCached, 'live');
             } else if (isCachedFallback && savedModeRef.current === 'none') {
-              savedModeRef.current = 'fallback';
-              saveScore(normalizedCached);
+              tryPersistScore(saveScore, normalizedCached, 'fallback');
             }
           }
           return;
@@ -365,7 +393,9 @@ export function ResultsView({
                 finalTier: activeSession.finalTier,
                 peakTier: activeSession.peakTier,
                 resumeProfile: activeSession.resumeProfile || null,
-                history: activeSession.history,
+                history: Array.isArray(activeSession.history)
+                  ? activeSession.history
+                  : [],
               }),
               signal: controller.signal,
             });
@@ -466,11 +496,9 @@ export function ResultsView({
           isValidEvaluationScore(normalizedData)
         ) {
           if (!isFallbackResponse && savedModeRef.current !== 'live') {
-            savedModeRef.current = 'live';
-            currentSaveScore(normalizedData);
+            tryPersistScore(currentSaveScore, normalizedData, 'live');
           } else if (isFallbackResponse && savedModeRef.current === 'none') {
-            savedModeRef.current = 'fallback';
-            currentSaveScore(normalizedData);
+            tryPersistScore(currentSaveScore, normalizedData, 'fallback');
           }
         }
       } catch (e: unknown) {
@@ -538,11 +566,11 @@ export function ResultsView({
         >
           <div className="flex items-start gap-3 text-amber-800 dark:text-amber-300">
             <AlertTriangle size={22} aria-hidden="true" className="shrink-0 mt-0.5" />
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 min-w-0">
               <h1 className="text-lg font-bold text-[#140f1f] dark:text-white">
                 Executive Scorecard Unavailable
               </h1>
-              <p className="text-sm text-[#362f47] dark:text-[#d8d0ea] leading-relaxed">
+              <p className="text-sm text-[#362f47] dark:text-[#d8d0ea] leading-relaxed break-words">
                 {evaluationError ||
                   'AI scoring is temporarily unavailable. No failed or 0% score was saved to your history.'}
               </p>
@@ -553,7 +581,7 @@ export function ResultsView({
               type="button"
               disabled={cooldownSeconds > 0}
               onClick={() => void fetchEvaluation(true)}
-              className="px-4 py-2.5 rounded-xl amoled-btn-primary text-white text-xs font-semibold flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              className="px-4 py-2.5 rounded-xl amoled-btn-primary text-white text-xs font-semibold flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-black"
             >
               <RefreshCcw size={14} aria-hidden="true" />
               <span>
@@ -565,14 +593,14 @@ export function ResultsView({
             <button
               type="button"
               onClick={onRetake}
-              className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#140f1f] dark:text-white cursor-pointer"
+              className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#140f1f] dark:text-white transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-black"
             >
               New Session
             </button>
             <button
               type="button"
               onClick={onDashboard}
-              className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#5a5170] dark:text-[#a69cbe] flex items-center gap-1.5 cursor-pointer"
+              className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#5a5170] dark:text-[#a69cbe] flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-black"
             >
               <ArrowLeft size={14} aria-hidden="true" />
               <span>Dashboard</span>
@@ -583,7 +611,7 @@ export function ResultsView({
     );
   }
 
-  const overallScore = clampScore(Math.round(evaluation.overallScore ?? 0));
+  const overallScore = safeRoundedScore(evaluation.overallScore);
   const skillScores: SkillScores = evaluation.skillScores || {
     technicalDepth: overallScore,
     resumeAlignment: session.resumeProfile ? overallScore : 70,
@@ -593,11 +621,11 @@ export function ResultsView({
   };
 
   const skillRows = [
-    { label: 'Technical Depth', value: clampScore(Math.round(skillScores.technicalDepth ?? 0)) },
-    { label: 'Resume Alignment', value: clampScore(Math.round(skillScores.resumeAlignment ?? 0)) },
-    { label: 'System Architecture', value: clampScore(Math.round(skillScores.systemArchitecture ?? 0)) },
-    { label: 'Communication Clarity', value: clampScore(Math.round(skillScores.communication ?? 0)) },
-    { label: 'Problem Solving', value: clampScore(Math.round(skillScores.problemSolving ?? 0)) },
+    { label: 'Technical Depth', value: safeRoundedScore(skillScores.technicalDepth) },
+    { label: 'Resume Alignment', value: safeRoundedScore(skillScores.resumeAlignment) },
+    { label: 'System Architecture', value: safeRoundedScore(skillScores.systemArchitecture) },
+    { label: 'Communication Clarity', value: safeRoundedScore(skillScores.communication) },
+    { label: 'Problem Solving', value: safeRoundedScore(skillScores.problemSolving) },
   ];
 
   const questionReviews: QuestionReview[] =
@@ -606,13 +634,13 @@ export function ResultsView({
       ? evaluation.questionReviews
       : (() => {
           const pairs: QuestionReview[] = [];
-          for (let i = 0; i < session.history.length; i++) {
-            if (session.history[i].role === 'interviewer') {
-              const nextMsg = session.history[i + 1];
+          for (let i = 0; i < safeHistory.length; i++) {
+            if (safeHistory[i]?.role === 'interviewer') {
+              const nextMsg = safeHistory[i + 1];
               if (nextMsg && nextMsg.role === 'candidate') {
                 pairs.push({
-                  question: session.history[i].text,
-                  candidateAnswer: nextMsg.text,
+                  question: safeHistory[i].text || 'Interview Question',
+                  candidateAnswer: nextMsg.text || 'No response recorded.',
                   rating: overallScore,
                   verdict:
                     overallScore >= 80
@@ -631,10 +659,28 @@ export function ResultsView({
           return pairs;
         })();
 
+  const safeImprovements = Array.isArray(evaluation.improvements)
+    ? evaluation.improvements.filter(
+        (item): item is string => typeof item === 'string' && item.trim().length > 0
+      )
+    : [];
+  const safeStudyTopics = Array.isArray(evaluation.studyTopics)
+    ? evaluation.studyTopics.filter(
+        (item): item is string => typeof item === 'string' && item.trim().length > 0
+      )
+    : [];
+  const companyLabel = session.company?.trim() || 'Interview';
+  const roleLabel = session.role?.trim() || 'Candidate';
+  const typeLabel = session.type?.trim() || 'Practice';
+  const difficultyLabel = session.difficulty?.trim() || 'Standard';
+  const resumeFileLabel =
+    session.resumeProfile?.fileName?.trim() || 'Uploaded resume';
+  const verdictLabel = evaluation.crackProbability?.trim() || 'Evaluated';
+
   const verdictColor =
-    evaluation.crackProbability === 'Highly Likely'
+    verdictLabel === 'Highly Likely'
       ? 'text-emerald-700 dark:text-emerald-400 border-emerald-500/40 bg-emerald-500/10'
-      : evaluation.crackProbability === 'Possible'
+      : verdictLabel === 'Possible'
         ? 'text-violet-700 dark:text-violet-300 border-violet-500/40 bg-violet-500/10'
         : 'text-rose-700 dark:text-rose-400 border-rose-500/40 bg-rose-500/10';
 
@@ -695,7 +741,9 @@ export function ResultsView({
         }
       }, 3000);
     } catch (error) {
-      console.error('Failed to export PDF summary', error);
+      console.error('Failed to export PDF summary', {
+        name: error instanceof Error ? error.name : 'Error',
+      });
       if (
         isMountedRef.current &&
         lastCacheKeyRef.current === startedCacheKey
@@ -726,9 +774,9 @@ export function ResultsView({
           role="status"
           className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
         >
-          <div className="flex items-start gap-3 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+          <div className="flex items-start gap-3 text-xs text-amber-900 dark:text-amber-200 leading-relaxed min-w-0">
             <AlertTriangle size={16} aria-hidden="true" className="shrink-0 mt-0.5 text-amber-700 dark:text-amber-300" />
-            <div>
+            <div className="break-words min-w-0">
               {evaluationError ||
                 evaluation.warning ||
                 (!hasCandidateAnswers
@@ -741,7 +789,7 @@ export function ResultsView({
               type="button"
               disabled={cooldownSeconds > 0}
               onClick={() => void fetchEvaluation(true)}
-              className="px-3.5 py-2 rounded-xl bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border border-amber-500/50 text-xs font-semibold text-amber-900 dark:text-amber-200 flex items-center gap-1.5 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
+              className="px-3.5 py-2 rounded-xl bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border border-amber-500/50 text-xs font-semibold text-amber-900 dark:text-amber-200 flex items-center gap-1.5 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-black"
             >
               <RefreshCcw size={13} aria-hidden="true" />
               <span>
@@ -755,15 +803,15 @@ export function ResultsView({
       )}
 
       {/* Executive Summary Banner */}
-      <div className="amoled-surface rounded-2xl p-6 md:p-8">
+      <div className="amoled-surface rounded-2xl p-5 sm:p-6 md:p-8 min-w-0">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
-          <div className="space-y-2">
+          <div className="space-y-2 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs text-[#5a5170] dark:text-[#a69cbe]">
-              <span>{session.company}</span>
+              <span className="break-words">{companyLabel}</span>
               <span aria-hidden="true">·</span>
-              <span>{session.role}</span>
+              <span className="break-words">{roleLabel}</span>
               <span aria-hidden="true">·</span>
-              <span>{session.type}</span>
+              <span className="break-words">{typeLabel}</span>
               {typeof session.experience === 'number' &&
                 Number.isFinite(session.experience) && (
                 <>
@@ -780,12 +828,12 @@ export function ResultsView({
                 {tierDisplay}
               </span>
               <span aria-hidden="true">·</span>
-              <span>{session.difficulty}</span>
+              <span className="break-words">{difficultyLabel}</span>
               {session.resumeProfile && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="text-violet-700 dark:text-violet-300 font-medium">
-                    Resume: {session.resumeProfile.fileName}
+                  <span className="text-violet-700 dark:text-violet-300 font-medium break-words">
+                    Resume: {resumeFileLabel}
                   </span>
                 </>
               )}
@@ -796,8 +844,8 @@ export function ResultsView({
             <div
               className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-semibold ${verdictColor}`}
             >
-              <Award size={14} aria-hidden="true" />
-              <span>Hire Readiness: {evaluation.crackProbability}</span>
+              <Award size={14} aria-hidden="true" className="shrink-0" />
+              <span>Hire Readiness: {verdictLabel}</span>
             </div>
           </div>
 
@@ -845,19 +893,20 @@ export function ResultsView({
                 setActiveTab(order[nextIdx]);
                 const tabs = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
                 tabs[nextIdx]?.focus();
+                tabs[nextIdx]?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
               }
             }}
             className="flex flex-wrap items-center gap-1.5 p-1 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl"
           >
             <button
-              id="results-tab-scorecard"
+              id={tabId('scorecard')}
               type="button"
               role="tab"
               aria-selected={activeTab === 'scorecard'}
-              aria-controls="results-panel-scorecard"
+              aria-controls={panelId('scorecard')}
               tabIndex={activeTab === 'scorecard' ? 0 : -1}
               onClick={() => setActiveTab('scorecard')}
-              className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                 activeTab === 'scorecard'
                   ? 'amoled-btn-primary text-white'
                   : 'text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white'
@@ -868,14 +917,14 @@ export function ResultsView({
             </button>
 
             <button
-              id="results-tab-qa"
+              id={tabId('qa')}
               type="button"
               role="tab"
               aria-selected={activeTab === 'qa'}
-              aria-controls="results-panel-qa"
+              aria-controls={panelId('qa')}
               tabIndex={activeTab === 'qa' ? 0 : -1}
               onClick={() => setActiveTab('qa')}
-              className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                 activeTab === 'qa'
                   ? 'amoled-btn-primary text-white'
                   : 'text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white'
@@ -886,14 +935,14 @@ export function ResultsView({
             </button>
 
             <button
-              id="results-tab-roadmap"
+              id={tabId('roadmap')}
               type="button"
               role="tab"
               aria-selected={activeTab === 'roadmap'}
-              aria-controls="results-panel-roadmap"
+              aria-controls={panelId('roadmap')}
               tabIndex={activeTab === 'roadmap' ? 0 : -1}
               onClick={() => setActiveTab('roadmap')}
-              className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                 activeTab === 'roadmap'
                   ? 'amoled-btn-primary text-white'
                   : 'text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white'
@@ -920,7 +969,7 @@ export function ResultsView({
               disabled={downloading}
               aria-busy={downloading}
               title="Export complete scorecard, competency metrics, Q&A breakdown, and action plan as a formatted PDF"
-              className={`px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+              className={`px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-black ${
                 exportStatus === 'success'
                   ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
                   : exportStatus === 'error'
@@ -950,7 +999,7 @@ export function ResultsView({
             <button
               type="button"
               onClick={onRetake}
-              className="px-3.5 py-2 rounded-xl bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#140f1f] dark:text-white flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="px-3.5 py-2 rounded-xl bg-white dark:bg-black hover:bg-[#f3effb] dark:hover:bg-[#120b1f] border border-[#e4ddf5] dark:border-[#26193f] text-xs font-semibold text-[#140f1f] dark:text-white flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-black"
             >
               <RefreshCcw size={14} aria-hidden="true" />
               <span>New Session</span>
@@ -958,7 +1007,7 @@ export function ResultsView({
             <button
               type="button"
               onClick={onDashboard}
-              className="px-3.5 py-2 rounded-xl bg-violet-600/12 hover:bg-violet-600/20 border border-violet-500/40 text-xs font-semibold text-violet-700 dark:text-violet-300 flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="px-3.5 py-2 rounded-xl bg-violet-600/12 hover:bg-violet-600/20 border border-violet-500/40 text-xs font-semibold text-violet-700 dark:text-violet-300 flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-black"
             >
               <ArrowLeft size={14} aria-hidden="true" />
               <span>Dashboard</span>
@@ -970,10 +1019,11 @@ export function ResultsView({
       {/* Tab 1: Executive Scorecard with Staggered Circular Rings */}
       {activeTab === 'scorecard' && (
         <div
-          id="results-panel-scorecard"
+          id={panelId('scorecard')}
           role="tabpanel"
-          aria-labelledby="results-tab-scorecard"
-          className="grid grid-cols-1 lg:grid-cols-12 gap-6"
+          aria-labelledby={tabId('scorecard')}
+          tabIndex={0}
+          className="grid grid-cols-1 lg:grid-cols-12 gap-6 outline-none focus-visible:ring-2 focus-visible:ring-violet-500 rounded-2xl"
         >
           <div className="lg:col-span-7 amoled-surface rounded-2xl p-6 space-y-5">
             <div className="flex items-center justify-between">
@@ -999,35 +1049,38 @@ export function ResultsView({
           </div>
 
           <div className="lg:col-span-5 space-y-6">
-            <div className="amoled-surface rounded-2xl p-6 space-y-3">
+            <div className="amoled-surface rounded-2xl p-6 space-y-3 min-w-0">
               <div className="flex items-center gap-2 text-violet-700 dark:text-violet-400">
-                <Target size={18} aria-hidden="true" />
+                <Target size={18} aria-hidden="true" className="shrink-0" />
                 <h2 className="text-base font-bold text-[#140f1f] dark:text-white">
                   Executive Takeaway
                 </h2>
               </div>
-              <p className="text-sm text-[#362f47] dark:text-[#d8d0ea] leading-relaxed">
-                {evaluation.overallSummary}
+              <p className="text-sm text-[#362f47] dark:text-[#d8d0ea] leading-relaxed break-words">
+                {evaluation.overallSummary?.trim() ||
+                  'No overall summary was returned for this session.'}
               </p>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-4">
-              <div className="amoled-surface rounded-2xl p-5 space-y-2">
+              <div className="amoled-surface rounded-2xl p-5 space-y-2 min-w-0">
                 <div className="flex items-center gap-2 text-purple-700 dark:text-purple-400 text-sm font-semibold">
-                  <MessageCircle size={16} aria-hidden="true" />
+                  <MessageCircle size={16} aria-hidden="true" className="shrink-0" />
                   <span>Communication</span>
                 </div>
-                <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] leading-relaxed">
-                  {evaluation.speakingSkills}
+                <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] leading-relaxed break-words">
+                  {evaluation.speakingSkills?.trim() ||
+                    'No communication feedback was returned for this session.'}
                 </p>
               </div>
-              <div className="amoled-surface rounded-2xl p-5 space-y-2">
+              <div className="amoled-surface rounded-2xl p-5 space-y-2 min-w-0">
                 <div className="flex items-center gap-2 text-violet-700 dark:text-violet-400 text-sm font-semibold">
-                  <Code2 size={16} aria-hidden="true" />
+                  <Code2 size={16} aria-hidden="true" className="shrink-0" />
                   <span>Technical Accuracy</span>
                 </div>
-                <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] leading-relaxed">
-                  {evaluation.technicalSkills}
+                <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] leading-relaxed break-words">
+                  {evaluation.technicalSkills?.trim() ||
+                    'No technical accuracy feedback was returned for this session.'}
                 </p>
               </div>
             </div>
@@ -1038,10 +1091,11 @@ export function ResultsView({
       {/* Tab 2: Question-by-Question Review */}
       {activeTab === 'qa' && (
         <div
-          id="results-panel-qa"
+          id={panelId('qa')}
           role="tabpanel"
-          aria-labelledby="results-tab-qa"
-          className="space-y-4"
+          aria-labelledby={tabId('qa')}
+          tabIndex={0}
+          className="space-y-4 outline-none focus-visible:ring-2 focus-visible:ring-violet-500 rounded-2xl"
         >
           {questionReviews.length === 0 ? (
             <div className="amoled-surface rounded-2xl p-10 text-center space-y-4">
@@ -1052,7 +1106,7 @@ export function ResultsView({
               <button
                 type="button"
                 onClick={onRetake}
-                className="px-4 py-2 rounded-xl amoled-btn-primary text-white text-xs font-semibold cursor-pointer"
+                className="px-4 py-2 rounded-xl amoled-btn-primary text-white text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-black"
               >
                 Start New Session
               </button>
@@ -1060,44 +1114,45 @@ export function ResultsView({
           ) : (
             questionReviews.map((item, idx) => {
               const isOpen = expandedReviewIdx === idx;
+              const verdictText = item.verdict?.trim() || 'Reviewed';
               const verdictStyle =
-                item.verdict === 'Strong'
+                verdictText === 'Strong'
                   ? 'text-emerald-700 dark:text-emerald-400'
-                  : item.verdict === 'Partial'
+                  : verdictText === 'Partial'
                     ? 'text-violet-700 dark:text-violet-400'
                     : 'text-rose-700 dark:text-rose-400';
 
               return (
                 <div
                   key={idx}
-                  className="amoled-surface rounded-2xl overflow-hidden"
+                  className="amoled-surface rounded-2xl overflow-hidden min-w-0"
                 >
                   <button
-                    id={`qa-trigger-${idx}`}
+                    id={qaTriggerId(idx)}
                     type="button"
                     aria-expanded={isOpen}
-                    aria-controls={`qa-panel-${idx}`}
+                    aria-controls={qaPanelId(idx)}
                     onClick={() =>
                       setExpandedReviewIdx(isOpen ? null : idx)
                     }
-                    className="w-full p-5 flex items-start justify-between gap-4 text-left hover:bg-[#f3effb]/60 dark:hover:bg-[#120b1f]/70 transition-colors cursor-pointer"
+                    className="w-full p-5 flex items-start justify-between gap-4 text-left hover:bg-[#f3effb]/60 dark:hover:bg-[#120b1f]/70 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500"
                   >
-                    <div className="space-y-1.5">
-                      <div className="flex items-center gap-2 text-xs text-[#5a5170] dark:text-[#a69cbe]">
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-[#5a5170] dark:text-[#a69cbe]">
                         <span className="font-mono text-violet-700 dark:text-violet-400 font-semibold">
                           Q{idx + 1}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span className={`font-semibold ${verdictStyle}`}>
-                          {item.verdict}
+                          {verdictText}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span className="font-mono tabular-nums text-[#140f1f] dark:text-white font-semibold">
-                          {clampScore(Math.round(Number(item.rating ?? 0)))}/100
+                          {safeRoundedScore(item.rating)}/100
                         </span>
                       </div>
-                      <h3 className="text-sm sm:text-base font-semibold text-[#140f1f] dark:text-white leading-snug">
-                        {item.question}
+                      <h3 className="text-sm sm:text-base font-semibold text-[#140f1f] dark:text-white leading-snug break-words">
+                        {item.question?.trim() || 'Interview Question'}
                       </h3>
                     </div>
                     <div className="text-[#5a5170] dark:text-[#a69cbe] shrink-0 pt-1">
@@ -1111,38 +1166,40 @@ export function ResultsView({
 
                   {isOpen && (
                     <div
-                      id={`qa-panel-${idx}`}
+                      id={qaPanelId(idx)}
                       role="region"
-                      aria-labelledby={`qa-trigger-${idx}`}
+                      aria-labelledby={qaTriggerId(idx)}
                       className="px-5 pb-6 pt-3 border-t border-[#e4ddf5] dark:border-[#26193f] space-y-4 text-sm"
                     >
-                      <div className="bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl p-4 space-y-1">
+                      <div className="bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl p-4 space-y-1 min-w-0">
                         <div className="text-xs font-semibold text-[#5a5170] dark:text-[#a69cbe]">
                           Your Response
                         </div>
-                        <p className="text-[#140f1f] dark:text-[#e9e4f5] leading-relaxed text-xs sm:text-sm">
-                          {item.candidateAnswer}
+                        <p className="text-[#140f1f] dark:text-[#e9e4f5] leading-relaxed text-xs sm:text-sm whitespace-pre-wrap break-words">
+                          {item.candidateAnswer?.trim() || 'No response recorded.'}
                         </p>
                       </div>
 
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div className="bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl p-4 space-y-1.5">
+                        <div className="bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl p-4 space-y-1.5 min-w-0">
                           <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-700 dark:text-amber-400">
-                            <AlertTriangle size={14} aria-hidden="true" />
+                            <AlertTriangle size={14} aria-hidden="true" className="shrink-0" />
                             <span>Interviewer Critique</span>
                           </div>
-                          <p className="text-xs sm:text-sm text-[#362f47] dark:text-[#d8d0ea] leading-relaxed">
-                            {item.feedback}
+                          <p className="text-xs sm:text-sm text-[#362f47] dark:text-[#d8d0ea] leading-relaxed break-words">
+                            {item.feedback?.trim() ||
+                              'No specific critique was returned for this answer.'}
                           </p>
                         </div>
 
-                        <div className="bg-[#f3effb] dark:bg-[#120b1f] border border-violet-300 dark:border-violet-500/35 rounded-xl p-4 space-y-1.5">
+                        <div className="bg-[#f3effb] dark:bg-[#120b1f] border border-violet-300 dark:border-violet-500/35 rounded-xl p-4 space-y-1.5 min-w-0">
                           <div className="flex items-center gap-1.5 text-xs font-semibold text-violet-700 dark:text-violet-300">
-                            <CheckCircle2 size={14} aria-hidden="true" />
+                            <CheckCircle2 size={14} aria-hidden="true" className="shrink-0" />
                             <span>Ideal Benchmark Answer</span>
                           </div>
-                          <p className="text-xs sm:text-sm text-[#24173d] dark:text-violet-100 leading-relaxed">
-                            {item.idealAnswer}
+                          <p className="text-xs sm:text-sm text-[#24173d] dark:text-violet-100 leading-relaxed break-words">
+                            {item.idealAnswer?.trim() ||
+                              'No benchmark answer was returned for this question.'}
                           </p>
                         </div>
                       </div>
@@ -1158,28 +1215,29 @@ export function ResultsView({
       {/* Tab 3: Action Plan & Deep Dive */}
       {activeTab === 'roadmap' && (
         <div
-          id="results-panel-roadmap"
+          id={panelId('roadmap')}
           role="tabpanel"
-          aria-labelledby="results-tab-roadmap"
-          className="space-y-6"
+          aria-labelledby={tabId('roadmap')}
+          tabIndex={0}
+          className="space-y-6 outline-none focus-visible:ring-2 focus-visible:ring-violet-500 rounded-2xl"
         >
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div className="amoled-surface rounded-2xl p-6 space-y-4">
+            <div className="amoled-surface rounded-2xl p-6 space-y-4 min-w-0">
               <h2 className="text-base font-bold text-[#140f1f] dark:text-white flex items-center gap-2">
-                <AlertTriangle size={17} aria-hidden="true" className="text-amber-700 dark:text-amber-400" />
+                <AlertTriangle size={17} aria-hidden="true" className="text-amber-700 dark:text-amber-400 shrink-0" />
                 <span>Priority Improvements</span>
               </h2>
-              {(evaluation.improvements || []).length > 0 ? (
+              {safeImprovements.length > 0 ? (
                 <ul className="space-y-3">
-                  {(evaluation.improvements || []).map((imp: string, i: number) => (
+                  {safeImprovements.map((imp: string, i: number) => (
                     <li
                       key={i}
-                      className="flex gap-3 text-sm text-[#362f47] dark:text-[#d8d0ea] bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl p-3.5"
+                      className="flex gap-3 text-sm text-[#362f47] dark:text-[#d8d0ea] bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl p-3.5 min-w-0"
                     >
-                      <span className="font-mono text-xs font-bold text-violet-700 dark:text-violet-400 pt-0.5 tabular-nums">
+                      <span className="font-mono text-xs font-bold text-violet-700 dark:text-violet-400 pt-0.5 tabular-nums shrink-0">
                         {String(i + 1).padStart(2, '0')}
                       </span>
-                      <span className="leading-relaxed">{imp}</span>
+                      <span className="leading-relaxed break-words min-w-0">{imp}</span>
                     </li>
                   ))}
                 </ul>
@@ -1190,22 +1248,22 @@ export function ResultsView({
               )}
             </div>
 
-            <div className="amoled-surface rounded-2xl p-6 space-y-4">
+            <div className="amoled-surface rounded-2xl p-6 space-y-4 min-w-0">
               <h2 className="text-base font-bold text-[#140f1f] dark:text-white flex items-center gap-2">
-                <BookOpen size={17} aria-hidden="true" className="text-violet-700 dark:text-violet-400" />
+                <BookOpen size={17} aria-hidden="true" className="text-violet-700 dark:text-violet-400 shrink-0" />
                 <span>Targeted Study Topics</span>
               </h2>
-              {(evaluation.studyTopics || []).length > 0 ? (
+              {safeStudyTopics.length > 0 ? (
                 <ul className="space-y-3">
-                  {(evaluation.studyTopics || []).map((topic: string, i: number) => (
+                  {safeStudyTopics.map((topic: string, i: number) => (
                     <li
                       key={i}
-                      className="flex gap-3 text-sm text-[#362f47] dark:text-[#d8d0ea] bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl p-3.5"
+                      className="flex gap-3 text-sm text-[#362f47] dark:text-[#d8d0ea] bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl p-3.5 min-w-0"
                     >
-                      <span className="font-mono text-xs font-bold text-purple-700 dark:text-purple-400 pt-0.5 tabular-nums">
+                      <span className="font-mono text-xs font-bold text-purple-700 dark:text-purple-400 pt-0.5 tabular-nums shrink-0">
                         {String(i + 1).padStart(2, '0')}
                       </span>
-                      <span className="leading-relaxed">{topic}</span>
+                      <span className="leading-relaxed break-words min-w-0">{topic}</span>
                     </li>
                   ))}
                 </ul>
@@ -1217,14 +1275,14 @@ export function ResultsView({
             </div>
           </div>
 
-          <div className="amoled-surface rounded-2xl p-6 md:p-8 space-y-4">
+          <div className="amoled-surface rounded-2xl p-6 md:p-8 space-y-4 min-w-0">
             <div className="flex items-center gap-2.5 pb-3 border-b border-[#e4ddf5] dark:border-[#26193f]">
-              <Target aria-hidden="true" className="text-violet-700 dark:text-violet-400" size={20} />
+              <Target aria-hidden="true" className="text-violet-700 dark:text-violet-400 shrink-0" size={20} />
               <h2 className="text-lg font-bold text-[#140f1f] dark:text-white">
                 Comprehensive Deep-Dive Analysis
               </h2>
             </div>
-            <div className="space-y-3 text-sm text-[#362f47] dark:text-[#d8d0ea] leading-relaxed">
+            <div className="space-y-3 text-sm text-[#362f47] dark:text-[#d8d0ea] leading-relaxed break-words">
               {typeof evaluation.deepDive === 'string' && evaluation.deepDive.trim() ? (
                 evaluation.deepDive
                   .split('\n')

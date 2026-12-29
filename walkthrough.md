@@ -496,6 +496,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/CalendarWidget.tsx`
 - **What Changed**: Replaced hardcoded ARIA IDs with `useId` values for the month label and schedule form; added a discrete `sr-only` `role="status"` live announcer for scheduling, removal, `.ics` export, and error outcomes; wrapped both schedule save and delete handlers in `try/catch` with an always-visible dismissible error banner; ensured created blob URLs are revoked immediately if calendar invite download fails; added safe default company/role lookups and blank-string fallbacks across scheduled and completed session cards; upgraded the container to `<section aria-labelledby>` with responsive mobile padding; and added `min-w-0`/`break-words`, `flex-wrap`, and `focus-visible` rings across all controls.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+### `L3-89` — Results View Data Guards, Unique ARIA IDs & Accessibility (`ResultsView.tsx`)
+- **Files Modified**: `src/components/ResultsView.tsx`
+- **What Changed**: Replaced hardcoded tab, panel, and Q&A accordion IDs with unique `useId`-prefixed identifiers and added `tabIndex={0}` plus `scrollIntoView` on keyboard tab navigation; guarded `session.history`, `improvements`, `studyTopics`, numeric scores (via `safeRoundedScore`), and blank metadata/feedback strings with clear fallbacks; wrapped `onSaveScore` calls in `try/catch` so storage errors never break rendering; resynced `cooldownSeconds` on session cache-key changes; sanitized PDF export error logs; and added `min-w-0`/`break-words`, `whitespace-pre-wrap` on responses, and `focus-visible` rings across all controls.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
 
 
 
