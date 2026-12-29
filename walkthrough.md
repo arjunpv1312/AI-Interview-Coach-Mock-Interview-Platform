@@ -492,6 +492,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/DailyGoalTracker.tsx`
 - **What Changed**: Fixed singular/plural grammar (`session`/`sessions`); added `try/catch` error handling around goal updates with an inline `role="alert"` message and kept editing open on failure; added a discrete `sr-only` `role="status"` live announcer for saved, clamped, unchanged, and canceled edits; guarded `user.pastSessions` with `Array.isArray` and finite non-negative clamping; added repeat and system-modifier guards plus `maxLength={2}` on the goal input; upgraded the container to `<section aria-labelledby>` (`useId`) with `aria-hidden="true"` decorative icons; honored reduced-motion preferences on the progress bar (`motion-reduce:transition-none`); and added responsive `flex-wrap`, `min-w-0`/`break-words`, and `focus-visible` rings across all controls.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+### `L3-88` — Calendar Widget Error Recovery, Unique IDs & Accessibility (`CalendarWidget.tsx`)
+- **Files Modified**: `src/components/CalendarWidget.tsx`
+- **What Changed**: Replaced hardcoded ARIA IDs with `useId` values for the month label and schedule form; added a discrete `sr-only` `role="status"` live announcer for scheduling, removal, `.ics` export, and error outcomes; wrapped both schedule save and delete handlers in `try/catch` with an always-visible dismissible error banner; ensured created blob URLs are revoked immediately if calendar invite download fails; added safe default company/role lookups and blank-string fallbacks across scheduled and completed session cards; upgraded the container to `<section aria-labelledby>` with responsive mobile padding; and added `min-w-0`/`break-words`, `flex-wrap`, and `focus-visible` rings across all controls.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
 
 
 
