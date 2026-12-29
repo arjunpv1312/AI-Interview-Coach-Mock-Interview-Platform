@@ -500,6 +500,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/ResultsView.tsx`
 - **What Changed**: Replaced hardcoded tab, panel, and Q&A accordion IDs with unique `useId`-prefixed identifiers and added `tabIndex={0}` plus `scrollIntoView` on keyboard tab navigation; guarded `session.history`, `improvements`, `studyTopics`, numeric scores (via `safeRoundedScore`), and blank metadata/feedback strings with clear fallbacks; wrapped `onSaveScore` calls in `try/catch` so storage errors never break rendering; resynced `cooldownSeconds` on session cache-key changes; sanitized PDF export error logs; and added `min-w-0`/`break-words`, `whitespace-pre-wrap` on responses, and `focus-visible` rings across all controls.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+### `L3-90` — Setup View Data Guards, Error Recovery & Accessibility (`SetupView.tsx`)
+- **Files Modified**: `src/components/SetupView.tsx`
+- **What Changed**: Added `useId`-based unique identifiers across preset, company, role, round type, experience, difficulty, and focus-topic controls; added an inline `role="alert"` launch error banner and a discrete `sr-only` `role="status"` announcer for preset selection, suggested focus topics, launch start, and launch failure; wrapped resume saving and session launching in `try/catch` so failures reset launch state cleanly instead of leaving controls stuck; guarded `resume.skills`, `resume.projects`, and `resume.tailoredAngles` with `Array.isArray` and non-blank filters plus blank-string fallbacks for candidate name, headline, file name, and project details; locked dropzone mouse, keyboard, and drag-and-drop interactions while parsing is active; added `aria-valuetext` on the experience range slider; and added `flex-wrap`, `min-w-0`/`break-words`, responsive padding, and `focus-visible` rings across all interactive controls.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
 
 
 

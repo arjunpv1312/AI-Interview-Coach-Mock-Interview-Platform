@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect, useRef } from 'react';
+import React, { useState, useCallback, useEffect, useId, useRef } from 'react';
 import { COMPANIES, QUICK_PRACTICE_PRESETS, ROLES } from '../data';
 import { InterviewConfig, ResumeProfile } from '../types';
 import {
@@ -94,9 +94,20 @@ export function SetupView({
     );
   }, [savedResume, prefillConfig]);
 
+  const idPrefix = useId();
+  const presetsLabelId = `${idPrefix}-presets-label`;
+  const companyId = `${idPrefix}-company`;
+  const roleId = `${idPrefix}-role`;
+  const roundTypeLabelId = `${idPrefix}-round-type-label`;
+  const experienceId = `${idPrefix}-experience`;
+  const difficultyLabelId = `${idPrefix}-difficulty-label`;
+  const focusTopicsId = `${idPrefix}-focus-topics`;
+
   const [isDragging, setIsDragging] = useState(false);
   const [saveToProfile, setSaveToProfile] = useState(true);
   const [isLaunching, setIsLaunching] = useState(false);
+  const [launchError, setLaunchError] = useState('');
+  const [statusMessage, setStatusMessage] = useState('');
   const isStartingRef = useRef(false);
 
   const handleParsedResume = useCallback(
@@ -111,7 +122,13 @@ export function SetupView({
         startWithResume: true,
       }));
       if (persistToVault && onSaveResume) {
-        onSaveResume(parsedProfile);
+        try {
+          onSaveResume(parsedProfile);
+        } catch {
+          setLaunchError(
+            'Resume parsed for this session, but saving it to your profile failed.'
+          );
+        }
       }
     },
     [onSaveResume]
@@ -119,7 +136,13 @@ export function SetupView({
 
   const handleClearedResume = useCallback(() => {
     setConfig((prev) => ({ ...prev, resumeProfile: null }));
-    if (onSaveResume) onSaveResume(null);
+    if (onSaveResume) {
+      try {
+        onSaveResume(null);
+      } catch {
+        setLaunchError('Removed resume from this session, but profile update failed.');
+      }
+    }
   }, [onSaveResume]);
 
   const {
@@ -159,34 +182,67 @@ export function SetupView({
     if (!isFormValid || parsing || isStartingRef.current) return;
     isStartingRef.current = true;
     setIsLaunching(true);
-    const finalizedConfig = finalizeSetupConfigForLaunch(config);
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        const utterance = new SpeechSynthesisUtterance('');
-        utterance.volume = 0;
-        window.speechSynthesis.speak(utterance);
-      } catch {
-        // Ignore speech synthesis unlock errors on restricted browsers
+    setLaunchError('');
+    setStatusMessage('Launching interview session.');
+    try {
+      const finalizedConfig = finalizeSetupConfigForLaunch(config);
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          const utterance = new SpeechSynthesisUtterance('');
+          utterance.volume = 0;
+          window.speechSynthesis.speak(utterance);
+        } catch {
+          // Ignore speech synthesis unlock errors on restricted browsers
+        }
       }
+      if (
+        isSetupConfigPrewarmReady(finalizedConfig) &&
+        !isQuotaCooldownActive()
+      ) {
+        void prewarmOpeningTurn(finalizedConfig);
+      }
+      if (saveToProfile && finalizedConfig.resumeProfile && onSaveResume) {
+        try {
+          onSaveResume(finalizedConfig.resumeProfile);
+        } catch {
+          // Continue launching even if background profile persistence fails
+        }
+      }
+      onStart(finalizedConfig);
+    } catch {
+      isStartingRef.current = false;
+      setIsLaunching(false);
+      const msg = 'Could not launch the interview session. Please try again.';
+      setLaunchError(msg);
+      setStatusMessage(msg);
     }
-    if (
-      isSetupConfigPrewarmReady(finalizedConfig) &&
-      !isQuotaCooldownActive()
-    ) {
-      void prewarmOpeningTurn(finalizedConfig);
-    }
-    if (saveToProfile && finalizedConfig.resumeProfile && onSaveResume) {
-      onSaveResume(finalizedConfig.resumeProfile);
-    }
-    onStart(finalizedConfig);
   };
 
   const resume = config.resumeProfile;
+  const resumeSkills = Array.isArray(resume?.skills)
+    ? resume.skills.filter(
+        (s): s is string => typeof s === 'string' && s.trim().length > 0
+      )
+    : [];
+  const resumeProjects = Array.isArray(resume?.projects)
+    ? resume.projects.filter(
+        (p) => p && typeof p === 'object'
+      )
+    : [];
+  const resumeTailoredAngles = Array.isArray(resume?.tailoredAngles)
+    ? resume.tailoredAngles.filter(
+        (a): a is string => typeof a === 'string' && a.trim().length > 0
+      )
+    : [];
 
   return (
     <div className="max-w-6xl mx-auto space-y-8 pb-12">
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {statusMessage}
+      </div>
+
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#e4ddf5] dark:border-[#26193f] pb-6">
-        <div>
+        <div className="min-w-0">
           <p className="text-xs font-semibold text-violet-700 dark:text-violet-400 mb-1.5">
             Session Configuration
           </p>
@@ -201,7 +257,7 @@ export function SetupView({
         <button
           type="button"
           onClick={onCancel}
-          className="text-sm font-medium text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white transition-colors self-start md:self-auto cursor-pointer"
+          className="text-sm font-medium text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white rounded-lg px-2 py-1 transition-colors self-start md:self-auto cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-black"
         >
           Back to Dashboard
         </button>
@@ -227,7 +283,7 @@ export function SetupView({
                   type="button"
                   onClick={handleClearResume}
                   aria-label="Remove uploaded resume"
-                  className="text-xs text-rose-700 dark:text-rose-400 hover:text-rose-800 dark:hover:text-rose-300 flex items-center gap-1 cursor-pointer"
+                  className="shrink-0 text-xs text-rose-700 dark:text-rose-400 hover:text-rose-800 dark:hover:text-rose-300 flex items-center gap-1 rounded-md px-1.5 py-0.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
                 >
                   <Trash2 size={13} aria-hidden="true" />
                   <span>Remove</span>
@@ -238,8 +294,9 @@ export function SetupView({
             {/* Keyboard & Drag-and-Drop Dropzone */}
             <div
               role="button"
-              tabIndex={0}
+              tabIndex={parsing ? -1 : 0}
               aria-busy={parsing}
+              aria-disabled={parsing}
               aria-label={
                 resume
                   ? 'Replace resume file. Press Enter or Space to browse.'
@@ -247,6 +304,7 @@ export function SetupView({
               }
               onKeyDown={(e) => {
                 if (
+                  parsing ||
                   isComposingShortcutEvent(e.nativeEvent) ||
                   e.repeat ||
                   hasSystemModifierKey(e.nativeEvent)
@@ -259,6 +317,7 @@ export function SetupView({
                 }
               }}
               onDragOver={(e) => {
+                if (parsing) return;
                 e.preventDefault();
                 e.dataTransfer.dropEffect = 'copy';
                 setIsDragging(true);
@@ -271,14 +330,20 @@ export function SetupView({
               onDrop={(e) => {
                 e.preventDefault();
                 setIsDragging(false);
+                if (parsing) return;
                 const file = e.dataTransfer.files?.[0];
                 if (file) handleResumeFile(file);
               }}
-              onClick={() => fileInputRef.current?.click()}
-              className={`border border-dashed rounded-xl p-6 text-center cursor-pointer transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
-                isDragging
-                  ? 'border-violet-500 bg-violet-600/10'
-                  : 'border-[#d3c8ef] dark:border-[#352459] bg-white dark:bg-black/80 hover:border-violet-500 hover:bg-[#f3effb] dark:hover:bg-[#120b1f]'
+              onClick={() => {
+                if (parsing) return;
+                fileInputRef.current?.click();
+              }}
+              className={`border border-dashed rounded-xl p-6 text-center transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
+                parsing
+                  ? 'cursor-wait border-[#d3c8ef] dark:border-[#352459] bg-white dark:bg-black/80'
+                  : isDragging
+                    ? 'cursor-pointer border-violet-500 bg-violet-600/10'
+                    : 'cursor-pointer border-[#d3c8ef] dark:border-[#352459] bg-white dark:bg-black/80 hover:border-violet-500 hover:bg-[#f3effb] dark:hover:bg-[#120b1f]'
               }`}
             >
               <input
@@ -348,19 +413,22 @@ export function SetupView({
 
             {/* Parsed Resume Snapshot */}
             {resume ? (
-              <div className="space-y-4 pt-2 border-t border-[#e4ddf5] dark:border-[#26193f]">
+              <div className="space-y-4 pt-2 border-t border-[#e4ddf5] dark:border-[#26193f] min-w-0">
                 <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2 text-sm font-bold text-[#140f1f] dark:text-white">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 text-sm font-bold text-[#140f1f] dark:text-white min-w-0">
                       <CheckCircle2
                         size={15}
                         aria-hidden="true"
-                        className="text-emerald-700 dark:text-emerald-400"
+                        className="text-emerald-700 dark:text-emerald-400 shrink-0"
                       />
-                      <span>{resume.candidateName}</span>
+                      <span className="break-words">
+                        {resume.candidateName?.trim() || 'Candidate'}
+                      </span>
                     </div>
-                    <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] mt-0.5">
-                      {resume.headline} · {resume.fileName}
+                    <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] mt-0.5 break-words">
+                      {resume.headline?.trim() || 'Uploaded Resume'} ·{' '}
+                      {resume.fileName?.trim() || 'Resume file'}
                     </p>
                   </div>
                   <span className="text-xs font-mono text-violet-700 dark:text-violet-400 tabular-nums shrink-0 font-semibold">
@@ -372,39 +440,41 @@ export function SetupView({
                 </div>
 
                 {resume.rawSummary && (
-                  <p className="text-xs text-[#362f47] dark:text-[#d8d0ea] leading-relaxed bg-white dark:bg-black/70 border border-[#e4ddf5] dark:border-[#26193f] rounded-xl p-3">
+                  <p className="text-xs text-[#362f47] dark:text-[#d8d0ea] leading-relaxed bg-white dark:bg-black/70 border border-[#e4ddf5] dark:border-[#26193f] rounded-xl p-3 break-words">
                     {resume.rawSummary}
                   </p>
                 )}
 
-                {resume.skills.length > 0 && (
-                  <div className="space-y-1.5">
+                {resumeSkills.length > 0 && (
+                  <div className="space-y-1.5 min-w-0">
                     <div className="text-xs font-medium text-[#5a5170] dark:text-[#a69cbe]">
-                      Detected Stack ({resume.skills.length})
+                      Detected Stack ({resumeSkills.length})
                     </div>
-                    <p className="text-xs text-violet-700 dark:text-violet-300 leading-relaxed">
-                      {resume.skills.slice(0, 14).join(' · ')}
+                    <p className="text-xs text-violet-700 dark:text-violet-300 leading-relaxed break-words">
+                      {resumeSkills.slice(0, 14).join(' · ')}
                     </p>
                   </div>
                 )}
 
-                {resume.projects.length > 0 && (
-                  <div className="space-y-2">
+                {resumeProjects.length > 0 && (
+                  <div className="space-y-2 min-w-0">
                     <div className="text-xs font-medium text-[#5a5170] dark:text-[#a69cbe]">
                       Projects Targeted for Opening Questions
                     </div>
                     <div className="space-y-2">
-                      {resume.projects.slice(0, 3).map((proj, idx) => (
+                      {resumeProjects.slice(0, 3).map((proj, idx) => (
                         <div
                           key={idx}
-                          className="rounded-xl bg-white dark:bg-black/70 border border-[#e4ddf5] dark:border-[#26193f] p-3"
+                          className="rounded-xl bg-white dark:bg-black/70 border border-[#e4ddf5] dark:border-[#26193f] p-3 min-w-0"
                         >
-                          <div className="text-xs font-semibold text-[#140f1f] dark:text-white">
-                            {proj.name}
+                          <div className="text-xs font-semibold text-[#140f1f] dark:text-white break-words">
+                            {proj.name?.trim() || `Project ${idx + 1}`}
                           </div>
-                          <div className="text-[11px] text-[#5a5170] dark:text-[#a69cbe] mt-0.5 line-clamp-2">
-                            {proj.highlights}
-                          </div>
+                          {proj.highlights && (
+                            <div className="text-[11px] text-[#5a5170] dark:text-[#a69cbe] mt-0.5 line-clamp-2 break-words">
+                              {proj.highlights}
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -483,12 +553,12 @@ export function SetupView({
         </div>
 
         {/* Right Column: Role, Company, Difficulty & Pro Toggles (7 cols) */}
-        <div className="lg:col-span-7 amoled-surface rounded-2xl p-6 md:p-8 space-y-7">
+        <div className="lg:col-span-7 amoled-surface rounded-2xl p-5 sm:p-6 md:p-8 space-y-7 min-w-0">
           {/* 1-Click Track Presets */}
           <div className="space-y-2.5 pb-4 border-b border-[#e4ddf5] dark:border-[#26193f]">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span
-                id="setup-presets-label"
+                id={presetsLabelId}
                 className="text-xs font-semibold text-[#362f47] dark:text-[#d8d0ea]"
               >
                 1-Click Interview Presets
@@ -499,7 +569,7 @@ export function SetupView({
             </div>
             <div
               role="group"
-              aria-labelledby="setup-presets-label"
+              aria-labelledby={presetsLabelId}
               className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2"
             >
               {QUICK_PRACTICE_PRESETS.map((preset) => {
@@ -513,7 +583,7 @@ export function SetupView({
                     key={preset.id}
                     type="button"
                     aria-pressed={isSelected}
-                    onClick={() =>
+                    onClick={() => {
                       setConfig((prev) => ({
                         ...prev,
                         company: preset.company,
@@ -522,9 +592,10 @@ export function SetupView({
                         experience: preset.experience,
                         difficulty: preset.difficulty,
                         focusTopics: preset.focusTopics,
-                      }))
-                    }
-                    className={`text-left px-3 py-2 rounded-xl border text-xs transition-colors cursor-pointer ${
+                      }));
+                      setStatusMessage(`Applied ${preset.label} preset.`);
+                    }}
+                    className={`text-left px-3 py-2 rounded-xl border text-xs transition-colors cursor-pointer min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                       isSelected
                         ? 'bg-violet-600/15 border-violet-500 text-violet-900 dark:text-violet-200'
                         : 'bg-white dark:bg-black border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-400 text-[#140f1f] dark:text-white'
@@ -544,19 +615,19 @@ export function SetupView({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             <div className="space-y-2">
               <label
-                htmlFor="setup-company"
+                htmlFor={companyId}
                 className="flex items-center gap-2 text-xs font-semibold text-[#362f47] dark:text-[#d8d0ea]"
               >
                 <Building2
                   size={15}
                   aria-hidden="true"
-                  className="text-violet-700 dark:text-violet-400"
+                  className="text-violet-700 dark:text-violet-400 shrink-0"
                 />
                 <span>Target Company</span>
               </label>
               <select
-                id="setup-company"
-                className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-white text-sm rounded-xl p-3 focus:ring-2 focus:ring-violet-500 outline-none transition-all cursor-pointer"
+                id={companyId}
+                className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-white text-sm rounded-xl p-3 focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:border-violet-500 outline-none transition-all cursor-pointer"
                 value={config.company}
                 onChange={(e) => {
                   const company = e.target.value;
@@ -576,19 +647,19 @@ export function SetupView({
 
             <div className="space-y-2">
               <label
-                htmlFor="setup-role"
+                htmlFor={roleId}
                 className="flex items-center gap-2 text-xs font-semibold text-[#362f47] dark:text-[#d8d0ea]"
               >
                 <Briefcase
                   size={15}
                   aria-hidden="true"
-                  className="text-purple-700 dark:text-purple-400"
+                  className="text-purple-700 dark:text-purple-400 shrink-0"
                 />
                 <span>Target Role</span>
               </label>
               <select
-                id="setup-role"
-                className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-white text-sm rounded-xl p-3 focus:ring-2 focus:ring-violet-500 outline-none transition-all cursor-pointer"
+                id={roleId}
+                className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-white text-sm rounded-xl p-3 focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:border-violet-500 outline-none transition-all cursor-pointer"
                 value={config.role}
                 onChange={(e) => {
                   const role = e.target.value;
@@ -610,19 +681,19 @@ export function SetupView({
           {/* Interview Round Type */}
           <div className="space-y-3">
             <span
-              id="setup-round-type-label"
+              id={roundTypeLabelId}
               className="flex items-center gap-2 text-xs font-semibold text-[#362f47] dark:text-[#d8d0ea]"
             >
               <FileCode2
                 size={15}
                 aria-hidden="true"
-                className="text-violet-700 dark:text-violet-400"
+                className="text-violet-700 dark:text-violet-400 shrink-0"
               />
               <span>Interview Round Type</span>
             </span>
             <div
               role="group"
-              aria-labelledby="setup-round-type-label"
+              aria-labelledby={roundTypeLabelId}
               className="grid grid-cols-1 sm:grid-cols-3 gap-3"
             >
               {['Technical', 'Behavioural', 'System Design'].map((type) => (
@@ -631,7 +702,7 @@ export function SetupView({
                   key={type}
                   aria-pressed={config.type === type}
                   onClick={() => setConfig((prev) => ({ ...prev, type }))}
-                  className={`py-3 px-4 rounded-xl text-sm font-semibold border transition-all cursor-pointer whitespace-nowrap ${
+                  className={`py-3 px-4 rounded-xl text-sm font-semibold border transition-all cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                     config.type === type
                       ? 'bg-violet-600/15 border-violet-500 text-violet-800 dark:text-violet-300 shadow-sm'
                       : 'bg-white dark:bg-black border-[#e4ddf5] dark:border-[#26193f] text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white hover:border-violet-400'
@@ -647,13 +718,13 @@ export function SetupView({
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-[#362f47] dark:text-[#d8d0ea]">
               <label
-                htmlFor="setup-experience"
+                htmlFor={experienceId}
                 className="flex items-center gap-2"
               >
                 <Users
                   size={15}
                   aria-hidden="true"
-                  className="text-purple-700 dark:text-purple-400"
+                  className="text-purple-700 dark:text-purple-400 shrink-0"
                 />
                 <span>Experience Calibration</span>
               </label>
@@ -663,11 +734,12 @@ export function SetupView({
               </span>
             </div>
             <input
-              id="setup-experience"
+              id={experienceId}
               type="range"
               min="0"
               max="25"
               value={config.experience}
+              aria-valuetext={`${calibration.yearsDisplay}, ${calibration.tier}, Tier ${orchestrated.tier} of 10`}
               onChange={(e) => {
                 const rawVal = e.target.value;
                 setConfig((prev) => ({
@@ -675,16 +747,16 @@ export function SetupView({
                   experience: clampExperienceYears(rawVal, prev.experience),
                 }));
               }}
-              className="w-full accent-violet-600 h-2 bg-[#f3effb] dark:bg-[#120b1f] rounded-lg appearance-none cursor-pointer"
+              className="w-full accent-violet-600 h-2 bg-[#f3effb] dark:bg-[#120b1f] rounded-lg appearance-none cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-black"
             />
-            <div className="flex justify-between text-[11px] text-[#5a5170] dark:text-[#a69cbe]">
+            <div className="flex flex-wrap justify-between gap-1 text-[11px] text-[#5a5170] dark:text-[#a69cbe]">
               <span>0y Entry</span>
               <span>3y Mid</span>
               <span>7y Senior</span>
               <span>12y Staff</span>
               <span>25+y Principal</span>
             </div>
-            <p className="text-[11px] text-[#5a5170] dark:text-[#a69cbe] leading-relaxed">
+            <p className="text-[11px] text-[#5a5170] dark:text-[#a69cbe] leading-relaxed break-words">
               Calibrated Bar: <span className="font-semibold text-[#140f1f] dark:text-white">{calibration.titleLabel}</span> — {calibration.questionScope}
             </p>
           </div>
@@ -692,19 +764,19 @@ export function SetupView({
           {/* Custom Difficulty */}
           <div className="space-y-3">
             <span
-              id="setup-difficulty-label"
+              id={difficultyLabelId}
               className="flex items-center gap-2 text-xs font-semibold text-[#362f47] dark:text-[#d8d0ea]"
             >
               <Sliders
                 size={15}
                 aria-hidden="true"
-                className="text-violet-700 dark:text-violet-400"
+                className="text-violet-700 dark:text-violet-400 shrink-0"
               />
               <span>Difficulty Calibration</span>
             </span>
             <div
               role="group"
-              aria-labelledby="setup-difficulty-label"
+              aria-labelledby={difficultyLabelId}
               className="grid grid-cols-3 gap-3"
             >
               {(['Easy', 'Medium', 'Hard'] as const).map((diff) => (
@@ -715,7 +787,7 @@ export function SetupView({
                   onClick={() =>
                     setConfig((prev) => ({ ...prev, difficulty: diff }))
                   }
-                  className={`py-3 px-4 rounded-xl text-sm font-semibold border transition-all cursor-pointer ${
+                  className={`py-3 px-4 rounded-xl text-sm font-semibold border transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                     config.difficulty === diff
                       ? diff === 'Easy'
                         ? 'bg-emerald-500/15 border-emerald-500 text-emerald-700 dark:text-emerald-300'
@@ -732,28 +804,28 @@ export function SetupView({
           </div>
 
           {/* Authentic Company Interview Pattern Brief */}
-          <div className="rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] p-4 space-y-2.5">
+          <div className="rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] p-4 space-y-2.5 min-w-0">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-bold text-[#140f1f] dark:text-white">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#140f1f] dark:text-white min-w-0">
                 <Compass
                   size={14}
                   aria-hidden="true"
                   className="text-violet-700 dark:text-violet-400 shrink-0"
                 />
-                <span>{playbook.company} Interview Pattern</span>
+                <span className="break-words">{playbook.company} Interview Pattern</span>
               </div>
-              <span className="text-[11px] font-medium text-violet-700 dark:text-violet-300">
+              <span className="text-[11px] font-medium text-violet-700 dark:text-violet-300 break-words">
                 {playbook.archetype}
               </span>
             </div>
-            <p className="text-xs text-[#362f47] dark:text-[#d8d0ea] leading-relaxed">
+            <p className="text-xs text-[#362f47] dark:text-[#d8d0ea] leading-relaxed break-words">
               {config.type === 'System Design'
                 ? playbook.systemDesignFocus
                 : config.type === 'Behavioural'
                   ? playbook.behavioralFramework
                   : playbook.codingStyle}
             </p>
-            <div className="text-[11px] text-[#5a5170] dark:text-[#a69cbe] leading-relaxed border-t border-[#e4ddf5] dark:border-[#26193f] pt-2 space-y-1">
+            <div className="text-[11px] text-[#5a5170] dark:text-[#a69cbe] leading-relaxed border-t border-[#e4ddf5] dark:border-[#26193f] pt-2 space-y-1 break-words">
               <div>
                 <span className="font-semibold text-[#140f1f] dark:text-white">
                   Orchestrated Tier {orchestrated.tier}/10 ({orchestrated.descriptor.label}):
@@ -775,20 +847,20 @@ export function SetupView({
 
           {/* Custom Focus Topics + Strict Bar-Raiser Toggle */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-[#e4ddf5] dark:border-[#26193f]">
-            <div className="space-y-2">
+            <div className="space-y-2 min-w-0">
               <label
-                htmlFor="setup-focus-topics"
+                htmlFor={focusTopicsId}
                 className="flex items-center gap-1.5 text-xs font-semibold text-[#362f47] dark:text-[#d8d0ea]"
               >
                 <Sparkles
                   size={14}
                   aria-hidden="true"
-                  className="text-purple-700 dark:text-purple-400"
+                  className="text-purple-700 dark:text-purple-400 shrink-0"
                 />
                 <span>Specific Focus Topics (Optional)</span>
               </label>
               <input
-                id="setup-focus-topics"
+                id={focusTopicsId}
                 type="text"
                 maxLength={MAX_FOCUS_TOPICS_LENGTH}
                 value={config.focusTopics || ''}
@@ -800,15 +872,15 @@ export function SetupView({
                   }));
                 }}
                 placeholder="e.g. Microservices, React concurrency, SQL"
-                className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl px-3.5 py-2.5 text-xs text-[#140f1f] dark:text-white focus:ring-2 focus:ring-violet-500 outline-none"
+                className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl px-3.5 py-2.5 text-xs text-[#140f1f] dark:text-white focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:border-violet-500 outline-none"
               />
-              {resume && resume.tailoredAngles && resume.tailoredAngles.length > 0 && (
+              {resumeTailoredAngles.length > 0 && (
                 <div
                   role="group"
                   aria-label="Suggested focus topics"
                   className="flex flex-wrap gap-1.5 pt-1"
                 >
-                  {resume.tailoredAngles.slice(0, 3).map((angle, idx) => {
+                  {resumeTailoredAngles.slice(0, 3).map((angle, idx) => {
                     const normalizedAngle = normalizeFocusTopics(angle);
                     const isActive =
                       normalizedAngle.length > 0 &&
@@ -819,13 +891,14 @@ export function SetupView({
                         key={idx}
                         type="button"
                         aria-pressed={isActive}
-                        onClick={() =>
+                        onClick={() => {
                           setConfig((prev) => ({
                             ...prev,
                             focusTopics: normalizedAngle,
-                          }))
-                        }
-                        className={`text-left text-[11px] px-2.5 py-1 rounded-lg border transition-colors cursor-pointer line-clamp-1 max-w-full ${
+                          }));
+                          setStatusMessage(`Set focus topic to ${normalizedAngle}.`);
+                        }}
+                        className={`text-left text-[11px] px-2.5 py-1 rounded-lg border transition-colors cursor-pointer line-clamp-1 max-w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                           isActive
                             ? 'border-violet-500 bg-violet-600/15 text-violet-900 dark:text-violet-200'
                             : 'border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black hover:border-violet-500 text-violet-700 dark:text-violet-300'
@@ -840,17 +913,17 @@ export function SetupView({
               )}
             </div>
 
-            <label className="flex items-center justify-between rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] focus-within:border-violet-500 px-4 py-3 cursor-pointer">
-              <div className="pr-3">
+            <label className="flex items-center justify-between rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] focus-within:ring-2 focus-within:ring-violet-500 focus-within:border-violet-500 px-4 py-3 cursor-pointer min-w-0">
+              <div className="pr-3 min-w-0">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-[#140f1f] dark:text-white">
                   <ShieldAlert
                     size={14}
                     aria-hidden="true"
-                    className="text-violet-700 dark:text-violet-400"
+                    className="text-violet-700 dark:text-violet-400 shrink-0"
                   />
-                  <span>Principal Bar-Raiser Mode</span>
+                  <span className="break-words">Principal Bar-Raiser Mode</span>
                 </div>
-                <div className="text-[11px] text-[#5a5170] dark:text-[#a69cbe] mt-0.5">
+                <div className="text-[11px] text-[#5a5170] dark:text-[#a69cbe] mt-0.5 break-words">
                   Challenges vague answers with deep follow-ups
                 </div>
               </div>
@@ -861,10 +934,20 @@ export function SetupView({
                   const strictMode = e.target.checked;
                   setConfig((prev) => ({ ...prev, strictMode }));
                 }}
-                className="w-4 h-4 accent-violet-600 cursor-pointer shrink-0"
+                className="w-4 h-4 accent-violet-600 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
               />
             </label>
           </div>
+
+          {launchError && (
+            <div
+              role="alert"
+              className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2"
+            >
+              <AlertCircle size={15} aria-hidden="true" className="shrink-0" />
+              <span className="break-words">{launchError}</span>
+            </div>
+          )}
 
           {/* Launch Action */}
           <div className="pt-2 flex flex-col sm:flex-row items-center gap-3">
@@ -873,7 +956,7 @@ export function SetupView({
               onClick={handleStart}
               disabled={!isFormValid || parsing || isLaunching}
               aria-busy={isLaunching}
-              className={`w-full py-4 px-6 rounded-xl font-bold text-base flex items-center justify-center gap-2 transition-all ${
+              className={`w-full py-4 px-6 rounded-xl font-bold text-base flex items-center justify-center gap-2 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-black ${
                 isFormValid && !parsing && !isLaunching
                   ? 'amoled-btn-primary text-white cursor-pointer'
                   : 'bg-[#f3effb] dark:bg-[#120b1f] text-[#5a5170] dark:text-[#a69cbe] border border-[#e4ddf5] dark:border-[#26193f] cursor-not-allowed'
