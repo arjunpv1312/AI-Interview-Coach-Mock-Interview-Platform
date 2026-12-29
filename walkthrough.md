@@ -484,6 +484,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/ErrorBoundary.tsx`
 - **What Changed**: Replaced hardcoded ARIA IDs with per-instance unique IDs so multiple error boundaries cannot collide; wrapped both `onReset` callbacks and `window.location.reload()` in `try/catch` with an inline `role="status"` notice if the browser blocks automatic reload; sanitized console error logging to avoid exposing raw error objects or component stacks; restored focus to the recovery heading when escalating to repeat-crash guidance; upgraded the outer wrapper to `<main>` with responsive padding and `min-w-0`/`break-words` overflow protection; and added `focus-visible` rings across both recovery buttons.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+### `L3-86` — Badges Data Guards, Semantic List Markup & Accessibility (`Badges.tsx`)
+- **Files Modified**: `src/components/Badges.tsx`
+- **What Changed**: Memoized `buildAchievementBadgesSummary(user)` and guarded `badges`, icon lookups (falling back to `Award`), and blank titles/statuses with an empty-state fallback; upgraded the container to `<section aria-labelledby>` (`useId`) and milestone cards to semantic `<ul>`/`<li>` markup; marked decorative icons `aria-hidden="true"`; added `sr-only` earned/in-progress labels before badge statuses; added `flex-wrap`, `min-w-0`/`break-words` overflow protection, and responsive padding; and added a `focus-visible` ring on the certificate navigation button.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
 
 
 
