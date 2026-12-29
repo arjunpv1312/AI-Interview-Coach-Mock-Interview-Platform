@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { InterviewConfig, User, ViewState } from '../types';
 import {
   ALGORITHM_EVOLUTION_CASES,
@@ -14,6 +14,7 @@ import { TemporalDatabaseD3 } from './TemporalDatabaseD3';
 import { apiFetch } from '../lib/sessionToken';
 import {
   getNextMenuFocusIndex,
+  hasSystemModifierKey,
   isComposingShortcutEvent,
 } from '../lib/keyboardShortcuts';
 import {
@@ -75,6 +76,7 @@ export function HorizonLabView({
   onLaunchTrack,
 }: HorizonLabViewProps) {
   const prefersReducedMotion = useReducedMotion();
+  const baseId = useId();
   const [activeTab, setActiveTab] = useState<HorizonTabId>('pillars');
   const [eraMode, setEraMode] = useState<EraMode>('5026');
   const [chronosState, setChronosState] = useState<{
@@ -88,7 +90,7 @@ export function HorizonLabView({
   });
 
   const [selectedPillarId, setSelectedPillarId] = useState(
-    HORIZON_5026_PILLARS[3].id
+    HORIZON_5026_PILLARS[3]?.id ?? HORIZON_5026_PILLARS[0].id
   );
   const [selectedAlgoId, setSelectedAlgoId] = useState(
     ALGORITHM_EVOLUTION_CASES[0].id
@@ -101,10 +103,12 @@ export function HorizonLabView({
   const [dossierError, setDossierError] = useState<string | null>(null);
   const [dossier, setDossier] = useState<HorizonDossier | null>(null);
   const [dossierFromCache, setDossierFromCache] = useState(false);
+  const [statusMessage, setStatusMessage] = useState('');
   const [cooldownSeconds, setCooldownSeconds] = useState(() =>
     getHorizonCooldownRemainingSeconds()
   );
   const dossierAbortRef = useRef<AbortController | null>(null);
+  const inFlightKeyRef = useRef<string | null>(null);
   const dossierRequestIdRef = useRef(0);
   const isCooldownErrorRef = useRef(false);
   const isMountedRef = useRef(true);
@@ -117,18 +121,22 @@ export function HorizonLabView({
       isMountedRef.current = false;
       dossierAbortRef.current?.abort();
       dossierAbortRef.current = null;
+      inFlightKeyRef.current = null;
     };
   }, []);
 
   useEffect(() => {
     dossierAbortRef.current?.abort();
     dossierAbortRef.current = null;
+    inFlightKeyRef.current = null;
     dossierRequestIdRef.current += 1;
     isCooldownErrorRef.current = false;
+    setCooldownSeconds(getHorizonCooldownRemainingSeconds());
     setLoadingDossier(false);
     setDossierError(null);
     setDossier(null);
     setDossierFromCache(false);
+    setStatusMessage('');
   }, [user?.id]);
 
   useEffect(() => {
@@ -189,12 +197,14 @@ export function HorizonLabView({
       if (cached) {
         dossierAbortRef.current?.abort();
         dossierAbortRef.current = null;
+        inFlightKeyRef.current = null;
         dossierRequestIdRef.current += 1;
         isCooldownErrorRef.current = false;
         setLoadingDossier(false);
         setDossierError(null);
         setDossier(cached.dossier);
         setDossierFromCache(true);
+        setStatusMessage(`Loaded cached research dossier for ${query}.`);
         return;
       }
     }
@@ -207,6 +217,12 @@ export function HorizonLabView({
       setDossierError(
         `AI quota cooldown active. Please retry in ${activeCooldown}s.`
       );
+      setStatusMessage(`Cooldown active. Retry available in ${activeCooldown} seconds.`);
+      return;
+    }
+
+    const flightKey = `${cacheKey}:${forceRefresh ? 'refresh' : 'load'}`;
+    if (inFlightKeyRef.current === flightKey && dossierAbortRef.current) {
       return;
     }
 
@@ -214,6 +230,7 @@ export function HorizonLabView({
     const myRequestId = ++dossierRequestIdRef.current;
     const controller = new AbortController();
     dossierAbortRef.current = controller;
+    inFlightKeyRef.current = flightKey;
     let timedOut = false;
     const timeoutId = window.setTimeout(() => {
       timedOut = true;
@@ -224,6 +241,7 @@ export function HorizonLabView({
     setLoadingDossier(true);
     setDossierError(null);
     setDossierFromCache(false);
+    setStatusMessage(`Synthesizing Year 5026 dossier for ${query}.`);
     try {
       const res = await apiFetch('/api/horizon-research', {
         method: 'POST',
@@ -271,22 +289,24 @@ export function HorizonLabView({
         setCachedHorizonDossier(cacheKey, data);
         setDossier(data);
         setDossierFromCache(false);
+        setStatusMessage(`Loaded Year 5026 research dossier for ${query}.`);
       }
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError' && !timedOut) return;
       if (isMountedRef.current && dossierRequestIdRef.current === myRequestId) {
-        setDossierError(
-          timedOut
-            ? 'Research synthesis timed out. Please retry or explore the curated research pillars below.'
-            : err instanceof Error && err.message
-              ? err.message
-              : 'Unable to synthesize a custom Year 5026 dossier right now. Explore the curated research pillars and interview modules below.'
-        );
+        const message = timedOut
+          ? 'Research synthesis timed out. Please retry or explore the curated research pillars below.'
+          : err instanceof Error && err.message
+            ? err.message
+            : 'Unable to synthesize a custom Year 5026 dossier right now. Explore the curated research pillars and interview modules below.';
+        setDossierError(message);
+        setStatusMessage(message);
       }
     } finally {
       window.clearTimeout(timeoutId);
       if (dossierAbortRef.current === controller) {
         dossierAbortRef.current = null;
+        inFlightKeyRef.current = null;
       }
       if (isMountedRef.current && dossierRequestIdRef.current === myRequestId) {
         setLoadingDossier(false);
@@ -294,7 +314,23 @@ export function HorizonLabView({
     }
   };
 
+  const handleCancelDossier = useCallback(() => {
+    dossierAbortRef.current?.abort();
+    dossierAbortRef.current = null;
+    inFlightKeyRef.current = null;
+    dossierRequestIdRef.current += 1;
+    setLoadingDossier(false);
+    setStatusMessage('Research synthesis canceled.');
+  }, []);
+
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (
+      e.nativeEvent.repeat ||
+      isComposingShortcutEvent(e.nativeEvent) ||
+      hasSystemModifierKey(e.nativeEvent)
+    ) {
+      return;
+    }
     if (
       e.key !== 'ArrowRight' &&
       e.key !== 'ArrowLeft' &&
@@ -319,7 +355,9 @@ export function HorizonLabView({
     e.preventDefault();
     const nextTab = HORIZON_TABS[nextIndex];
     setActiveTab(nextTab.id);
-    tabRefs.current[nextIndex]?.focus();
+    const btn = tabRefs.current[nextIndex];
+    btn?.focus();
+    btn?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   };
 
   const temporalStageMotion = prefersReducedMotion
@@ -331,8 +369,45 @@ export function HorizonLabView({
         transition: { duration: 0.32, ease: [0.16, 1, 0.3, 1] as const },
       };
 
+  const safeBreakthroughs = Array.isArray(selectedPillar.keyBreakthroughs)
+    ? selectedPillar.keyBreakthroughs.filter(
+        (item): item is string => typeof item === 'string' && item.trim().length > 0
+      )
+    : [];
+
+  const safeComparisons = Array.isArray(dossier?.paradigmComparisons)
+    ? dossier.paradigmComparisons.filter(
+        (row) => row && typeof row === 'object' && row.dimension
+      )
+    : [];
+
+  const safeFrontierQuestions = Array.isArray(dossier?.frontierInterviewQuestions)
+    ? dossier.frontierInterviewQuestions.filter(
+        (item) =>
+          item &&
+          typeof item === 'object' &&
+          typeof item.question === 'string' &&
+          item.question.trim().length > 0
+      )
+    : [];
+
+  const dossierSummaryCards = dossier
+    ? [
+        { label: 'Compute Substrate Shift', text: dossier.substrateShift },
+        { label: 'Algorithmic Breakthrough', text: dossier.algorithmBreakthrough },
+        { label: 'Life of an Application / Website', text: dossier.applicationForm },
+        { label: 'Human–AI Symbiosis & Custody', text: dossier.humanAiSymbiosis },
+      ].filter(
+        (card) => typeof card.text === 'string' && card.text.trim().length > 0
+      )
+    : [];
+
   return (
     <div className="max-w-6xl mx-auto space-y-6 pb-12 relative">
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {statusMessage}
+      </div>
+
       {/* Quantum Chronos Particle Distortion Overlay */}
       <QuantumChronosTransition
         triggerKey={chronosState.triggerKey}
@@ -342,18 +417,19 @@ export function HorizonLabView({
 
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[#e4ddf5] dark:border-[#26193f] pb-6">
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-4 min-w-0">
           <button
             type="button"
             aria-label="Back to Dashboard"
             onClick={() => onNavigate('dashboard')}
-            className="p-2.5 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500/50 rounded-xl text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white transition-colors cursor-pointer"
+            className="p-2.5 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500/50 rounded-xl text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
           >
-            <ArrowLeft size={18} />
+            <ArrowLeft size={18} aria-hidden="true" />
           </button>
-          <div>
-            <h1 className="text-2xl sm:text-3xl font-bold text-[#140f1f] dark:text-white flex items-center gap-2.5">
+          <div className="min-w-0">
+            <h1 className="text-2xl sm:text-3xl font-bold text-[#140f1f] dark:text-white flex items-center gap-2.5 break-words">
               <Sparkles
+                aria-hidden="true"
                 className="text-violet-700 dark:text-violet-400 shrink-0"
                 size={24}
               />
@@ -377,40 +453,40 @@ export function HorizonLabView({
               type="button"
               aria-pressed={eraMode === '2026'}
               onClick={() => handleSwitchEra('2026')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                 eraMode === '2026'
                   ? 'amoled-btn-primary text-white'
                   : 'text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white'
               }`}
             >
-              <Clock size={13} />
+              <Clock size={13} aria-hidden="true" />
               <span>2026 Current</span>
             </button>
             <button
               type="button"
               aria-pressed={eraMode === '5026'}
               onClick={() => handleSwitchEra('5026')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                 eraMode === '5026'
                   ? 'amoled-btn-primary text-white'
                   : 'text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white'
               }`}
             >
-              <Sparkles size={13} />
+              <Sparkles size={13} aria-hidden="true" />
               <span>5026 Horizon</span>
             </button>
           </div>
 
           <button
             type="button"
-            onClick={() => synthesizeDossier()}
+            onClick={() => void synthesizeDossier()}
             disabled={loadingDossier || cooldownSeconds > 0 || !hasTrimmedTopic}
-            className="amoled-btn-primary text-white px-5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60 disabled:cursor-not-allowed"
+            className="amoled-btn-primary text-white px-5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-black"
           >
             {loadingDossier ? (
-              <Loader2 size={15} className="animate-spin" />
+              <Loader2 size={15} aria-hidden="true" className="animate-spin" />
             ) : (
-              <Zap size={15} />
+              <Zap size={15} aria-hidden="true" />
             )}
             <span>
               {cooldownSeconds > 0
@@ -424,9 +500,10 @@ export function HorizonLabView({
       {/* Research Synthesizer Bar */}
       <div className="amoled-surface rounded-2xl p-5 space-y-4">
         <div className="flex flex-col sm:flex-row gap-3">
-          <div className="relative flex-1">
+          <div className="relative flex-1 min-w-0">
             <Search
               size={18}
+              aria-hidden="true"
               className="absolute left-4 top-1/2 -translate-y-1/2 text-[#5a5170] dark:text-[#a69cbe]"
             />
             <input
@@ -436,31 +513,38 @@ export function HorizonLabView({
               value={researchTopic}
               onChange={(e) => setResearchTopic(e.target.value)}
               onKeyDown={(e) => {
+                if (isComposingShortcutEvent(e.nativeEvent)) return;
+                if (e.key === 'Escape' && researchTopic) {
+                  e.stopPropagation();
+                  setResearchTopic('');
+                  return;
+                }
                 if (
                   e.key === 'Enter' &&
                   !e.nativeEvent.repeat &&
-                  !isComposingShortcutEvent(e.nativeEvent) &&
+                  !hasSystemModifierKey(e.nativeEvent) &&
                   !loadingDossier &&
+                  cooldownSeconds <= 0 &&
                   hasTrimmedTopic
                 ) {
                   e.preventDefault();
-                  synthesizeDossier();
+                  void synthesizeDossier();
                 }
               }}
               placeholder="Research any domain in Year 5026 (e.g. Zero-Knowledge Identity, Photonic Routing, Ephemeral Web)..."
-              className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl py-3 pl-11 pr-4 text-sm text-[#140f1f] dark:text-white placeholder:text-[#5a5170] dark:placeholder:text-[#a69cbe] focus:outline-none focus:border-violet-500 transition-colors"
+              className="w-full bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl py-3 pl-11 pr-4 text-sm text-[#140f1f] dark:text-white placeholder:text-[#5a5170] dark:placeholder:text-[#a69cbe] focus:outline-none focus:border-violet-500 focus-visible:ring-2 focus-visible:ring-violet-500 transition-colors"
             />
           </div>
           <button
             type="button"
-            onClick={() => synthesizeDossier()}
+            onClick={() => void synthesizeDossier()}
             disabled={loadingDossier || cooldownSeconds > 0 || !hasTrimmedTopic}
-            className="amoled-btn-primary text-white px-6 py-3 rounded-xl text-sm font-bold flex items-center justify-center gap-2 shrink-0 cursor-pointer whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed"
+            className="amoled-btn-primary text-white px-6 py-3 rounded-xl text-sm font-bold flex items-center justify-center gap-2 shrink-0 cursor-pointer whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-black"
           >
             {loadingDossier ? (
-              <Loader2 size={16} className="animate-spin" />
+              <Loader2 size={16} aria-hidden="true" className="animate-spin" />
             ) : (
-              <Sparkles size={16} />
+              <Sparkles size={16} aria-hidden="true" />
             )}
             <span>
               {loadingDossier
@@ -472,24 +556,32 @@ export function HorizonLabView({
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div
+          role="group"
+          aria-label="Horizon quick research queries"
+          className="flex flex-wrap items-center gap-2"
+        >
           <span className="text-xs text-[#5a5170] dark:text-[#a69cbe] mr-1">
             Horizon queries:
           </span>
-          {QUICK_TOPICS.map((qt) => (
-            <button
-              key={qt}
-              type="button"
-              onClick={() => synthesizeDossier(qt)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                researchTopic === qt
-                  ? 'bg-violet-600/15 border-violet-500 text-violet-700 dark:text-violet-300'
-                  : 'bg-white dark:bg-black border-[#e4ddf5] dark:border-[#26193f] text-[#362f47] dark:text-[#d8d0ea] hover:text-[#140f1f] dark:hover:text-white'
-              }`}
-            >
-              {qt}
-            </button>
-          ))}
+          {QUICK_TOPICS.map((qt) => {
+            const isSelected = researchTopic.trim().toLowerCase() === qt.toLowerCase();
+            return (
+              <button
+                key={qt}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() => void synthesizeDossier(qt)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
+                  isSelected
+                    ? 'bg-violet-600/15 border-violet-500 text-violet-700 dark:text-violet-300'
+                    : 'bg-white dark:bg-black border-[#e4ddf5] dark:border-[#26193f] text-[#362f47] dark:text-[#d8d0ea] hover:text-[#140f1f] dark:hover:text-white'
+                }`}
+              >
+                {qt}
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -519,14 +611,14 @@ export function HorizonLabView({
                   tabRefs.current[idx] = el;
                 }}
                 key={tab.id}
-                id={`horizon-tab-${tab.id}`}
+                id={`${baseId}-tab-${tab.id}`}
                 type="button"
                 role="tab"
                 aria-selected={active}
-                aria-controls={`horizon-panel-${tab.id}`}
+                aria-controls={`${baseId}-panel-${tab.id}`}
                 tabIndex={active ? 0 : -1}
                 onClick={() => setActiveTab(tab.id)}
-                className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                   active
                     ? 'amoled-btn-primary text-white'
                     : 'bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white'
@@ -548,12 +640,13 @@ export function HorizonLabView({
       <AnimatePresence mode="wait">
         {activeTab === 'pillars' && (
           <motion.div
-            id="horizon-panel-pillars"
+            id={`${baseId}-panel-pillars`}
             role="tabpanel"
-            aria-labelledby="horizon-tab-pillars"
+            aria-labelledby={`${baseId}-tab-pillars`}
+            tabIndex={0}
             key={`pillars-${eraMode}`}
             {...temporalStageMotion}
-            className="space-y-6"
+            className="space-y-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 rounded-2xl"
           >
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
               {/* Left Pillar Selector */}
@@ -566,7 +659,7 @@ export function HorizonLabView({
                       type="button"
                       aria-pressed={active}
                       onClick={() => setSelectedPillarId(pillar.id)}
-                      className={`w-full text-left p-4 rounded-2xl border transition-all cursor-pointer kinetic-card ${
+                      className={`w-full text-left p-4 rounded-2xl border transition-all cursor-pointer kinetic-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                         active
                           ? 'bg-violet-600/12 border-violet-500 shadow-lg shadow-violet-500/10'
                           : 'amoled-surface'
@@ -576,10 +669,10 @@ export function HorizonLabView({
                         <span>Horizon {pillar.eraCode}</span>
                         <span>2026 → 5026</span>
                       </div>
-                      <div className="text-sm font-bold text-[#140f1f] dark:text-white">
+                      <div className="text-sm font-bold text-[#140f1f] dark:text-white break-words">
                         {pillar.title}
                       </div>
-                      <div className="text-xs text-[#5a5170] dark:text-[#a69cbe] mt-1">
+                      <div className="text-xs text-[#5a5170] dark:text-[#a69cbe] mt-1 break-words">
                         {pillar.horizonShift}
                       </div>
                     </button>
@@ -588,44 +681,46 @@ export function HorizonLabView({
               </div>
 
               {/* Right Active Pillar Dossier */}
-              <div className="lg:col-span-7 amoled-surface rounded-2xl p-6 sm:p-7 space-y-6">
+              <div className="lg:col-span-7 amoled-surface rounded-2xl p-6 sm:p-7 space-y-6 min-w-0">
                 <div className="space-y-2 border-b border-[#e4ddf5] dark:border-[#26193f] pb-5">
-                  <div className="text-xs font-mono font-semibold text-violet-700 dark:text-violet-400">
+                  <div className="text-xs font-mono font-semibold text-violet-700 dark:text-violet-400 break-words">
                     Pillar {selectedPillar.eraCode} ·{' '}
                     {selectedPillar.horizonShift}
                   </div>
-                  <h2 className="text-xl sm:text-2xl font-bold text-[#140f1f] dark:text-white">
+                  <h2 className="text-xl sm:text-2xl font-bold text-[#140f1f] dark:text-white break-words">
                     {selectedPillar.title}
                   </h2>
-                  <p className="text-sm text-[#362f47] dark:text-[#d8d0ea] leading-relaxed">
+                  <p className="text-sm text-[#362f47] dark:text-[#d8d0ea] leading-relaxed break-words">
                     {selectedPillar.summary}
                   </p>
                 </div>
 
-                <div className="space-y-3">
-                  <h3 className="text-xs font-bold tracking-wide text-[#5a5170] dark:text-[#a69cbe]">
-                    Key Technological &amp; Mathematical Breakthroughs
-                  </h3>
-                  <ul className="space-y-2.5">
-                    {selectedPillar.keyBreakthroughs.map((item, idx) => (
-                      <li
-                        key={idx}
-                        className="p-3.5 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-sm text-[#140f1f] dark:text-[#f5f3ff] flex items-start gap-3"
-                      >
-                        <span className="font-mono text-xs font-bold text-violet-700 dark:text-violet-400 mt-0.5 tabular-nums">
-                          0{idx + 1}
-                        </span>
-                        <span>{item}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
+                {safeBreakthroughs.length > 0 && (
+                  <div className="space-y-3">
+                    <h3 className="text-xs font-bold tracking-wide text-[#5a5170] dark:text-[#a69cbe]">
+                      Key Technological &amp; Mathematical Breakthroughs
+                    </h3>
+                    <ul className="space-y-2.5">
+                      {safeBreakthroughs.map((item, idx) => (
+                        <li
+                          key={idx}
+                          className="p-3.5 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-sm text-[#140f1f] dark:text-[#f5f3ff] flex items-start gap-3 min-w-0"
+                        >
+                          <span className="font-mono text-xs font-bold text-violet-700 dark:text-violet-400 mt-0.5 tabular-nums shrink-0">
+                            {String(idx + 1).padStart(2, '0')}
+                          </span>
+                          <span className="break-words min-w-0">{item}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
                 <div className="p-4 rounded-xl bg-violet-600/10 border border-violet-500/35 space-y-1.5">
                   <div className="text-xs font-bold text-violet-800 dark:text-violet-300">
                     Impact on Applications &amp; Websites After 3,000 Years
                   </div>
-                  <p className="text-sm text-[#140f1f] dark:text-[#f5f3ff] leading-relaxed">
+                  <p className="text-sm text-[#140f1f] dark:text-[#f5f3ff] leading-relaxed break-words">
                     {selectedPillar.applicationImpact}
                   </p>
                 </div>
@@ -633,10 +728,11 @@ export function HorizonLabView({
                 <div className="flex flex-wrap gap-3 pt-1">
                   <button
                     type="button"
-                    onClick={() => synthesizeDossier(selectedPillar.title)}
-                    className="px-4 py-2.5 rounded-xl amoled-btn-primary text-white text-xs font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+                    disabled={loadingDossier || cooldownSeconds > 0}
+                    onClick={() => void synthesizeDossier(selectedPillar.title)}
+                    className="px-4 py-2.5 rounded-xl amoled-btn-primary text-white text-xs font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-black"
                   >
-                    <Sparkles size={14} />
+                    <Sparkles size={14} aria-hidden="true" />
                     <span>Synthesize Deep AI Report</span>
                   </button>
                   <button
@@ -654,10 +750,11 @@ export function HorizonLabView({
                             : `Year 2026 Classical Baseline · ${selectedPillar.title}: Production trade-offs and current systems constraints`,
                       })
                     }
-                    className="px-4 py-2.5 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500 text-xs font-semibold text-[#140f1f] dark:text-white flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+                    className="px-4 py-2.5 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500 text-xs font-semibold text-[#140f1f] dark:text-white flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                   >
                     <PlayCircle
                       size={14}
+                      aria-hidden="true"
                       className="text-violet-600 dark:text-violet-400"
                     />
                     <span>Practice {eraMode} Era Drill</span>
@@ -678,12 +775,13 @@ export function HorizonLabView({
 
         {activeTab === 'temporal' && (
           <motion.div
-            id="horizon-panel-temporal"
+            id={`${baseId}-panel-temporal`}
             role="tabpanel"
-            aria-labelledby="horizon-tab-temporal"
+            aria-labelledby={`${baseId}-tab-temporal`}
+            tabIndex={0}
             key={`temporal-${eraMode}`}
             {...temporalStageMotion}
-            className="space-y-6"
+            className="space-y-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 rounded-2xl"
           >
             <TemporalDatabaseD3
               onLaunchTrack={onLaunchTrack}
@@ -694,12 +792,13 @@ export function HorizonLabView({
 
         {activeTab === 'algorithms' && (
           <motion.div
-            id="horizon-panel-algorithms"
+            id={`${baseId}-panel-algorithms`}
             role="tabpanel"
-            aria-labelledby="horizon-tab-algorithms"
+            aria-labelledby={`${baseId}-tab-algorithms`}
+            tabIndex={0}
             key={`algorithms-${eraMode}`}
             {...temporalStageMotion}
-            className="space-y-5"
+            className="space-y-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 rounded-2xl"
           >
             <div className="flex flex-wrap gap-2">
               {ALGORITHM_EVOLUTION_CASES.map((algo) => (
@@ -708,7 +807,7 @@ export function HorizonLabView({
                   type="button"
                   aria-pressed={algo.id === selectedAlgo.id}
                   onClick={() => setSelectedAlgoId(algo.id)}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                     algo.id === selectedAlgo.id
                       ? 'bg-violet-600/15 border-violet-500 text-violet-700 dark:text-violet-300'
                       : 'bg-white dark:bg-black border-[#e4ddf5] dark:border-[#26193f] text-[#362f47] dark:text-[#d8d0ea]'
@@ -719,13 +818,13 @@ export function HorizonLabView({
               ))}
             </div>
 
-            <div className="amoled-surface rounded-2xl p-6 space-y-5">
+            <div className="amoled-surface rounded-2xl p-6 space-y-5 min-w-0">
               <div className="border-b border-[#e4ddf5] dark:border-[#26193f] pb-4 flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <div className="text-xs font-mono text-violet-700 dark:text-violet-400">
+                <div className="min-w-0">
+                  <div className="text-xs font-mono text-violet-700 dark:text-violet-400 break-words">
                     {selectedAlgo.domain}
                   </div>
-                  <h2 className="text-lg sm:text-xl font-bold text-[#140f1f] dark:text-white mt-1">
+                  <h2 className="text-lg sm:text-xl font-bold text-[#140f1f] dark:text-white mt-1 break-words">
                     Problem: {selectedAlgo.problem}
                   </h2>
                 </div>
@@ -801,58 +900,76 @@ export function HorizonLabView({
 
         {activeTab === 'dossier' && (
           <motion.div
-            id="horizon-panel-dossier"
+            id={`${baseId}-panel-dossier`}
             role="tabpanel"
-            aria-labelledby="horizon-tab-dossier"
+            aria-labelledby={`${baseId}-tab-dossier`}
+            tabIndex={0}
             key={`dossier-${eraMode}`}
             {...temporalStageMotion}
-            className="space-y-6"
+            className="space-y-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 rounded-2xl"
           >
             {loadingDossier && (
               <div
-                aria-live="polite"
-                className="amoled-surface rounded-2xl py-16 flex flex-col items-center justify-center gap-3"
+                role="status"
+                className="amoled-surface rounded-2xl py-16 px-4 flex flex-col items-center justify-center gap-3 text-center"
               >
                 <Loader2
                   size={28}
+                  aria-hidden="true"
                   className="animate-spin text-violet-700 dark:text-violet-400"
                 />
-                <p className="text-xs font-medium text-violet-700 dark:text-violet-300">
+                <p className="text-xs font-medium text-violet-700 dark:text-violet-300 break-words max-w-full">
                   Synthesizing 3,000-year evolution research for “{researchTopic}”...
                 </p>
+                <button
+                  type="button"
+                  onClick={handleCancelDossier}
+                  className="mt-1 px-4 py-1.5 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500 text-xs font-semibold text-[#362f47] dark:text-[#d8d0ea] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+                >
+                  Cancel
+                </button>
               </div>
             )}
 
             {dossierError && !loadingDossier && (
               <div
                 role="alert"
-                className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/40 text-xs text-rose-700 dark:text-rose-300"
+                className="p-5 rounded-xl bg-rose-500/10 border border-rose-500/40 text-xs text-rose-700 dark:text-rose-300 flex flex-wrap items-center justify-between gap-3"
               >
-                {dossierError}
+                <span className="break-words min-w-0 flex-1">{dossierError}</span>
+                <button
+                  type="button"
+                  disabled={cooldownSeconds > 0 || !hasTrimmedTopic}
+                  onClick={() => void synthesizeDossier()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white dark:bg-black border border-rose-500/40 text-xs font-semibold text-rose-700 dark:text-rose-300 hover:border-rose-500 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+                >
+                  <RefreshCw size={12} aria-hidden="true" />
+                  <span>
+                    {cooldownSeconds > 0 ? `Retry in ${cooldownSeconds}s` : 'Retry'}
+                  </span>
+                </button>
               </div>
             )}
 
             {dossier && !loadingDossier && (
-              <div className="amoled-surface rounded-2xl p-6 space-y-6">
+              <div className="amoled-surface rounded-2xl p-6 space-y-6 min-w-0">
                 <div className="border-b border-[#e4ddf5] dark:border-[#26193f] pb-4 flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <div className="text-xs font-mono text-violet-700 dark:text-violet-400">
-                      Topic · {dossier.topic}
-                      {dossierFromCache
-                        ? ' · Cached dossier (no extra API call)'
-                        : ''}
+                  <div className="min-w-0">
+                    <div className="text-xs font-mono text-violet-700 dark:text-violet-400 break-words">
+                      Topic · {dossier.topic || researchTopic}
+                      {dossierFromCache ? ' · Cached locally' : ''}
                     </div>
-                    <h2 className="text-xl font-bold text-[#140f1f] dark:text-white mt-0.5">
-                      {dossier.eraTitle}
+                    <h2 className="text-xl font-bold text-[#140f1f] dark:text-white mt-0.5 break-words">
+                      {dossier.eraTitle || 'Year 5026 Research Dossier'}
                     </h2>
                   </div>
                   <button
                     type="button"
-                    onClick={() => synthesizeDossier(dossier.topic, true)}
+                    onClick={() => void synthesizeDossier(dossier.topic, true)}
                     disabled={loadingDossier || cooldownSeconds > 0}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-700 dark:text-violet-300 hover:text-violet-900 dark:hover:text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-700 dark:text-violet-300 hover:text-violet-900 dark:hover:text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0 rounded-md px-1.5 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                   >
-                    <RefreshCw size={13} />
+                    <RefreshCw size={13} aria-hidden="true" />
                     <span>
                       {cooldownSeconds > 0
                         ? `Wait ${cooldownSeconds}s`
@@ -861,54 +978,42 @@ export function HorizonLabView({
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {[
-                    { label: 'Compute Substrate Shift', text: dossier.substrateShift },
-                    {
-                      label: 'Algorithmic Breakthrough',
-                      text: dossier.algorithmBreakthrough,
-                    },
-                    {
-                      label: 'Life of an Application / Website',
-                      text: dossier.applicationForm,
-                    },
-                    {
-                      label: 'Human–AI Symbiosis & Custody',
-                      text: dossier.humanAiSymbiosis,
-                    },
-                  ].map((card) => (
-                    <div
-                      key={card.label}
-                      className="p-4 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] space-y-1.5"
-                    >
-                      <div className="text-xs font-bold text-violet-700 dark:text-violet-400">
-                        {card.label}
+                {dossierSummaryCards.length > 0 && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {dossierSummaryCards.map((card) => (
+                      <div
+                        key={card.label}
+                        className="p-4 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] space-y-1.5 min-w-0"
+                      >
+                        <div className="text-xs font-bold text-violet-700 dark:text-violet-400">
+                          {card.label}
+                        </div>
+                        <p className="text-sm text-[#362f47] dark:text-[#d8d0ea] leading-relaxed break-words">
+                          {card.text}
+                        </p>
                       </div>
-                      <p className="text-sm text-[#362f47] dark:text-[#d8d0ea] leading-relaxed">
-                        {card.text}
-                      </p>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
 
-                {dossier.paradigmComparisons?.length > 0 && (
+                {safeComparisons.length > 0 && (
                   <div className="space-y-3">
                     <h3 className="text-xs font-bold tracking-wide text-[#5a5170] dark:text-[#a69cbe]">
                       2026 vs. Year 5026 Architecture Matrix
                     </h3>
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                      {dossier.paradigmComparisons.map((row, idx) => (
+                      {safeComparisons.map((row, idx) => (
                         <div
                           key={idx}
-                          className="p-4 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] space-y-2 text-xs"
+                          className="p-4 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] space-y-2 text-xs min-w-0"
                         >
-                          <div className="font-bold text-[#140f1f] dark:text-white">
+                          <div className="font-bold text-[#140f1f] dark:text-white break-words">
                             {row.dimension}
                           </div>
-                          <div className="text-[#5a5170] dark:text-[#a69cbe]">
+                          <div className="text-[#5a5170] dark:text-[#a69cbe] break-words">
                             <strong>2026:</strong> {row.year2026}
                           </div>
-                          <div className="text-violet-700 dark:text-violet-300">
+                          <div className="text-violet-700 dark:text-violet-300 break-words">
                             <strong>5026:</strong> {row.year5026}
                           </div>
                         </div>
@@ -917,22 +1022,22 @@ export function HorizonLabView({
                   </div>
                 )}
 
-                {dossier.frontierInterviewQuestions?.length > 0 && (
+                {safeFrontierQuestions.length > 0 && (
                   <div className="space-y-3">
                     <h3 className="text-xs font-bold tracking-wide text-[#5a5170] dark:text-[#a69cbe]">
                       Practice Frontier Questions From This Dossier
                     </h3>
                     <div className="space-y-3">
-                      {dossier.frontierInterviewQuestions.map((item, idx) => (
+                      {safeFrontierQuestions.map((item, idx) => (
                         <div
                           key={idx}
-                          className="p-4 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                          className="p-4 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0"
                         >
-                          <div className="space-y-1">
-                            <div className="text-sm font-semibold text-[#140f1f] dark:text-white">
+                          <div className="space-y-1 min-w-0">
+                            <div className="text-sm font-semibold text-[#140f1f] dark:text-white break-words">
                               {item.question}
                             </div>
-                            <div className="text-xs text-[#5a5170] dark:text-[#a69cbe]">
+                            <div className="text-xs text-[#5a5170] dark:text-[#a69cbe] break-words">
                               {item.whyItMatters}
                             </div>
                           </div>
@@ -948,9 +1053,9 @@ export function HorizonLabView({
                                 focusTopics: `${dossier.topic}: ${item.question}`,
                               })
                             }
-                            className="px-4 py-2 rounded-xl amoled-btn-primary text-white text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap self-start sm:self-center"
+                            className="px-4 py-2 rounded-xl amoled-btn-primary text-white text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap self-start sm:self-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-black"
                           >
-                            <PlayCircle size={14} />
+                            <PlayCircle size={14} aria-hidden="true" />
                             <span>Practice Now</span>
                           </button>
                         </div>
@@ -958,6 +1063,15 @@ export function HorizonLabView({
                     </div>
                   </div>
                 )}
+
+                {dossierSummaryCards.length === 0 &&
+                  safeComparisons.length === 0 &&
+                  safeFrontierQuestions.length === 0 && (
+                    <p className="text-sm text-[#5a5170] dark:text-[#a69cbe] text-center py-6">
+                      No research sections were returned for this topic. Try
+                      refreshing or choosing another query.
+                    </p>
+                  )}
               </div>
             )}
 
@@ -1005,9 +1119,9 @@ function EraModuleGrid({
         <button
           type="button"
           onClick={() => onSwitchEra(eraMode === '5026' ? '2026' : '5026')}
-          className="px-3.5 py-2 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500 text-xs font-semibold text-violet-700 dark:text-violet-300 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+          className="px-3.5 py-2 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] hover:border-violet-500 text-xs font-semibold text-violet-700 dark:text-violet-300 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
         >
-          <Clock size={13} />
+          <Clock size={13} aria-hidden="true" />
           <span>
             {eraMode === '5026'
               ? 'Switch to 2026 Current Modules'
@@ -1020,17 +1134,17 @@ function EraModuleGrid({
         {activeTracks.map((track) => (
           <div
             key={`${eraMode}-${track.id}`}
-            className="amoled-surface kinetic-card rounded-2xl p-5 flex flex-col justify-between gap-4"
+            className="amoled-surface kinetic-card rounded-2xl p-5 flex flex-col justify-between gap-4 min-w-0"
           >
-            <div className="space-y-2">
-              <div className="text-xs font-mono tabular-nums text-violet-700 dark:text-violet-400">
+            <div className="space-y-2 min-w-0">
+              <div className="text-xs font-mono tabular-nums text-violet-700 dark:text-violet-400 break-words">
                 Year {eraMode} · {track.company} · {track.type} ·{' '}
                 {track.experience} yrs
               </div>
-              <h3 className="text-sm font-bold text-[#140f1f] dark:text-white">
+              <h3 className="text-sm font-bold text-[#140f1f] dark:text-white break-words">
                 {track.title}
               </h3>
-              <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] leading-relaxed">
+              <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] leading-relaxed break-words">
                 {track.summary}
               </p>
             </div>
@@ -1046,10 +1160,10 @@ function EraModuleGrid({
                   focusTopics: track.focusTopics,
                 })
               }
-              className="w-full py-2.5 px-4 rounded-xl amoled-btn-primary text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+              className="w-full py-2.5 px-4 rounded-xl amoled-btn-primary text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-black"
             >
               <span>Launch {eraMode} Module</span>
-              <ArrowRight size={14} />
+              <ArrowRight size={14} aria-hidden="true" />
             </button>
           </div>
         ))}
