@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useId } from 'react';
 import { ViewState } from '../types';
 import {
   ArrowLeft,
@@ -15,6 +15,7 @@ import {
   Loader2,
   Download,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   exportVaultUserData,
@@ -70,6 +71,89 @@ interface ServerSecurityStatus {
   checkedAt: string;
 }
 
+function toSafeCount(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? Math.floor(value)
+    : 0;
+}
+
+function normalizeServerSecurityStatus(
+  raw: unknown
+): ServerSecurityStatus | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const data = raw as Record<string, unknown>;
+  const rawRate =
+    data.rateLimit && typeof data.rateLimit === 'object'
+      ? (data.rateLimit as Record<string, unknown>)
+      : null;
+  if (!rawRate) return null;
+
+  const rawAiWindow =
+    rawRate.aiWindow15m && typeof rawRate.aiWindow15m === 'object'
+      ? (rawRate.aiWindow15m as Record<string, unknown>)
+      : undefined;
+  const rawAiToken =
+    rawRate.aiTokenBucket && typeof rawRate.aiTokenBucket === 'object'
+      ? (rawRate.aiTokenBucket as Record<string, unknown>)
+      : undefined;
+  const rawResumeBucket =
+    rawRate.resumeLeakyBucket && typeof rawRate.resumeLeakyBucket === 'object'
+      ? (rawRate.resumeLeakyBucket as Record<string, unknown>)
+      : undefined;
+
+  return {
+    tlsEncrypted: Boolean(data.tlsEncrypted),
+    hstsEnabled: Boolean(data.hstsEnabled),
+    cspEnabled: Boolean(data.cspEnabled),
+    cspMode: typeof data.cspMode === 'string' ? data.cspMode : undefined,
+    cspStrictScripts:
+      typeof data.cspStrictScripts === 'boolean'
+        ? data.cspStrictScripts
+        : undefined,
+    noStoreApiCache: Boolean(data.noStoreApiCache),
+    zeroRetentionResumeProcessing: Boolean(data.zeroRetentionResumeProcessing),
+    inputSanitizationActive: Boolean(data.inputSanitizationActive),
+    geminiServerProxied: Boolean(data.geminiServerProxied),
+    rateLimit: {
+      limit: toSafeCount(rawRate.limit),
+      remaining: toSafeCount(rawRate.remaining),
+      windowSeconds: toSafeCount(rawRate.windowSeconds),
+      strategiesActive: Array.isArray(rawRate.strategiesActive)
+        ? rawRate.strategiesActive.filter(
+            (item): item is string =>
+              typeof item === 'string' && item.trim().length > 0
+          )
+        : undefined,
+      aiWindow15m: rawAiWindow
+        ? {
+            limit: toSafeCount(rawAiWindow.limit),
+            remaining: toSafeCount(rawAiWindow.remaining),
+            windowSeconds: toSafeCount(rawAiWindow.windowSeconds),
+          }
+        : undefined,
+      aiTokenBucket: rawAiToken
+        ? {
+            capacity: toSafeCount(rawAiToken.capacity),
+            remaining: toSafeCount(rawAiToken.remaining),
+          }
+        : undefined,
+      resumeLeakyBucket: rawResumeBucket
+        ? {
+            capacity: toSafeCount(rawResumeBucket.capacity),
+            remaining: toSafeCount(rawResumeBucket.remaining),
+          }
+        : undefined,
+    },
+    headersActive: Array.isArray(data.headersActive)
+      ? data.headersActive.filter(
+          (item): item is string =>
+            typeof item === 'string' && item.trim().length > 0
+        )
+      : [],
+    checkedAt: typeof data.checkedAt === 'string' ? data.checkedAt : '',
+  };
+}
+
 interface SecurityViewProps {
   currentUserEmail?: string;
   onNavigate: (view: ViewState) => void;
@@ -110,6 +194,13 @@ export function SecurityView({
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [wiping, setWiping] = useState(false);
+  const [liveAnnouncement, setLiveAnnouncement] = useState('');
+  const headingId = useId();
+  const encryptionCardId = useId();
+  const credentialsCardId = useId();
+  const transportCardId = useId();
+  const zeroRetentionCardId = useId();
+  const ciphertextProofId = useId();
   const auditAbortRef = useRef<AbortController | null>(null);
   const auditRequestIdRef = useRef(0);
   const importInputRef = useRef<HTMLInputElement | null>(null);
@@ -121,7 +212,9 @@ export function SecurityView({
   const currentUserEmailRef = useRef(currentUserEmail);
   currentUserEmailRef.current = currentUserEmail;
   const deleteTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const deleteCancelRef = useRef<HTMLButtonElement | null>(null);
   const wipeTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const wipeCancelRef = useRef<HTMLButtonElement | null>(null);
   const shouldRestoreDeleteFocusRef = useRef(false);
   const shouldRestoreWipeFocusRef = useRef(false);
 
@@ -156,20 +249,25 @@ export function SecurityView({
       if (!serverRes.ok) {
         throw new Error('Could not query server security diagnostics.');
       }
-      const serverData = (await serverRes.json()) as ServerSecurityStatus;
+      const rawServerData: unknown = await serverRes.json();
+      const serverData = normalizeServerSecurityStatus(rawServerData);
+      if (!serverData) {
+        throw new Error('Received unexpected server security status data.');
+      }
       if (isMountedRef.current && auditRequestIdRef.current === myRequestId) {
         setServerAudit(serverData);
+        setLiveAnnouncement('Live security audit completed.');
       }
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError' && !timedOut) return;
       if (isMountedRef.current && auditRequestIdRef.current === myRequestId) {
-        setServerError(
-          timedOut
-            ? 'Server security check timed out.'
-            : err instanceof Error && err.message
-              ? err.message
-              : 'Server security check failed.'
-        );
+        const message = timedOut
+          ? 'Server security check timed out.'
+          : err instanceof Error && err.message
+            ? err.message
+            : 'Server security check failed.';
+        setServerError(message);
+        setLiveAnnouncement(message);
       }
     } finally {
       window.clearTimeout(timeoutId);
@@ -223,14 +321,18 @@ export function SecurityView({
   }, [currentUserEmail]);
 
   useEffect(() => {
-    if (!confirmDeleteAccount && shouldRestoreDeleteFocusRef.current) {
+    if (confirmDeleteAccount) {
+      deleteCancelRef.current?.focus();
+    } else if (shouldRestoreDeleteFocusRef.current) {
       shouldRestoreDeleteFocusRef.current = false;
       deleteTriggerRef.current?.focus();
     }
   }, [confirmDeleteAccount]);
 
   useEffect(() => {
-    if (!confirmWipe && shouldRestoreWipeFocusRef.current) {
+    if (confirmWipe) {
+      wipeCancelRef.current?.focus();
+    } else if (shouldRestoreWipeFocusRef.current) {
       shouldRestoreWipeFocusRef.current = false;
       wipeTriggerRef.current?.focus();
     }
@@ -337,17 +439,33 @@ export function SecurityView({
         typeof archive.exportedAt === 'string' && archive.exportedAt.length >= 10
           ? archive.exportedAt.slice(0, 10)
           : 'backup';
-      const safeUser = sanitizeDownloadFilename(
-        archive.profile.fullName || archive.profile.email.split('@')[0] || 'profile',
-        'profile',
-        32
-      );
+      const rawProfile =
+        archive.profile && typeof archive.profile === 'object'
+          ? archive.profile
+          : null;
+      const fallbackName =
+        typeof rawProfile?.fullName === 'string' && rawProfile.fullName.trim()
+          ? rawProfile.fullName.trim()
+          : typeof rawProfile?.email === 'string' && rawProfile.email.trim()
+            ? rawProfile.email.split('@')[0]
+            : 'profile';
+      const safeUser = sanitizeDownloadFilename(fallbackName, 'profile', 32);
       const link = document.createElement('a');
       link.href = url;
       link.download = `InterviewCoach_${safeUser}_DataExport_${dateStamp}.json`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      let downloadStarted = false;
+      try {
+        document.body.appendChild(link);
+        link.click();
+        downloadStarted = true;
+      } finally {
+        if (link.parentNode) {
+          link.parentNode.removeChild(link);
+        }
+        if (!downloadStarted) {
+          URL.revokeObjectURL(url);
+        }
+      }
       const revokeTimer = window.setTimeout(() => {
         URL.revokeObjectURL(url);
         revokeTimersRef.current = revokeTimersRef.current.filter(
@@ -529,23 +647,47 @@ export function SecurityView({
     serverAudit,
   });
 
+  const inactivityMinutes =
+    typeof clientAudit?.inactivityTimeoutMinutes === 'number' &&
+    Number.isFinite(clientAudit.inactivityTimeoutMinutes) &&
+    clientAudit.inactivityTimeoutMinutes > 0
+      ? Math.round(clientAudit.inactivityTimeoutMinutes)
+      : 15;
+  const activeStrategies = Array.isArray(serverAudit?.rateLimit?.strategiesActive)
+    ? serverAudit.rateLimit.strategiesActive.filter(
+        (item) => typeof item === 'string' && item.trim().length > 0
+      )
+    : [];
+  const focusRingClass =
+    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-black';
+
   return (
-    <div className="max-w-5xl mx-auto space-y-8 pb-12">
+    <section
+      aria-labelledby={headingId}
+      className="max-w-5xl mx-auto space-y-8 pb-12"
+    >
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {liveAnnouncement}
+      </div>
+
       {/* Top Action Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#e4ddf5] dark:border-[#26193f] pb-6">
-        <div className="space-y-1">
+        <div className="space-y-1 min-w-0">
           <button
             type="button"
             onClick={() => onNavigate('dashboard')}
-            className="flex items-center gap-2 text-xs font-medium text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white transition-colors mb-2 cursor-pointer"
+            className={`flex items-center gap-2 text-xs font-medium text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white transition-colors mb-2 cursor-pointer rounded-md ${focusRingClass}`}
           >
             <ArrowLeft size={15} aria-hidden="true" />
             <span>Back to Dashboard</span>
           </button>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-[#140f1f] dark:text-white tracking-tight">
+          <h1
+            id={headingId}
+            className="text-2xl sm:text-3xl font-extrabold text-[#140f1f] dark:text-white tracking-tight break-words"
+          >
             Security &amp; Encryption Audit
           </h1>
-          <p className="text-sm text-[#5a5170] dark:text-[#a69cbe]">
+          <p className="text-sm text-[#5a5170] dark:text-[#a69cbe] break-words">
             Live verification of AES-256-GCM local vault encryption, PBKDF2
             credential hashing, TLS/HTTPS headers, and zero-retention server
             processing.
@@ -554,10 +696,13 @@ export function SecurityView({
 
         <button
           type="button"
-          onClick={runLiveAudit}
+          onClick={() => {
+            setLiveAnnouncement('Running live security audit.');
+            void runLiveAudit();
+          }}
           disabled={auditing || anyMutationActive}
           aria-busy={auditing}
-          className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-xs font-semibold text-violet-700 dark:text-violet-300 flex items-center gap-2 transition-all self-start sm:self-auto cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed whitespace-nowrap"
+          className={`px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-xs font-semibold text-violet-700 dark:text-violet-300 flex items-center gap-2 transition-all self-start sm:self-auto cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed whitespace-nowrap shrink-0 ${focusRingClass}`}
         >
           {auditing ? (
             <Loader2 size={14} aria-hidden="true" className="animate-spin" />
@@ -571,9 +716,9 @@ export function SecurityView({
       {/* Overall Status Banner */}
       <div
         aria-busy={auditing}
-        className="amoled-surface rounded-2xl p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
+        className="amoled-surface rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
       >
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-4 min-w-0">
           <div
             className={`w-12 h-12 rounded-xl flex items-center justify-center border shrink-0 ${
               auditing
@@ -591,8 +736,8 @@ export function SecurityView({
               <AlertTriangle size={24} aria-hidden="true" />
             )}
           </div>
-          <div>
-            <div className="text-base font-bold text-[#140f1f] dark:text-white">
+          <div className="min-w-0">
+            <div className="text-base font-bold text-[#140f1f] dark:text-white break-words">
               {auditing
                 ? 'Running Cryptographic & Header Inspection...'
                 : allChecksHealthy
@@ -601,7 +746,7 @@ export function SecurityView({
                     : 'Zero-Knowledge Vault & CSP Active (Local HTTP)'
                   : 'Partial Protection — Review Warnings Below'}
             </div>
-            <div className="text-xs text-[#5a5170] dark:text-[#a69cbe] mt-0.5 font-mono tabular-nums">
+            <div className="text-xs text-[#5a5170] dark:text-[#a69cbe] mt-0.5 font-mono tabular-nums break-words">
               {clientAudit
                 ? `Plaintext Leaks: ${clientAudit.plaintextLeaksDetected} · Encrypted Profiles: ${clientAudit.encryptedRecordsCount}`
                 : 'Inspecting local storage...'}
@@ -610,7 +755,7 @@ export function SecurityView({
         </div>
 
         {serverAudit && (
-          <div className="text-xs font-mono text-violet-700 dark:text-purple-400 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl px-3.5 py-2 tabular-nums">
+          <div className="text-xs font-mono text-violet-700 dark:text-purple-400 bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl px-3.5 py-2 tabular-nums shrink-0">
             Rate Quota: {serverAudit.rateLimit.remaining}/
             {serverAudit.rateLimit.limit} req/min
           </div>
@@ -620,71 +765,127 @@ export function SecurityView({
       {clientAudit?.ephemeralKeyWarning && (
         <div
           role="alert"
-          className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-800 dark:text-amber-300 text-xs flex items-center gap-2"
+          className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-800 dark:text-amber-300 text-xs flex items-start gap-2 min-w-0"
         >
-          <AlertTriangle size={16} aria-hidden="true" className="shrink-0" />
-          <span>{clientAudit.ephemeralKeyWarning}</span>
+          <AlertTriangle size={16} aria-hidden="true" className="shrink-0 mt-0.5" />
+          <span className="min-w-0 break-words">{clientAudit.ephemeralKeyWarning}</span>
         </div>
       )}
 
       {serverError && (
         <div
           role="alert"
-          className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2"
+          className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs flex items-start justify-between gap-3 min-w-0"
         >
-          <AlertTriangle size={16} aria-hidden="true" className="shrink-0" />
-          <span>{serverError}</span>
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle size={16} aria-hidden="true" className="shrink-0 mt-0.5" />
+            <span className="min-w-0 break-words">{serverError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setServerError('')}
+            aria-label="Dismiss security error message"
+            className="p-1 rounded-md hover:bg-rose-500/15 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
         </div>
       )}
 
       {rotateStatus && (
         <div
           role={rotateStatus.ok ? 'status' : 'alert'}
-          className={`p-4 rounded-xl text-xs flex items-center gap-2 border ${
+          className={`p-4 rounded-xl text-xs flex items-start justify-between gap-3 border min-w-0 ${
             rotateStatus.ok
               ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
               : 'bg-rose-500/10 border-rose-500/40 text-rose-700 dark:text-rose-300'
           }`}
         >
-          {rotateStatus.ok ? (
-            <CheckCircle2 size={16} aria-hidden="true" className="shrink-0" />
-          ) : (
-            <AlertTriangle size={16} aria-hidden="true" className="shrink-0" />
-          )}
-          <span>{rotateStatus.message}</span>
+          <div className="flex items-start gap-2 min-w-0">
+            {rotateStatus.ok ? (
+              <CheckCircle2 size={16} aria-hidden="true" className="shrink-0 mt-0.5" />
+            ) : (
+              <AlertTriangle size={16} aria-hidden="true" className="shrink-0 mt-0.5" />
+            )}
+            <span className="min-w-0 break-words">{rotateStatus.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (rotateTimerRef.current !== null) {
+                window.clearTimeout(rotateTimerRef.current);
+                rotateTimerRef.current = null;
+              }
+              setRotateStatus(null);
+            }}
+            aria-label="Dismiss key rotation message"
+            className={`p-1 rounded-md transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 ${
+              rotateStatus.ok
+                ? 'hover:bg-emerald-500/15 focus-visible:ring-emerald-500'
+                : 'hover:bg-rose-500/15 focus-visible:ring-rose-500'
+            }`}
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
         </div>
       )}
 
       {exportStatus && (
         <div
           role={exportStatus.ok ? 'status' : 'alert'}
-          className={`p-4 rounded-xl text-xs flex items-center gap-2 border ${
+          className={`p-4 rounded-xl text-xs flex items-start justify-between gap-3 border min-w-0 ${
             exportStatus.ok
               ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
               : 'bg-rose-500/10 border-rose-500/40 text-rose-700 dark:text-rose-300'
           }`}
         >
-          {exportStatus.ok ? (
-            <CheckCircle2 size={16} aria-hidden="true" className="shrink-0" />
-          ) : (
-            <AlertTriangle size={16} aria-hidden="true" className="shrink-0" />
-          )}
-          <span>{exportStatus.message}</span>
+          <div className="flex items-start gap-2 min-w-0">
+            {exportStatus.ok ? (
+              <CheckCircle2 size={16} aria-hidden="true" className="shrink-0 mt-0.5" />
+            ) : (
+              <AlertTriangle size={16} aria-hidden="true" className="shrink-0 mt-0.5" />
+            )}
+            <span className="min-w-0 break-words">{exportStatus.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (exportTimerRef.current !== null) {
+                window.clearTimeout(exportTimerRef.current);
+                exportTimerRef.current = null;
+              }
+              setExportStatus(null);
+            }}
+            aria-label="Dismiss backup status message"
+            className={`p-1 rounded-md transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 ${
+              exportStatus.ok
+                ? 'hover:bg-emerald-500/15 focus-visible:ring-emerald-500'
+                : 'hover:bg-rose-500/15 focus-visible:ring-rose-500'
+            }`}
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
         </div>
       )}
 
       {/* 4 Real Diagnostic Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {/* Card 1: Client Vault Encryption */}
-        <div className="amoled-surface rounded-2xl p-6 space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
+        <section
+          aria-labelledby={encryptionCardId}
+          className="amoled-surface rounded-2xl p-5 sm:p-6 space-y-4 min-w-0"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
               <Lock
                 size={18}
                 aria-hidden="true"
-                className="text-violet-700 dark:text-violet-400"
+                className="text-violet-700 dark:text-violet-400 shrink-0"
               />
-              <h2 className="text-base font-bold text-[#140f1f] dark:text-white">
+              <h2
+                id={encryptionCardId}
+                className="text-base font-bold text-[#140f1f] dark:text-white break-words"
+              >
                 Client-Side Data Encryption
               </h2>
             </div>
@@ -732,18 +933,24 @@ export function SecurityView({
               }
             />
           </div>
-        </div>
+        </section>
 
         {/* Card 2: Password & Credential Hardening */}
-        <div className="amoled-surface rounded-2xl p-6 space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
+        <section
+          aria-labelledby={credentialsCardId}
+          className="amoled-surface rounded-2xl p-5 sm:p-6 space-y-4 min-w-0"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
               <KeyRound
                 size={18}
                 aria-hidden="true"
-                className="text-purple-700 dark:text-purple-400"
+                className="text-purple-700 dark:text-purple-400 shrink-0"
               />
-              <h2 className="text-base font-bold text-[#140f1f] dark:text-white">
+              <h2
+                id={credentialsCardId}
+                className="text-base font-bold text-[#140f1f] dark:text-white break-words"
+              >
                 Credential &amp; Session Hardening
               </h2>
             </div>
@@ -768,21 +975,27 @@ export function SecurityView({
             />
             <AuditRow
               label="Inactivity Auto-Lock"
-              value={`${clientAudit?.inactivityTimeoutMinutes || 15} min idle timeout active`}
+              value={`${inactivityMinutes} min idle timeout active`}
             />
           </div>
-        </div>
+        </section>
 
         {/* Card 3: TLS / HTTPS & Security Headers */}
-        <div className="amoled-surface rounded-2xl p-6 space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
+        <section
+          aria-labelledby={transportCardId}
+          className="amoled-surface rounded-2xl p-5 sm:p-6 space-y-4 min-w-0"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
               <Server
                 size={18}
                 aria-hidden="true"
-                className="text-violet-700 dark:text-violet-400"
+                className="text-violet-700 dark:text-violet-400 shrink-0"
               />
-              <h2 className="text-base font-bold text-[#140f1f] dark:text-white">
+              <h2
+                id={transportCardId}
+                className="text-base font-bold text-[#140f1f] dark:text-white break-words"
+              >
                 TLS Transport &amp; HTTP Headers
               </h2>
             </div>
@@ -822,22 +1035,28 @@ export function SecurityView({
               }
             />
             <AuditRow
-              label="Anti-Sniff &amp; Referrer"
+              label="Anti-Sniff & Referrer"
               value="nosniff · no-referrer · Permissions-Policy"
             />
           </div>
-        </div>
+        </section>
 
         {/* Card 4: Zero-Retention & API Guard */}
-        <div className="amoled-surface rounded-2xl p-6 space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
+        <section
+          aria-labelledby={zeroRetentionCardId}
+          className="amoled-surface rounded-2xl p-5 sm:p-6 space-y-4 min-w-0"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
               <EyeOff
                 size={18}
                 aria-hidden="true"
-                className="text-emerald-700 dark:text-emerald-400"
+                className="text-emerald-700 dark:text-emerald-400 shrink-0"
               />
-              <h2 className="text-base font-bold text-[#140f1f] dark:text-white">
+              <h2
+                id={zeroRetentionCardId}
+                className="text-base font-bold text-[#140f1f] dark:text-white break-words"
+              >
                 Zero-Retention Resume Guard
               </h2>
             </div>
@@ -859,8 +1078,8 @@ export function SecurityView({
             <AuditRow
               label="Rate Limit Protection"
               value={
-                serverAudit?.rateLimit?.strategiesActive
-                  ? serverAudit.rateLimit.strategiesActive.join(' · ')
+                activeStrategies.length > 0
+                  ? activeStrategies.join(' · ')
                   : 'IP Sliding Window + Token & Leaky Buckets'
               }
             />
@@ -872,19 +1091,25 @@ export function SecurityView({
                 />
               )}
           </div>
-        </div>
+        </section>
       </div>
 
       {/* Live Ciphertext Proof & Key Management */}
-      <div className="amoled-surface rounded-2xl p-6 space-y-5">
+      <section
+        aria-labelledby={ciphertextProofId}
+        className="amoled-surface rounded-2xl p-5 sm:p-6 space-y-5 min-w-0"
+      >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
             <FileKey2
               size={18}
               aria-hidden="true"
-              className="text-violet-700 dark:text-violet-400"
+              className="text-violet-700 dark:text-violet-400 shrink-0"
             />
-            <h2 className="text-base font-bold text-[#140f1f] dark:text-white">
+            <h2
+              id={ciphertextProofId}
+              className="text-base font-bold text-[#140f1f] dark:text-white break-words"
+            >
               Live Storage Ciphertext Proof
             </h2>
           </div>
@@ -904,7 +1129,7 @@ export function SecurityView({
               onClick={handleRotateKey}
               disabled={anyMutationActive}
               aria-busy={rotating}
-              className="px-4 py-2.5 rounded-xl amoled-btn-primary text-white text-xs font-semibold flex items-center gap-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              className={`px-4 py-2.5 rounded-xl amoled-btn-primary text-white text-xs font-semibold flex items-center gap-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${focusRingClass}`}
             >
               {rotating ? (
                 <Loader2 size={14} aria-hidden="true" className="animate-spin" />
@@ -922,7 +1147,7 @@ export function SecurityView({
               onClick={handleExportMyData}
               disabled={anyMutationActive}
               aria-busy={exporting}
-              className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              className={`px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${focusRingClass}`}
             >
               {exporting ? (
                 <Loader2 size={14} aria-hidden="true" className="animate-spin" />
@@ -953,7 +1178,7 @@ export function SecurityView({
               onClick={() => importInputRef.current?.click()}
               disabled={anyMutationActive}
               aria-busy={importing}
-              className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              className={`px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${focusRingClass}`}
             >
               {importing ? (
                 <Loader2 size={14} aria-hidden="true" className="animate-spin" />
@@ -969,7 +1194,7 @@ export function SecurityView({
                 type="button"
                 onClick={onLockNow}
                 disabled={anyMutationActive}
-                className="px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                className={`px-4 py-2.5 rounded-xl bg-white dark:bg-black hover:bg-[#f6f3fd] dark:hover:bg-[#120b24] border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${focusRingClass}`}
               >
                 <Lock size={14} aria-hidden="true" />
                 <span>Lock Vault Now</span>
@@ -977,7 +1202,7 @@ export function SecurityView({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3 min-w-0">
             {onDeleteAccount && (
               !confirmDeleteAccount ? (
                 <button
@@ -987,15 +1212,20 @@ export function SecurityView({
                   onClick={() => {
                     setConfirmWipe(false);
                     setConfirmDeleteAccount(true);
+                    setLiveAnnouncement('Confirm permanent account deletion.');
                   }}
-                  className="px-4 py-2.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/40 text-amber-800 dark:text-amber-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  className="px-4 py-2.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/40 text-amber-800 dark:text-amber-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-black"
                 >
                   <Trash2 size={14} aria-hidden="true" />
                   <span>Delete Current Account</span>
                 </button>
               ) : (
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs text-amber-800 dark:text-amber-300">
+                <div
+                  role="group"
+                  aria-label="Confirm permanent account deletion"
+                  className="flex flex-wrap items-center gap-2 min-w-0"
+                >
+                  <span className="text-xs text-amber-800 dark:text-amber-300 break-all min-w-0">
                     Delete {currentUserEmail || 'this account'} permanently?
                   </span>
                   <button
@@ -1003,18 +1233,20 @@ export function SecurityView({
                     onClick={handleDeleteCurrentAccount}
                     disabled={deletingAccount}
                     aria-busy={deletingAccount}
-                    className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                    className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-black"
                   >
                     {deletingAccount ? 'Deleting...' : 'Confirm Delete'}
                   </button>
                   <button
+                    ref={deleteCancelRef}
                     type="button"
                     disabled={deletingAccount}
                     onClick={() => {
                       shouldRestoreDeleteFocusRef.current = true;
                       setConfirmDeleteAccount(false);
+                      setLiveAnnouncement('Account deletion canceled.');
                     }}
-                    className="px-3 py-2 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#362f47] dark:text-[#d8d0ea] text-xs disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                    className={`px-3 py-2 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#362f47] dark:text-[#d8d0ea] text-xs disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${focusRingClass}`}
                   >
                     Cancel
                   </button>
@@ -1030,15 +1262,20 @@ export function SecurityView({
                 onClick={() => {
                   setConfirmDeleteAccount(false);
                   setConfirmWipe(true);
+                  setLiveAnnouncement('Confirm wiping all encrypted local data.');
                 }}
-                className="px-4 py-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                className="px-4 py-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-black"
               >
                 <Trash2 size={14} aria-hidden="true" />
                 <span>Wipe All Encrypted Data</span>
               </button>
             ) : (
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs text-rose-700 dark:text-rose-300">
+              <div
+                role="group"
+                aria-label="Confirm wiping all encrypted local data"
+                className="flex flex-wrap items-center gap-2 min-w-0"
+              >
+                <span className="text-xs text-rose-700 dark:text-rose-300 break-words">
                   Erase all local profiles &amp; resumes?
                 </span>
                 <button
@@ -1046,18 +1283,20 @@ export function SecurityView({
                   onClick={handleWipeVault}
                   disabled={wiping}
                   aria-busy={wiping}
-                  className="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                  className="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-black"
                 >
                   {wiping ? 'Wiping...' : 'Confirm Wipe'}
                 </button>
                 <button
+                  ref={wipeCancelRef}
                   type="button"
                   disabled={wiping}
                   onClick={() => {
                     shouldRestoreWipeFocusRef.current = true;
                     setConfirmWipe(false);
+                    setLiveAnnouncement('Vault wipe canceled.');
                   }}
-                  className="px-3 py-2 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#362f47] dark:text-[#d8d0ea] text-xs disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  className={`px-3 py-2 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#362f47] dark:text-[#d8d0ea] text-xs disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${focusRingClass}`}
                 >
                   Cancel
                 </button>
@@ -1065,8 +1304,8 @@ export function SecurityView({
             )}
           </div>
         </div>
-      </div>
-    </div>
+      </section>
+    </section>
   );
 }
 
@@ -1081,7 +1320,7 @@ function StatusLabel({
 }) {
   return (
     <span
-      className={`text-xs font-semibold flex items-center gap-1.5 ${
+      className={`text-xs font-semibold flex items-center gap-1.5 shrink-0 ${
         ok
           ? 'text-emerald-700 dark:text-emerald-400'
           : 'text-amber-700 dark:text-amber-400'
@@ -1099,9 +1338,11 @@ function StatusLabel({
 
 function AuditRow({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex items-center justify-between gap-4 py-2 border-b border-[#e4ddf5]/80 dark:border-[#26193f]/70 last:border-b-0">
-      <span className="text-[#5a5170] dark:text-[#a69cbe]">{label}</span>
-      <span className="font-mono text-[#140f1f] dark:text-[#d8d0ea] text-right tabular-nums">
+    <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2 border-b border-[#e4ddf5]/80 dark:border-[#26193f]/70 last:border-b-0 min-w-0">
+      <span className="text-[#5a5170] dark:text-[#a69cbe] min-w-0 break-words">
+        {label}
+      </span>
+      <span className="font-mono text-[#140f1f] dark:text-[#d8d0ea] sm:text-right tabular-nums min-w-0 break-words">
         {value}
       </span>
     </div>
