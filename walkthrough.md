@@ -516,6 +516,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/AuthView.tsx`
 - **What Changed**: Replaced hardcoded form, password-strength, and mismatch IDs with `useId`-generated identifiers; ensured a single semantic `<h1>` heading across both mobile and desktop viewports inside a `<section aria-labelledby>` form landmark; removed the conflicting `aria-live="polite"` wrapper around `role="alert"` and `role="status"` banners; added dismiss buttons to error and status banners plus a discrete `sr-only` `role="status"` announcer for mode switches; added `maxLength` bounds on email (`254`) and password (`256`) inputs; and added responsive stacking for quick-start profile buttons (`grid-cols-1 sm:grid-cols-2`), tighter mobile card padding, `flex-wrap`, and `min-w-0`/`break-words` overflow protection.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+### `L3-94` — Resume Quality Checker Data Guards, Grammar & Accessibility (`ResumeQualityChecker.tsx`)
+- **Files Modified**: `src/components/ResumeQualityChecker.tsx`
+- **What Changed**: Filtered malformed alert entries and blank recommended topics, clamped metric and action-verb counts to non-negative integers with singular/plural grammar, and added blank-string fallbacks for target role, check titles, details, and tips; wrapped focus-topic application in `try/catch` with timed `sr-only` status announcements (`aria-atomic="true"`); upgraded the section to `aria-labelledby` and the alert list to semantic `<ul>`/`<li>` markup; and added responsive padding, `flex-wrap`, and `min-w-0`/`break-words` overflow protection across header actions, filter tabs, alert rows, and focus-topic suggestions.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
 
 
 

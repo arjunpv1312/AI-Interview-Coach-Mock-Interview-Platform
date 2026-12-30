@@ -49,9 +49,18 @@ export function ResumeQualityChecker({
   const [filter, setFilter] = useState<FilterTabId>('all');
   const [scanTick, setScanTick] = useState(0);
   const [downloadStatus, setDownloadStatus] = useState<DownloadStatus>('idle');
+  const [topicsNotice, setTopicsNotice] = useState('');
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const topicsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const revokeTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   const tabRefs = useRef<Partial<Record<FilterTabId, HTMLButtonElement | null>>>({});
+
+  const clearTopicsTimer = () => {
+    if (topicsTimerRef.current !== null) {
+      clearTimeout(topicsTimerRef.current);
+      topicsTimerRef.current = null;
+    }
+  };
 
   const clearNoticeTimer = () => {
     if (noticeTimerRef.current !== null) {
@@ -64,6 +73,7 @@ export function ResumeQualityChecker({
     const revokeTimers = revokeTimersRef.current;
     return () => {
       clearNoticeTimer();
+      clearTopicsTimer();
       for (const timer of revokeTimers) {
         clearTimeout(timer);
       }
@@ -76,8 +86,10 @@ export function ResumeQualityChecker({
 
   useEffect(() => {
     clearNoticeTimer();
+    clearTopicsTimer();
     setFilter('all');
     setDownloadStatus('idle');
+    setTopicsNotice('');
   }, [resumeIdentity, parsing]);
 
   const analysis = useMemo(
@@ -101,14 +113,31 @@ export function ResumeQualityChecker({
     ]
   );
 
-  const allAlerts = Array.isArray(analysis.alerts) ? analysis.alerts : [];
-  const recommendedTopics = Array.isArray(analysis.recommendedTopics)
-    ? analysis.recommendedTopics
+  const allAlerts = Array.isArray(analysis.alerts)
+    ? analysis.alerts.filter((a) => Boolean(a && typeof a === 'object'))
     : [];
-  const metricsCount = Number.isFinite(analysis.metricsCount)
-    ? analysis.metricsCount
-    : 0;
-  const verbCount = Number.isFinite(analysis.verbCount) ? analysis.verbCount : 0;
+  const recommendedTopics = Array.isArray(analysis.recommendedTopics)
+    ? analysis.recommendedTopics.filter(
+        (topic): topic is string =>
+          typeof topic === 'string' && topic.trim().length > 0
+      )
+    : [];
+  const metricsCount =
+    typeof analysis.metricsCount === 'number' &&
+    Number.isFinite(analysis.metricsCount) &&
+    analysis.metricsCount > 0
+      ? Math.floor(analysis.metricsCount)
+      : 0;
+  const verbCount =
+    typeof analysis.verbCount === 'number' &&
+    Number.isFinite(analysis.verbCount) &&
+    analysis.verbCount > 0
+      ? Math.floor(analysis.verbCount)
+      : 0;
+  const safeTargetRole =
+    typeof targetRole === 'string' && targetRole.trim().length > 0
+      ? targetRole.trim()
+      : 'target role';
 
   const alertItems = allAlerts.filter((a) => a.severity !== 'passed');
   const passedItems = allAlerts.filter((a) => a.severity === 'passed');
@@ -175,8 +204,26 @@ export function ResumeQualityChecker({
 
   const handleRescan = () => {
     clearNoticeTimer();
+    clearTopicsTimer();
     setDownloadStatus('idle');
+    setTopicsNotice('');
     setScanTick((t) => t + 1);
+  };
+
+  const handleApplyTopics = () => {
+    if (!onApplyFocusTopics || recommendedTopics.length === 0) return;
+    clearTopicsTimer();
+    try {
+      const joined = recommendedTopics.join(', ');
+      onApplyFocusTopics(joined);
+      setTopicsNotice(`Applied focus topics: ${joined}.`);
+    } catch {
+      setTopicsNotice('Could not apply focus topics. Please enter them manually.');
+    }
+    topicsTimerRef.current = setTimeout(() => {
+      topicsTimerRef.current = null;
+      setTopicsNotice('');
+    }, 3000);
   };
 
   const handleTabKeyDown = (
@@ -229,42 +276,47 @@ export function ResumeQualityChecker({
         : 'Download Checklist';
 
   const statusAnnouncement =
-    downloadStatus === 'saved'
+    topicsNotice ||
+    (downloadStatus === 'saved'
       ? 'Resume improvement checklist saved.'
       : downloadStatus === 'error'
         ? 'Could not download resume improvement checklist. Please try again.'
         : scanTick > 0
           ? `Resume quality re-scanned: ${alertItems.length} actionable alert${alertItems.length === 1 ? '' : 's'}, ${passedItems.length} passed.`
-          : '';
+          : '');
 
   return (
     <section
-      aria-label="Resume quality checker"
-      className="amoled-surface rounded-2xl p-6 space-y-4"
+      aria-labelledby={`${baseId}-heading`}
+      className="amoled-surface rounded-2xl p-5 sm:p-6 space-y-4 min-w-0"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
           <ClipboardCheck
             size={18}
             aria-hidden="true"
             className="text-violet-700 dark:text-violet-400 shrink-0"
           />
-          <div>
-            <h2 className="text-base font-bold text-[#140f1f] dark:text-white">
+          <div className="min-w-0">
+            <h2
+              id={`${baseId}-heading`}
+              className="text-base font-bold text-[#140f1f] dark:text-white break-words"
+            >
               Resume Quality Checker
             </h2>
             {hasContent && !parsing && (
-              <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] tabular-nums mt-0.5">
+              <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] tabular-nums mt-0.5 break-words">
                 {alertItems.length} Actionable Alert
                 {alertItems.length === 1 ? '' : 's'} · {passedItems.length}{' '}
-                Passed · {metricsCount} Metrics · {verbCount} Action Verbs
+                Passed · {metricsCount} Metric{metricsCount === 1 ? '' : 's'} ·{' '}
+                {verbCount} Action Verb{verbCount === 1 ? '' : 's'}
               </p>
             )}
           </div>
         </div>
 
         {hasContent && !parsing && (
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
               onClick={handleDownloadChecklist}
@@ -290,24 +342,24 @@ export function ResumeQualityChecker({
         )}
       </div>
 
-      <span className="sr-only" role="status" aria-live="polite">
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {statusAnnouncement}
-      </span>
+      </div>
 
       {parsing ? (
         <div
           role="status"
           aria-live="polite"
-          className="rounded-xl bg-white dark:bg-black/70 border border-[#e4ddf5] dark:border-[#26193f] p-4 text-xs text-[#5a5170] dark:text-[#a69cbe]"
+          className="rounded-xl bg-white dark:bg-black/70 border border-[#e4ddf5] dark:border-[#26193f] p-4 text-xs text-[#5a5170] dark:text-[#a69cbe] break-words"
         >
           Scanning uploaded file for quantified metrics, ownership action verbs,
-          and {targetRole} keyword alignment...
+          and {safeTargetRole} keyword alignment...
         </div>
       ) : !hasContent ? (
-        <div className="rounded-xl bg-white dark:bg-black/70 border border-[#e4ddf5] dark:border-[#26193f] p-4 text-xs text-[#5a5170] dark:text-[#a69cbe] leading-relaxed">
+        <div className="rounded-xl bg-white dark:bg-black/70 border border-[#e4ddf5] dark:border-[#26193f] p-4 text-xs text-[#5a5170] dark:text-[#a69cbe] leading-relaxed break-words">
           Upload a PDF, DOCX, or TXT resume above for an instant pre-interview
           audit covering missing metrics, action verbs, project depth, and{' '}
-          {targetRole} alignment.
+          {safeTargetRole} alignment.
         </div>
       ) : (
         <>
@@ -315,7 +367,7 @@ export function ResumeQualityChecker({
           <div
             role="tablist"
             aria-label="Filter quality checks"
-            className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#f3effb] dark:bg-[#120b1f] border border-[#e4ddf5] dark:border-[#26193f]"
+            className="inline-flex flex-wrap max-w-full items-center gap-1 p-1 rounded-lg bg-[#f3effb] dark:bg-[#120b1f] border border-[#e4ddf5] dark:border-[#26193f]"
           >
             {tabs.map((tab, index) => {
               const active = filter === tab.id;
@@ -356,34 +408,47 @@ export function ResumeQualityChecker({
                 No items match this filter.
               </div>
             ) : (
-              <div className="divide-y divide-[#e4ddf5] dark:divide-[#26193f] rounded-xl bg-white dark:bg-black/70 border border-[#e4ddf5] dark:border-[#26193f] overflow-hidden">
-                {visibleAlerts.map((item) => {
+              <ul className="divide-y divide-[#e4ddf5] dark:divide-[#26193f] rounded-xl bg-white dark:bg-black/70 border border-[#e4ddf5] dark:border-[#26193f] overflow-hidden">
+                {visibleAlerts.map((item, idx) => {
                   const isWarning = item.severity === 'warning';
                   const isAdvisory = item.severity === 'advisory';
+                  const titleText =
+                    typeof item.title === 'string' && item.title.trim().length > 0
+                      ? item.title.trim()
+                      : 'Resume check';
+                  const detailText =
+                    typeof item.detail === 'string' ? item.detail.trim() : '';
+                  const suggestionText =
+                    typeof item.suggestion === 'string'
+                      ? item.suggestion.trim()
+                      : '';
                   return (
-                    <div key={item.id} className="p-3.5 space-y-1.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-2 text-xs font-semibold text-[#140f1f] dark:text-white">
+                    <li
+                      key={item.id || `${idx}-${titleText}`}
+                      className="p-3.5 space-y-1.5 min-w-0"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="flex items-start gap-2 text-xs font-semibold text-[#140f1f] dark:text-white min-w-0">
                           {isWarning ? (
                             <AlertTriangle
                               size={14}
                               aria-hidden="true"
-                              className="text-amber-600 dark:text-amber-400 shrink-0"
+                              className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5"
                             />
                           ) : isAdvisory ? (
                             <Info
                               size={14}
                               aria-hidden="true"
-                              className="text-violet-700 dark:text-violet-400 shrink-0"
+                              className="text-violet-700 dark:text-violet-400 shrink-0 mt-0.5"
                             />
                           ) : (
                             <CheckCircle2
                               size={14}
                               aria-hidden="true"
-                              className="text-emerald-600 dark:text-emerald-400 shrink-0"
+                              className="text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5"
                             />
                           )}
-                          <span>{item.title}</span>
+                          <span className="min-w-0 break-words">{titleText}</span>
                         </div>
                         <span
                           className={`text-[11px] font-medium shrink-0 ${
@@ -401,16 +466,20 @@ export function ResumeQualityChecker({
                               : 'Ready'}
                         </span>
                       </div>
-                      <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] leading-relaxed">
-                        {item.detail}
-                      </p>
-                      <p className="text-[11px] text-[#362f47] dark:text-[#d8d0ea] leading-relaxed">
-                        Tip: {item.suggestion}
-                      </p>
-                    </div>
+                      {detailText && (
+                        <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] leading-relaxed break-words">
+                          {detailText}
+                        </p>
+                      )}
+                      {suggestionText && (
+                        <p className="text-[11px] text-[#362f47] dark:text-[#d8d0ea] leading-relaxed break-words">
+                          Tip: {suggestionText}
+                        </p>
+                      )}
+                    </li>
                   );
                 })}
-              </div>
+              </ul>
             )}
           </div>
 
@@ -418,8 +487,8 @@ export function ResumeQualityChecker({
           {alertItems.length > 0 &&
             recommendedTopics.length > 0 &&
             onApplyFocusTopics && (
-              <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] text-[#5a5170] dark:text-[#a69cbe]">
+              <div className="pt-1 flex flex-wrap items-center justify-between gap-2 min-w-0">
+                <span className="text-[11px] text-[#5a5170] dark:text-[#a69cbe] min-w-0 break-words">
                   Fill gap with focus drill:{' '}
                   <strong className="text-[#140f1f] dark:text-white font-medium">
                     {recommendedTopics.join(', ')}
@@ -427,9 +496,7 @@ export function ResumeQualityChecker({
                 </span>
                 <button
                   type="button"
-                  onClick={() =>
-                    onApplyFocusTopics(recommendedTopics.join(', '))
-                  }
+                  onClick={handleApplyTopics}
                   className="px-3 py-1.5 rounded-lg border border-violet-500/40 bg-violet-500/10 hover:bg-violet-500/20 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                 >
                   <Sparkles size={13} aria-hidden="true" />
