@@ -544,6 +544,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/live/LiveResumeDrawer.tsx`
 - **What Changed**: Upgraded the drawer landmark to `<motion.section role="region" aria-labelledby>` with semantic `<h2>` drawer heading and `<h3>` sub-card headings; trimmed and guarded candidate name, file name, skills, projects, and tailored angles; surfaced concise remaining counts when lists are capped (`+N more`); wrapped `onClose` in `try/catch` with a dismissible inline `role="alert"` notice and added `preventDefault()` on Escape; respected `prefers-reduced-motion` with zero transition duration; and replaced truncation with `min-w-0`/`break-words` plus tighter mobile padding.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+### `L3-101` — Audio Waveform Visualizer Import Alignment, Connecting State & Wrapping (`AudioWaveformVisualizer.tsx`)
+- **Files Modified**: `src/components/live/AudioWaveformVisualizer.tsx`
+- **What Changed**: Standardized `useReducedMotion` import from `framer-motion` to `motion/react` (removing the lone outlier across `src/`); guarded `telemetry.status` and prevented stale dB readings from displaying while connecting (showing `Connecting` instead); upgraded the container to a semantic `<section aria-label>`; and enabled `flex-wrap` with `min-w-0`/`break-words` so status labels stay readable on narrow mobile viewports.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
 
 
 
