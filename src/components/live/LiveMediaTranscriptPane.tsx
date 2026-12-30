@@ -1,4 +1,4 @@
-import { useId, type RefObject } from 'react';
+import { useId, useState, type RefObject } from 'react';
 import Webcam from 'react-webcam';
 import { ChatMessage } from '../../types';
 import type { AudioVisualizerTelemetry } from '../../hooks/useAudioVisualizer';
@@ -7,6 +7,7 @@ import { ConnectionPhase } from './LiveInterviewerStage';
 import { isSubmitShortcutEvent } from '../../lib/keyboardShortcuts';
 import { MAX_LIVE_ANSWER_CHARS } from '../../lib/liveTranscript';
 import {
+  AlertCircle,
   Camera,
   HelpCircle,
   MessageSquare,
@@ -15,6 +16,7 @@ import {
   RefreshCcw,
   Send,
   VideoOff,
+  X,
 } from 'lucide-react';
 
 interface LiveMediaTranscriptPaneProps {
@@ -82,33 +84,68 @@ export function LiveMediaTranscriptPane({
   onRequestHint,
   onSubmitAnswer,
 }: LiveMediaTranscriptPaneProps) {
+  const mediaHeadingId = useId();
+  const transcriptHeadingId = useId();
+  const textareaId = useId();
   const hintId = useId();
-  const safeDevices = Array.isArray(devices) ? devices : [];
-  const safeHistory = Array.isArray(history) ? history : [];
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const safeCompany =
+    typeof company === 'string' && company.trim() ? company.trim() : 'Company';
+  const safeAnswerText = typeof answerText === 'string' ? answerText : '';
+  const safeWebcamErrorMessage =
+    typeof webcamErrorMessage === 'string' && webcamErrorMessage.trim()
+      ? webcamErrorMessage.trim()
+      : 'Audio and text responses work normally.';
+  const safeDevices = Array.isArray(devices)
+    ? devices.filter(
+        (d): d is MediaDeviceInfo =>
+          Boolean(d) && typeof d.deviceId === 'string' && d.deviceId.trim() !== ''
+      )
+    : [];
+  const safeHistory = Array.isArray(history)
+    ? history.filter((msg): msg is ChatMessage => Boolean(msg) && typeof msg === 'object')
+    : [];
   const patienceSeconds =
     Number.isFinite(silencePatienceMs) && silencePatienceMs > 0
       ? Math.max(1, Math.round(silencePatienceMs / 1000))
       : 4;
-  const nearAnswerLimit = answerText.length >= MAX_LIVE_ANSWER_CHARS * 0.85;
+  const nearAnswerLimit = safeAnswerText.length >= MAX_LIVE_ANSWER_CHARS * 0.85;
+
+  const runSafeAction = (action: () => void, fallbackMessage: string) => {
+    setActionError(null);
+    try {
+      action();
+    } catch {
+      setActionError(fallbackMessage);
+    }
+  };
 
   return (
-    <div className="lg:col-span-6 flex flex-col gap-5">
-      <div className="amoled-surface rounded-2xl p-5 flex flex-col gap-4 group/right">
+    <div className="lg:col-span-6 flex flex-col gap-5 min-w-0">
+      <section
+        aria-labelledby={mediaHeadingId}
+        className="amoled-surface rounded-2xl p-4 sm:p-5 flex flex-col gap-4 group/right min-w-0"
+      >
+        <h2 id={mediaHeadingId} className="sr-only">
+          Candidate Camera, Audio, and Response Composer
+        </h2>
+
         {/* Candidate Camera / Audio Focus Stage */}
-        <div className="bg-[#140f1f] dark:bg-black rounded-xl overflow-hidden relative border border-[#e4ddf5] dark:border-[#26193f] h-56 sm:h-64 flex items-center justify-center">
+        <div className="bg-[#140f1f] dark:bg-black rounded-xl overflow-hidden relative border border-[#e4ddf5] dark:border-[#26193f] h-56 sm:h-64 flex items-center justify-center min-w-0">
           {!cameraEnabled ? (
-            <div className="flex flex-col items-center justify-center p-6 text-center space-y-3">
+            <div className="flex flex-col items-center justify-center p-5 sm:p-6 text-center space-y-3 min-w-0">
               <div
                 aria-hidden="true"
-                className="w-12 h-12 rounded-2xl bg-[#24173d] dark:bg-[#120b1f] border border-violet-500/35 flex items-center justify-center text-violet-300"
+                className="w-12 h-12 rounded-2xl bg-[#24173d] dark:bg-[#120b1f] border border-violet-500/35 flex items-center justify-center text-violet-300 shrink-0"
               >
                 <Mic size={22} aria-hidden="true" />
               </div>
-              <div>
-                <h4 className="text-sm font-bold text-white">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-white break-words">
                   Audio Focus Mode Active
-                </h4>
-                <p className="text-xs text-[#d8d0ea] dark:text-[#a69cbe] mt-1">
+                </h3>
+                <p className="text-xs text-[#d8d0ea] dark:text-[#a69cbe] mt-1 break-words">
                   Camera feed is paused. Re-enable Camera in Session Controls anytime.
                 </p>
               </div>
@@ -141,26 +178,31 @@ export function LiveMediaTranscriptPane({
           ) : (
             <div
               role="alert"
-              className="flex flex-col items-center justify-center p-5 text-center z-10 space-y-3 max-w-sm"
+              className="flex flex-col items-center justify-center p-4 sm:p-5 text-center z-10 space-y-3 max-w-sm min-w-0"
             >
               <div
                 aria-hidden="true"
-                className="w-12 h-12 bg-[#24173d] dark:bg-[#120b1f] border border-[#352459] rounded-2xl flex items-center justify-center text-amber-400 relative"
+                className="w-12 h-12 bg-[#24173d] dark:bg-[#120b1f] border border-[#352459] rounded-2xl flex items-center justify-center text-amber-400 relative shrink-0"
               >
                 <VideoOff size={22} aria-hidden="true" />
               </div>
-              <div>
-                <h4 className="text-sm font-bold text-white mb-1">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-white mb-1 break-words">
                   Camera Stream Unavailable
-                </h4>
-                <p className="text-xs text-[#d8d0ea] leading-relaxed">
-                  {webcamErrorMessage || 'Audio and text responses work normally.'}
+                </h3>
+                <p className="text-xs text-[#d8d0ea] leading-relaxed break-words">
+                  {safeWebcamErrorMessage}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={onRetryWebcam}
-                className="px-3.5 py-1.5 bg-violet-600/25 hover:bg-violet-600/40 text-violet-200 border border-violet-500/40 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+                onClick={() =>
+                  runSafeAction(
+                    onRetryWebcam,
+                    'Unable to retry camera access right now. Audio and text responses still work.'
+                  )
+                }
+                className="px-3.5 py-1.5 bg-violet-600/25 hover:bg-violet-600/40 text-violet-200 border border-violet-500/40 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
               >
                 <RefreshCcw size={12} aria-hidden="true" />
                 <span>Retry Camera</span>
@@ -170,26 +212,33 @@ export function LiveMediaTranscriptPane({
 
           {/* Camera Device Controls */}
           {cameraEnabled && (
-            <div className="absolute top-3 right-3 flex items-center gap-2 opacity-100 sm:opacity-0 sm:group-hover/right:opacity-100 focus-within:opacity-100 transition-opacity duration-200 z-30">
+            <div className="absolute top-3 right-3 max-w-[calc(100%-1.5rem)] flex flex-wrap items-center justify-end gap-2 opacity-100 sm:opacity-0 sm:group-hover/right:opacity-100 focus-within:opacity-100 transition-opacity duration-200 z-30">
               {safeDevices.length > 1 && (
                 <select
                   aria-label="Select camera device"
                   value={selectedDeviceId}
                   onChange={(e) => onSelectDevice(e.target.value)}
-                  className="bg-black/90 text-white text-xs font-medium border border-[#26193f] rounded-xl px-2.5 py-1.5 outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+                  className="max-w-[180px] sm:max-w-[220px] truncate bg-black/90 text-white text-xs font-medium border border-[#26193f] rounded-xl px-2.5 py-1.5 outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                 >
                   {safeDevices.map((device, idx) => (
                     <option key={device.deviceId} value={device.deviceId}>
-                      {device.label || `Camera ${idx + 1}`}
+                      {typeof device.label === 'string' && device.label.trim()
+                        ? device.label.trim()
+                        : `Camera ${idx + 1}`}
                     </option>
                   ))}
                 </select>
               )}
               <button
                 type="button"
-                onClick={onToggleCameraFacing}
+                onClick={() =>
+                  runSafeAction(
+                    onToggleCameraFacing,
+                    'Unable to switch camera orientation right now.'
+                  )
+                }
                 aria-label="Flip camera orientation"
-                className="p-2 bg-black/90 hover:bg-violet-600 rounded-xl border border-[#26193f] text-white transition-all flex items-center gap-1.5 text-xs font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+                className="p-2 bg-black/90 hover:bg-violet-600 rounded-xl border border-[#26193f] text-white transition-all flex items-center gap-1.5 text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                 title="Flip Camera"
               >
                 <Camera size={14} aria-hidden="true" />
@@ -208,39 +257,65 @@ export function LiveMediaTranscriptPane({
           isSpeaking={isSpeaking}
         />
 
+        {actionError && (
+          <div
+            role="alert"
+            className="flex items-start justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300"
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertCircle
+                size={15}
+                aria-hidden="true"
+                className="shrink-0 mt-0.5 text-rose-600 dark:text-rose-400"
+              />
+              <span className="min-w-0 break-words">{actionError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              aria-label="Dismiss media control error"
+              className="p-0.5 rounded-md hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
         {/* Spoken / Typed Answer Composer */}
-        <div className="space-y-3">
+        <div className="space-y-3 min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2 px-1">
             <label
-              htmlFor="live-response-textarea"
-              className="text-xs font-semibold text-[#362f47] dark:text-[#d8d0ea] flex items-center gap-2"
+              htmlFor={textareaId}
+              className="text-xs font-semibold text-[#362f47] dark:text-[#d8d0ea] flex items-center gap-2 min-w-0"
             >
               <Mic
                 size={14}
                 aria-hidden="true"
-                className="text-violet-700 dark:text-violet-400"
+                className="text-violet-700 dark:text-violet-400 shrink-0"
               />
-              <span>Spoken &amp; Typed Explanation</span>
+              <span className="min-w-0 break-words">
+                Spoken &amp; Typed Explanation
+              </span>
             </label>
             <span
               id={hintId}
-              className="text-xs font-mono text-[#5a5170] dark:text-[#a69cbe] tabular-nums"
+              className="text-xs font-mono text-[#5a5170] dark:text-[#a69cbe] tabular-nums break-words min-w-0"
             >
               {autoSubmitEnabled
                 ? `Auto-send after ${patienceSeconds}s silence · Ctrl+Enter`
                 : 'Manual mode · Ctrl+Enter'}
               {nearAnswerLimit
-                ? ` · ${answerText.length}/${MAX_LIVE_ANSWER_CHARS}`
+                ? ` · ${safeAnswerText.length}/${MAX_LIVE_ANSWER_CHARS}`
                 : ''}
             </span>
           </div>
 
           <textarea
-            id="live-response-textarea"
+            id={textareaId}
             ref={transcriptTextareaRef}
             maxLength={MAX_LIVE_ANSWER_CHARS}
             aria-describedby={hintId}
-            value={answerText}
+            value={safeAnswerText}
             onChange={(e) => onAnswerChange(e.target.value)}
             onKeyDown={(e) => {
               if (
@@ -250,7 +325,10 @@ export function LiveMediaTranscriptPane({
                 safeHistory.length > 0
               ) {
                 e.preventDefault();
-                onSubmitAnswer();
+                runSafeAction(
+                  onSubmitAnswer,
+                  'Unable to send your response right now. Please try clicking Send Response.'
+                );
               }
             }}
             disabled={isThinking || safeHistory.length === 0}
@@ -275,7 +353,12 @@ export function LiveMediaTranscriptPane({
             <button
               type="button"
               aria-pressed={isMicOn}
-              onClick={onToggleMic}
+              onClick={() =>
+                runSafeAction(
+                  onToggleMic,
+                  'Unable to toggle microphone state right now. Please try again.'
+                )
+              }
               disabled={isThinking}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                 isMicOn
@@ -291,10 +374,15 @@ export function LiveMediaTranscriptPane({
               <span>{isMicOn ? 'Mute Mic' : 'Enable Mic'}</span>
             </button>
 
-            <div className="flex flex-wrap items-center gap-2 ml-auto">
+            <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
               <button
                 type="button"
-                onClick={onRequestHint}
+                onClick={() =>
+                  runSafeAction(
+                    onRequestHint,
+                    'Unable to request a hint right now. Please try again.'
+                  )
+                }
                 disabled={isThinking || safeHistory.length === 0}
                 className="px-3 py-1.5 bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-40 disabled:cursor-not-allowed text-amber-700 dark:text-amber-300 border border-amber-500/35 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
               >
@@ -304,7 +392,12 @@ export function LiveMediaTranscriptPane({
 
               <button
                 type="button"
-                onClick={onSubmitAnswer}
+                onClick={() =>
+                  runSafeAction(
+                    onSubmitAnswer,
+                    'Unable to send your response right now. Please try again.'
+                  )
+                }
                 disabled={
                   isThinking ||
                   !hasSubmittableContent ||
@@ -318,90 +411,124 @@ export function LiveMediaTranscriptPane({
             </div>
           </div>
         </div>
-      </div>
+      </section>
 
       {/* Collapsible Conversation Transcript */}
       {showTranscript && (
-        <div className="amoled-surface rounded-2xl p-5 flex-1 flex flex-col gap-3 min-h-[220px]">
-          <div className="flex items-center justify-between pb-2 border-b border-[#e4ddf5] dark:border-[#26193f]">
-            <span className="text-xs font-bold text-[#140f1f] dark:text-white flex items-center gap-2">
+        <section
+          aria-labelledby={transcriptHeadingId}
+          className="amoled-surface rounded-2xl p-4 sm:p-5 flex-1 flex flex-col gap-3 min-h-[220px] min-w-0"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#e4ddf5] dark:border-[#26193f]">
+            <h2
+              id={transcriptHeadingId}
+              className="text-xs font-bold text-[#140f1f] dark:text-white flex items-center gap-2 min-w-0"
+            >
               <MessageSquare
                 size={14}
                 aria-hidden="true"
-                className="text-violet-700 dark:text-violet-400"
+                className="text-violet-700 dark:text-violet-400 shrink-0"
               />
-              <span>Conversation Transcript</span>
-            </span>
-            <span className="text-xs font-mono text-[#5a5170] dark:text-[#a69cbe] tabular-nums">
+              <span className="break-words">Conversation Transcript</span>
+            </h2>
+            <span className="text-xs font-mono text-[#5a5170] dark:text-[#a69cbe] tabular-nums whitespace-nowrap">
               {safeHistory.length} message{safeHistory.length === 1 ? '' : 's'}
             </span>
           </div>
 
           <div
-            role="log"
-            aria-live="polite"
-            aria-label="Conversation transcript"
             tabIndex={safeHistory.length > 0 ? 0 : undefined}
-            className="flex-1 overflow-y-auto max-h-[260px] pr-1 flex flex-col gap-3 custom-scrollbar rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+            aria-label="Conversation transcript scroll area"
+            className="flex-1 overflow-y-auto max-h-[260px] pr-1 flex flex-col gap-3 custom-scrollbar rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 min-w-0"
           >
-            {safeHistory.length === 0 ? (
-              <div className="my-auto py-6 text-center text-xs text-[#5a5170] dark:text-[#a69cbe]">
-                {isThinking
-                  ? connectionPhase === 'preparing-to-start'
-                    ? 'Preparing to start...'
-                    : `Waiting for connection to ${company} interviewer...`
-                  : 'Waiting for the opening question to start the transcript.'}
-              </div>
-            ) : (
-              safeHistory.map((msg, i) => (
-                <div
-                  key={`${msg.role}-${i}`}
-                  className={`flex flex-col gap-1 ${
-                    msg.role === 'interviewer' ? 'items-start' : 'items-end'
-                  }`}
-                >
-                  <span
-                    className={`text-[11px] font-semibold ${
-                      msg.role === 'interviewer'
-                        ? 'text-violet-700 dark:text-violet-400'
-                        : 'text-[#5a5170] dark:text-[#a69cbe]'
-                    }`}
-                  >
-                    {msg.role === 'interviewer'
-                      ? `Interviewer${msg.phase ? ` · ${msg.phase}` : ''}`
-                      : 'You'}
-                  </span>
-                  <div
-                    className={`p-3 rounded-xl text-xs sm:text-sm leading-relaxed max-w-[92%] space-y-2 ${
-                      msg.role === 'interviewer'
-                        ? 'bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-[#e9e4f5]'
-                        : 'bg-violet-600/12 border border-violet-500/35 text-[#140f1f] dark:text-violet-100'
-                    }`}
-                  >
-                    <p className="whitespace-pre-wrap break-words">{msg.text}</p>
-                    {msg.scratchpad && (
-                      <pre className="mt-1.5 p-2.5 rounded-lg bg-white/80 dark:bg-black/80 border border-[#e4ddf5] dark:border-[#26193f] font-mono text-[11px] leading-relaxed overflow-x-auto whitespace-pre-wrap break-words text-[#362f47] dark:text-[#d8d0ea]">
-                        {msg.scratchpad}
-                      </pre>
-                    )}
-                  </div>
+            {/* Committed transcript turns only inside role="log" so live typing does not spam screen readers */}
+            <div
+              role="log"
+              aria-live="polite"
+              aria-label="Conversation transcript messages"
+              className="flex flex-col gap-3 min-w-0"
+            >
+              {safeHistory.length === 0 ? (
+                <div className="py-6 text-center text-xs text-[#5a5170] dark:text-[#a69cbe] break-words">
+                  {isThinking
+                    ? connectionPhase === 'preparing-to-start'
+                      ? 'Preparing to start...'
+                      : `Waiting for connection to ${safeCompany} interviewer...`
+                    : 'Waiting for the opening question to start the transcript.'}
                 </div>
-              ))
-            )}
+              ) : (
+                safeHistory.map((msg, i) => {
+                  const isInterviewer = msg.role === 'interviewer';
+                  const msgPhase =
+                    typeof msg.phase === 'string' && msg.phase.trim()
+                      ? msg.phase.trim()
+                      : '';
+                  const msgText =
+                    typeof msg.text === 'string' ? msg.text : '';
+                  const msgScratchpad =
+                    typeof msg.scratchpad === 'string' && msg.scratchpad.trim()
+                      ? msg.scratchpad
+                      : '';
 
-            {!isThinking && answerText.trim() && (
-              <div className="flex flex-col gap-1 items-end opacity-80">
+                  return (
+                    <div
+                      key={`${isInterviewer ? 'interviewer' : 'candidate'}-${i}`}
+                      className={`flex flex-col gap-1 min-w-0 ${
+                        isInterviewer ? 'items-start' : 'items-end'
+                      }`}
+                    >
+                      <span
+                        className={`text-[11px] font-semibold break-words ${
+                          isInterviewer
+                            ? 'text-violet-700 dark:text-violet-400'
+                            : 'text-[#5a5170] dark:text-[#a69cbe]'
+                        }`}
+                      >
+                        {isInterviewer
+                          ? `Interviewer${msgPhase ? ` · ${msgPhase}` : ''}`
+                          : 'You'}
+                      </span>
+                      <div
+                        className={`p-3 rounded-xl text-xs sm:text-sm leading-relaxed max-w-[92%] min-w-0 space-y-2 ${
+                          isInterviewer
+                            ? 'bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#140f1f] dark:text-[#e9e4f5]'
+                            : 'bg-violet-600/12 border border-violet-500/35 text-[#140f1f] dark:text-violet-100'
+                        }`}
+                      >
+                        <p className="whitespace-pre-wrap break-words">
+                          {msgText ||
+                            (msgScratchpad
+                              ? '(Scratchpad attached)'
+                              : '(No message text)')}
+                        </p>
+                        {msgScratchpad && (
+                          <pre className="mt-1.5 p-2.5 rounded-lg bg-white/80 dark:bg-black/80 border border-[#e4ddf5] dark:border-[#26193f] font-mono text-[11px] leading-relaxed overflow-x-auto whitespace-pre-wrap break-words text-[#362f47] dark:text-[#d8d0ea]">
+                            {msgScratchpad}
+                          </pre>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {!isThinking && safeAnswerText.trim() && (
+              <div
+                aria-live="off"
+                className="flex flex-col gap-1 items-end opacity-80 min-w-0"
+              >
                 <span className="text-[11px] font-semibold text-[#5a5170] dark:text-[#a69cbe]">
                   You (Draft)
                 </span>
-                <div className="p-3 rounded-xl text-xs sm:text-sm leading-relaxed max-w-[92%] bg-violet-600/10 border border-violet-500/25 text-[#140f1f] dark:text-violet-100 whitespace-pre-wrap break-words">
-                  {answerText}
+                <div className="p-3 rounded-xl text-xs sm:text-sm leading-relaxed max-w-[92%] min-w-0 bg-violet-600/10 border border-violet-500/25 text-[#140f1f] dark:text-violet-100 whitespace-pre-wrap break-words">
+                  {safeAnswerText}
                 </div>
               </div>
             )}
             <div ref={liveTranscriptEndRef} className="h-1 w-full shrink-0" />
           </div>
-        </div>
+        </section>
       )}
     </div>
   );
