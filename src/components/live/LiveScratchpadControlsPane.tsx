@@ -1,4 +1,4 @@
-import React, { useId, useRef } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import {
   getNextMenuFocusIndex,
   hasSystemModifierKey,
@@ -9,6 +9,7 @@ import {
   MAX_LIVE_SCRATCHPAD_CHARS,
 } from '../../lib/liveTranscript';
 import {
+  AlertCircle,
   Code2,
   FileText,
   MessageSquare,
@@ -22,13 +23,14 @@ import {
   VideoOff,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 
 type ScratchpadMode = 'code' | 'notes';
 const SCRATCHPAD_MODE_ORDER: readonly ScratchpadMode[] = ['code', 'notes'];
 
 const SCRATCHPAD_SNIPPETS: Record<
-  'code' | 'notes',
+  ScratchpadMode,
   { label: string; content: string }[]
 > = {
   code: [
@@ -113,7 +115,54 @@ export function LiveScratchpadControlsPane({
   const baseId = useId();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const tabRefs = useRef<Partial<Record<ScratchpadMode, HTMLButtonElement | null>>>({});
+  const announcementTimerRef = useRef<number | null>(null);
+  const [liveAnnouncement, setLiveAnnouncement] = useState('');
+  const [actionError, setActionError] = useState<{
+    area: 'scratchpad' | 'controls';
+    message: string;
+  } | null>(null);
 
+  useEffect(() => {
+    return () => {
+      if (announcementTimerRef.current !== null) {
+        window.clearTimeout(announcementTimerRef.current);
+      }
+    };
+  }, []);
+
+  const announce = (message: string) => {
+    if (announcementTimerRef.current !== null) {
+      window.clearTimeout(announcementTimerRef.current);
+    }
+    setLiveAnnouncement(message);
+    announcementTimerRef.current = window.setTimeout(() => {
+      setLiveAnnouncement('');
+      announcementTimerRef.current = null;
+    }, 3000);
+  };
+
+  const runSafeAction = (
+    area: 'scratchpad' | 'controls',
+    action: () => void,
+    fallbackMessage: string
+  ): boolean => {
+    setActionError(null);
+    try {
+      action();
+      return true;
+    } catch {
+      setActionError({ area, message: fallbackMessage });
+      return false;
+    }
+  };
+
+  const safeMode: ScratchpadMode = scratchpadMode === 'notes' ? 'notes' : 'code';
+  const safeVoiceGender: 'male' | 'female' =
+    voiceGender === 'male' ? 'male' : 'female';
+  const safeArchetypeLabel =
+    typeof archetypeLabel === 'string' && archetypeLabel.trim()
+      ? archetypeLabel.trim()
+      : 'Standard Interviewer';
   const safeText = typeof scratchpadText === 'string' ? scratchpadText : '';
   const scratchpadLines = safeText ? safeText.split('\n').length : 0;
   const atScratchpadLimit = safeText.length >= MAX_LIVE_SCRATCHPAD_CHARS;
@@ -124,11 +173,14 @@ export function LiveScratchpadControlsPane({
       ? Math.max(1, Math.round(silencePatienceMs / 1000))
       : 4;
 
+  const scratchpadHeadingId = `${baseId}-scratchpad-heading`;
+  const controlsHeadingId = `${baseId}-controls-heading`;
   const codeTabId = `${baseId}-tab-code`;
   const notesTabId = `${baseId}-tab-notes`;
   const panelId = `${baseId}-panel`;
+  const textareaId = `${baseId}-textarea`;
   const statsId = `${baseId}-stats`;
-  const activeTabId = scratchpadMode === 'code' ? codeTabId : notesTabId;
+  const activeTabId = safeMode === 'code' ? codeTabId : notesTabId;
 
   const handleTabKeyDown = (
     e: React.KeyboardEvent<HTMLButtonElement>,
@@ -166,25 +218,75 @@ export function LiveScratchpadControlsPane({
     if (nextIndex === null) return;
     e.preventDefault();
     const nextMode = SCRATCHPAD_MODE_ORDER[nextIndex];
-    onScratchpadModeChange(nextMode);
-    tabRefs.current[nextMode]?.focus();
+    if (
+      runSafeAction(
+        'scratchpad',
+        () => onScratchpadModeChange(nextMode),
+        'Unable to switch scratchpad mode right now.'
+      )
+    ) {
+      tabRefs.current[nextMode]?.focus();
+    }
+  };
+
+  const handleInsertSnippet = (label: string, content: string) => {
+    const nextRaw = safeText.trim()
+      ? `${safeText.trimEnd()}\n\n${content}`
+      : content;
+    const clamped = clampLiveScratchpad(nextRaw);
+    const wasTruncated = clamped.length < nextRaw.length;
+    const ok = runSafeAction(
+      'scratchpad',
+      () => onScratchpadTextChange(clamped),
+      'Unable to insert template right now.'
+    );
+    if (ok) {
+      announce(
+        wasTruncated
+          ? `Inserted ${label} template (scratchpad limit reached).`
+          : `Inserted ${label} template.`
+      );
+    }
   };
 
   const handleClearScratchpad = () => {
-    onScratchpadTextChange('');
-    textareaRef.current?.focus();
+    const ok = runSafeAction(
+      'scratchpad',
+      () => onScratchpadTextChange(''),
+      'Unable to clear the scratchpad right now.'
+    );
+    if (ok) {
+      announce('Scratchpad cleared.');
+      textareaRef.current?.focus();
+    }
   };
 
   return (
-    <div className="lg:col-span-6 flex flex-col gap-5">
+    <div className="lg:col-span-6 flex flex-col gap-5 min-w-0">
+      <span
+        className="sr-only"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        {liveAnnouncement}
+      </span>
+
       {/* Code & Notes Scratchpad */}
-      <div className="amoled-surface rounded-2xl p-5 flex-1 flex flex-col gap-3.5 min-h-[380px]">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#e4ddf5] dark:border-[#26193f]">
-          <div className="flex items-center gap-2">
+      <section
+        aria-labelledby={scratchpadHeadingId}
+        className="amoled-surface rounded-2xl p-4 sm:p-5 flex-1 flex flex-col gap-3.5 min-h-[380px] min-w-0"
+      >
+        <h2 id={scratchpadHeadingId} className="sr-only">
+          Interview Scratchpad
+        </h2>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#e4ddf5] dark:border-[#26193f] min-w-0">
+          <div className="flex items-center gap-2 max-w-full min-w-0">
             <div
               role="tablist"
               aria-label="Scratchpad mode"
-              className="inline-flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f]"
+              className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] max-w-full"
             >
               <button
                 ref={(el) => {
@@ -193,13 +295,19 @@ export function LiveScratchpadControlsPane({
                 id={codeTabId}
                 type="button"
                 role="tab"
-                aria-selected={scratchpadMode === 'code'}
+                aria-selected={safeMode === 'code'}
                 aria-controls={panelId}
-                tabIndex={scratchpadMode === 'code' ? 0 : -1}
-                onClick={() => onScratchpadModeChange('code')}
+                tabIndex={safeMode === 'code' ? 0 : -1}
+                onClick={() =>
+                  runSafeAction(
+                    'scratchpad',
+                    () => onScratchpadModeChange('code'),
+                    'Unable to switch scratchpad mode right now.'
+                  )
+                }
                 onKeyDown={(e) => handleTabKeyDown(e, 0)}
                 className={`px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
-                  scratchpadMode === 'code'
+                  safeMode === 'code'
                     ? 'bg-violet-600/15 text-violet-800 dark:text-violet-300'
                     : 'text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white'
                 }`}
@@ -214,13 +322,19 @@ export function LiveScratchpadControlsPane({
                 id={notesTabId}
                 type="button"
                 role="tab"
-                aria-selected={scratchpadMode === 'notes'}
+                aria-selected={safeMode === 'notes'}
                 aria-controls={panelId}
-                tabIndex={scratchpadMode === 'notes' ? 0 : -1}
-                onClick={() => onScratchpadModeChange('notes')}
+                tabIndex={safeMode === 'notes' ? 0 : -1}
+                onClick={() =>
+                  runSafeAction(
+                    'scratchpad',
+                    () => onScratchpadModeChange('notes'),
+                    'Unable to switch scratchpad mode right now.'
+                  )
+                }
                 onKeyDown={(e) => handleTabKeyDown(e, 1)}
                 className={`px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
-                  scratchpadMode === 'notes'
+                  safeMode === 'notes'
                     ? 'bg-violet-600/15 text-violet-800 dark:text-violet-300'
                     : 'text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white'
                 }`}
@@ -231,13 +345,19 @@ export function LiveScratchpadControlsPane({
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <label className="flex items-center gap-1.5 text-xs font-medium text-[#362f47] dark:text-[#d8d0ea] cursor-pointer whitespace-nowrap">
               <input
                 type="checkbox"
                 checked={attachScratchpad}
-                onChange={(e) => onToggleAttachScratchpad(e.target.checked)}
-                className="w-3.5 h-3.5 accent-violet-600 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+                onChange={(e) =>
+                  runSafeAction(
+                    'scratchpad',
+                    () => onToggleAttachScratchpad(e.target.checked),
+                    'Unable to update scratchpad attachment setting.'
+                  )
+                }
+                className="w-3.5 h-3.5 accent-violet-600 rounded cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
               />
               <span>Send with answer</span>
             </label>
@@ -246,7 +366,7 @@ export function LiveScratchpadControlsPane({
               <button
                 type="button"
                 onClick={handleClearScratchpad}
-                className="p-1.5 rounded-lg text-xs text-[#5a5170] dark:text-[#a69cbe] hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+                className="p-1.5 rounded-lg text-xs text-[#5a5170] dark:text-[#a69cbe] hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                 aria-label="Clear scratchpad"
                 title="Clear scratchpad"
               >
@@ -260,28 +380,28 @@ export function LiveScratchpadControlsPane({
           id={panelId}
           role="tabpanel"
           aria-labelledby={activeTabId}
-          className="flex-1 flex flex-col gap-3.5"
+          className="flex-1 flex flex-col gap-3.5 min-w-0"
         >
+          {actionError?.area === 'scratchpad' && (
+            <InlineErrorAlert
+              message={actionError.message}
+              dismissLabel="Dismiss scratchpad error"
+              onDismiss={() => setActionError(null)}
+            />
+          )}
+
           {/* Quick Templates */}
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs min-w-0">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
               <span className="text-[#5a5170] dark:text-[#a69cbe] font-medium">
                 Insert:
               </span>
-              {SCRATCHPAD_SNIPPETS[scratchpadMode].map((tpl) => (
+              {SCRATCHPAD_SNIPPETS[safeMode].map((tpl) => (
                 <button
                   key={tpl.label}
                   type="button"
                   disabled={atScratchpadLimit}
-                  onClick={() =>
-                    onScratchpadTextChange(
-                      clampLiveScratchpad(
-                        safeText.trim()
-                          ? `${safeText.trimEnd()}\n\n${tpl.content}`
-                          : tpl.content
-                      )
-                    )
-                  }
+                  onClick={() => handleInsertSnippet(tpl.label, tpl.content)}
                   className="px-2.5 py-1 rounded-lg bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] text-[#362f47] dark:text-[#d8d0ea] hover:border-violet-500/50 hover:text-violet-700 dark:hover:text-violet-300 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                 >
                   {tpl.label}
@@ -290,7 +410,7 @@ export function LiveScratchpadControlsPane({
             </div>
             <span
               id={statsId}
-              className={`font-mono text-[11px] tabular-nums ${
+              className={`font-mono text-[11px] tabular-nums whitespace-nowrap ${
                 nearScratchpadLimit
                   ? 'text-amber-700 dark:text-amber-400'
                   : 'text-[#5a5170] dark:text-[#a69cbe]'
@@ -303,10 +423,10 @@ export function LiveScratchpadControlsPane({
 
           <textarea
             ref={textareaRef}
-            id="live-scratchpad-textarea"
+            id={textareaId}
             maxLength={MAX_LIVE_SCRATCHPAD_CHARS}
             aria-label={
-              scratchpadMode === 'code'
+              safeMode === 'code'
                 ? 'Code scratchpad'
                 : 'Architecture and interview notes scratchpad'
             }
@@ -314,32 +434,46 @@ export function LiveScratchpadControlsPane({
             value={safeText}
             onChange={(e) => onScratchpadTextChange(e.target.value)}
             onKeyDown={onScratchpadKeyDown}
-            spellCheck={scratchpadMode === 'notes'}
+            spellCheck={safeMode === 'notes'}
             placeholder={
-              scratchpadMode === 'code'
+              safeMode === 'code'
                 ? '// Draft pseudocode, SQL, or solution code here...\n// Tab indents cleanly. Attached automatically when "Send with answer" is checked.'
                 : 'Write system components, API contracts, latency estimates, edge cases, or STAR bullet points...\nAttached automatically when you submit your answer.'
             }
-            className="flex-1 w-full min-h-[260px] bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl p-4 font-mono text-xs sm:text-sm leading-relaxed text-[#140f1f] dark:text-[#f5f3ff] focus:border-violet-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 resize-none"
+            className="flex-1 w-full min-h-[260px] bg-white dark:bg-black border border-[#e4ddf5] dark:border-[#26193f] rounded-xl p-3.5 sm:p-4 font-mono text-xs sm:text-sm leading-relaxed text-[#140f1f] dark:text-[#f5f3ff] focus:border-violet-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 resize-none"
           />
         </div>
-      </div>
+      </section>
 
       {/* Session Controls */}
-      <div className="amoled-surface rounded-2xl p-5 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-xs font-bold text-[#140f1f] dark:text-white">
+      <section
+        aria-labelledby={controlsHeadingId}
+        className="amoled-surface rounded-2xl p-4 sm:p-5 space-y-3 min-w-0"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+          <h2
+            id={controlsHeadingId}
+            className="flex items-center gap-2 text-xs font-bold text-[#140f1f] dark:text-white shrink-0"
+          >
             <SlidersHorizontal
               size={14}
               aria-hidden="true"
-              className="text-violet-700 dark:text-violet-400"
+              className="text-violet-700 dark:text-violet-400 shrink-0"
             />
             <span>Session Controls</span>
-          </div>
-          <span className="text-[11px] text-[#5a5170] dark:text-[#a69cbe] truncate">
-            {archetypeLabel}
+          </h2>
+          <span className="text-[11px] text-[#5a5170] dark:text-[#a69cbe] break-words sm:truncate min-w-0">
+            {safeArchetypeLabel}
           </span>
         </div>
+
+        {actionError?.area === 'controls' && (
+          <InlineErrorAlert
+            message={actionError.message}
+            dismissLabel="Dismiss session control error"
+            onDismiss={() => setActionError(null)}
+          />
+        )}
 
         <div
           role="group"
@@ -349,30 +483,50 @@ export function LiveScratchpadControlsPane({
           <ToggleButton
             pressed={voiceEnabled}
             active={voiceEnabled}
-            onClick={onToggleVoiceEnabled}
+            onClick={() =>
+              runSafeAction(
+                'controls',
+                onToggleVoiceEnabled,
+                'Unable to toggle AI voice right now.'
+              )
+            }
             icon={
               voiceEnabled ? (
-                <Volume2 size={14} aria-hidden="true" />
+                <Volume2 size={14} aria-hidden="true" className="shrink-0" />
               ) : (
-                <VolumeX size={14} aria-hidden="true" />
+                <VolumeX size={14} aria-hidden="true" className="shrink-0" />
               )
             }
             label={voiceEnabled ? 'AI Voice: On' : 'AI Voice: Muted'}
           />
 
           <ToggleButton
-            active={voiceGender === 'male'}
-            ariaLabel={`Switch interviewer voice, currently ${voiceGender}`}
-            onClick={onToggleVoiceGender}
-            icon={<UserCheck size={14} aria-hidden="true" />}
-            label={voiceGender === 'female' ? 'Voice: Female' : 'Voice: Male'}
+            active={safeVoiceGender === 'male'}
+            ariaLabel={`Switch interviewer voice, currently ${safeVoiceGender}`}
+            onClick={() =>
+              runSafeAction(
+                'controls',
+                onToggleVoiceGender,
+                'Unable to switch interviewer voice right now.'
+              )
+            }
+            icon={<UserCheck size={14} aria-hidden="true" className="shrink-0" />}
+            label={
+              safeVoiceGender === 'female' ? 'Voice: Female' : 'Voice: Male'
+            }
           />
 
           <ToggleButton
             pressed={autoSubmitEnabled}
             active={autoSubmitEnabled}
-            onClick={onToggleAutoSubmit}
-            icon={<RefreshCcw size={14} aria-hidden="true" />}
+            onClick={() =>
+              runSafeAction(
+                'controls',
+                onToggleAutoSubmit,
+                'Unable to toggle auto-send right now.'
+              )
+            }
+            icon={<RefreshCcw size={14} aria-hidden="true" className="shrink-0" />}
             label={
               autoSubmitEnabled
                 ? `Auto-Send: ${patienceSeconds}s`
@@ -383,12 +537,18 @@ export function LiveScratchpadControlsPane({
           <ToggleButton
             pressed={cameraEnabled}
             active={cameraEnabled}
-            onClick={onToggleCamera}
+            onClick={() =>
+              runSafeAction(
+                'controls',
+                onToggleCamera,
+                'Unable to toggle camera mode right now.'
+              )
+            }
             icon={
               cameraEnabled ? (
-                <Video size={14} aria-hidden="true" />
+                <Video size={14} aria-hidden="true" className="shrink-0" />
               ) : (
-                <VideoOff size={14} aria-hidden="true" />
+                <VideoOff size={14} aria-hidden="true" className="shrink-0" />
               )
             }
             label={cameraEnabled ? 'Camera: On' : 'Audio Only'}
@@ -397,16 +557,30 @@ export function LiveScratchpadControlsPane({
           <ToggleButton
             pressed={showTranscript}
             active={showTranscript}
-            onClick={onToggleTranscript}
-            icon={<MessageSquare size={14} aria-hidden="true" />}
+            onClick={() =>
+              runSafeAction(
+                'controls',
+                onToggleTranscript,
+                'Unable to toggle transcript visibility right now.'
+              )
+            }
+            icon={
+              <MessageSquare size={14} aria-hidden="true" className="shrink-0" />
+            }
             label="Transcript"
           />
 
           <ToggleButton
             pressed={strictMode}
             active={strictMode}
-            onClick={onToggleStrictMode}
-            icon={<ShieldAlert size={14} aria-hidden="true" />}
+            onClick={() =>
+              runSafeAction(
+                'controls',
+                onToggleStrictMode,
+                'Unable to toggle follow-up rigor right now.'
+              )
+            }
+            icon={<ShieldAlert size={14} aria-hidden="true" className="shrink-0" />}
             label={strictMode ? 'Strict Follow-Ups: On' : 'Standard Rigor'}
           />
 
@@ -414,13 +588,53 @@ export function LiveScratchpadControlsPane({
             <ToggleButton
               pressed={showResumeDrawer}
               active={showResumeDrawer}
-              onClick={onToggleResumeDrawer}
-              icon={<FileText size={14} aria-hidden="true" />}
+              onClick={() =>
+                runSafeAction(
+                  'controls',
+                  onToggleResumeDrawer,
+                  'Unable to toggle resume context drawer right now.'
+                )
+              }
+              icon={<FileText size={14} aria-hidden="true" className="shrink-0" />}
               label="Resume Context"
             />
           )}
         </div>
+      </section>
+    </div>
+  );
+}
+
+function InlineErrorAlert({
+  message,
+  dismissLabel,
+  onDismiss,
+}: {
+  message: string;
+  dismissLabel: string;
+  onDismiss: () => void;
+}) {
+  return (
+    <div
+      role="alert"
+      className="flex items-start justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300"
+    >
+      <div className="flex items-start gap-2 min-w-0">
+        <AlertCircle
+          size={15}
+          aria-hidden="true"
+          className="shrink-0 mt-0.5 text-rose-600 dark:text-rose-400"
+        />
+        <span className="min-w-0 break-words">{message}</span>
       </div>
+      <button
+        type="button"
+        onClick={onDismiss}
+        aria-label={dismissLabel}
+        className="p-0.5 rounded-md hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+      >
+        <X size={14} aria-hidden="true" />
+      </button>
     </div>
   );
 }
@@ -446,14 +660,14 @@ function ToggleButton({
       aria-pressed={pressed}
       aria-label={ariaLabel}
       onClick={onClick}
-      className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
+      className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition-all flex items-center gap-1.5 max-w-full whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
         active
           ? 'bg-violet-600/15 border-violet-500/50 text-violet-800 dark:text-violet-300'
           : 'bg-white dark:bg-black border-[#e4ddf5] dark:border-[#26193f] text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white'
       }`}
     >
       {icon}
-      <span>{label}</span>
+      <span className="truncate">{label}</span>
     </button>
   );
 }
