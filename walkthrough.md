@@ -520,6 +520,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/ResumeQualityChecker.tsx`
 - **What Changed**: Filtered malformed alert entries and blank recommended topics, clamped metric and action-verb counts to non-negative integers with singular/plural grammar, and added blank-string fallbacks for target role, check titles, details, and tips; wrapped focus-topic application in `try/catch` with timed `sr-only` status announcements (`aria-atomic="true"`); upgraded the section to `aria-labelledby` and the alert list to semantic `<ul>`/`<li>` markup; and added responsive padding, `flex-wrap`, and `min-w-0`/`break-words` overflow protection across header actions, filter tabs, alert rows, and focus-topic suggestions.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+### `L3-95` — Resume Diagnostic Logs Data Guards, Error Safety & Accessibility (`ResumeDiagnosticLogs.tsx`)
+- **Files Modified**: `src/components/ResumeDiagnosticLogs.tsx`
+- **What Changed**: Filtered out malformed log entries and added safe fallbacks for blank stages, levels, timestamps, messages, and details both in display and copied trace output; wrapped `onClear` in `try/catch` with timed `sr-only` status announcements (`aria-atomic="true"`) alongside clipboard feedback; upgraded the section landmark to `aria-labelledby` and log rows to semantic `<ul>`/`<li>` markup; and added responsive padding, `flex-wrap`, and `min-w-0`/`break-words` overflow protection across filter tabs, action buttons, and log headers.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
 
 
 

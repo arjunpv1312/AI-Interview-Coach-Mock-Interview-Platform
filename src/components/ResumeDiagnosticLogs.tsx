@@ -45,13 +45,20 @@ export function ResumeDiagnosticLogs({
   const [expanded, setExpanded] = useState(true);
   const [filterMode, setFilterMode] = useState<LogFilterMode>('all');
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle');
+  const [actionNotice, setActionNotice] = useState('');
   const scrollRef = useRef<HTMLDivElement>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
   const copyRequestIdRef = useRef(0);
   const isMountedRef = useRef(true);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  const safeLogs = Array.isArray(logs) ? logs : [];
+  const safeLogs = Array.isArray(logs)
+    ? logs.filter(
+        (entry): entry is DiagnosticLogEntry =>
+          Boolean(entry && typeof entry === 'object')
+      )
+    : [];
   const issueLogs = safeLogs.filter(
     (entry) => entry.level === 'error' || entry.level === 'warn'
   );
@@ -75,6 +82,13 @@ export function ResumeDiagnosticLogs({
     }
   };
 
+  const clearNoticeTimer = () => {
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+  };
+
   const resetCopyState = () => {
     copyRequestIdRef.current += 1;
     clearCopyTimer();
@@ -87,6 +101,7 @@ export function ResumeDiagnosticLogs({
       isMountedRef.current = false;
       copyRequestIdRef.current += 1;
       clearCopyTimer();
+      clearNoticeTimer();
     };
   }, []);
 
@@ -112,21 +127,46 @@ export function ResumeDiagnosticLogs({
   const handleClear = () => {
     if (parsing) return;
     resetCopyState();
+    clearNoticeTimer();
     setFilterMode('all');
-    onClear();
+    try {
+      onClear();
+      setActionNotice('Diagnostic logs cleared.');
+    } catch {
+      setActionNotice('Could not clear diagnostic logs.');
+    }
+    noticeTimerRef.current = window.setTimeout(() => {
+      noticeTimerRef.current = null;
+      if (isMountedRef.current) {
+        setActionNotice('');
+      }
+    }, 2200);
   };
 
   const handleCopy = async () => {
     if (visibleLogs.length === 0) return;
     const text = visibleLogs
       .map((l) => {
-        const level = typeof l.level === 'string' ? l.level.toUpperCase() : 'INFO';
-        const timestamp = typeof l.timestamp === 'string' ? l.timestamp : '';
-        const stage = typeof l.stage === 'string' ? l.stage : '';
-        const message = typeof l.message === 'string' ? l.message : '';
+        const level =
+          typeof l.level === 'string' && l.level.trim()
+            ? l.level.trim().toUpperCase()
+            : 'INFO';
+        const timestamp =
+          typeof l.timestamp === 'string' ? l.timestamp.trim() : '';
+        const stage = typeof l.stage === 'string' ? l.stage.trim() : '';
+        const message = typeof l.message === 'string' ? l.message.trim() : '';
         const detail =
-          typeof l.detail === 'string' && l.detail ? ` — ${l.detail}` : '';
-        return `[${timestamp}] [${level}] [${stage}] ${message}${detail}`;
+          typeof l.detail === 'string' && l.detail.trim()
+            ? ` — ${l.detail.trim()}`
+            : '';
+        const prefix = [
+          timestamp ? `[${timestamp}]` : '',
+          `[${level}]`,
+          stage ? `[${stage}]` : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        return `${prefix} ${message}${detail}`.trim();
       })
       .join('\n');
 
@@ -193,35 +233,40 @@ export function ResumeDiagnosticLogs({
   };
 
   const panelId = `${baseId}-panel`;
+  const headingId = `${baseId}-heading`;
   const feedId = `${baseId}-feed`;
   const allTabId = `${baseId}-tab-all`;
   const issuesTabId = `${baseId}-tab-issues`;
   const activeTabId = filterMode === 'issues' ? issuesTabId : allTabId;
 
-  const copyAnnouncement =
-    copyState === 'copied'
+  const statusAnnouncement =
+    actionNotice ||
+    (copyState === 'copied'
       ? 'Diagnostic trace copied to clipboard.'
       : copyState === 'error'
         ? 'Could not copy diagnostic trace.'
-        : '';
+        : '');
 
   return (
     <section
-      aria-label="Resume upload diagnostic logs"
-      className="amoled-surface rounded-2xl p-6 space-y-4"
+      aria-labelledby={headingId}
+      className="amoled-surface rounded-2xl p-5 sm:p-6 space-y-4 min-w-0"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
           <Terminal
             size={18}
             aria-hidden="true"
             className="text-violet-700 dark:text-violet-400 shrink-0"
           />
-          <div>
-            <h2 className="text-base font-bold text-[#140f1f] dark:text-white">
+          <div className="min-w-0">
+            <h2
+              id={headingId}
+              className="text-base font-bold text-[#140f1f] dark:text-white break-words"
+            >
               Upload Diagnostic Logs
             </h2>
-            <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] tabular-nums mt-0.5">
+            <p className="text-xs text-[#5a5170] dark:text-[#a69cbe] tabular-nums mt-0.5 break-words">
               Status: {statusLabel} · {safeLogs.length} Event
               {safeLogs.length === 1 ? '' : 's'}
               {issueLogs.length > 0
@@ -247,9 +292,9 @@ export function ResumeDiagnosticLogs({
         </button>
       </div>
 
-      <span className="sr-only" role="status" aria-live="polite">
-        {copyAnnouncement}
-      </span>
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {statusAnnouncement}
+      </div>
 
       {expanded && (
         <div id={panelId} className="space-y-4">
@@ -259,7 +304,7 @@ export function ResumeDiagnosticLogs({
                 role="tablist"
                 aria-label="Filter diagnostic logs"
                 onKeyDown={handleTabKeyDown}
-                className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#f3effb] dark:bg-[#120b1f] border border-[#e4ddf5] dark:border-[#26193f]"
+                className="inline-flex flex-wrap max-w-full items-center gap-1 p-1 rounded-lg bg-[#f3effb] dark:bg-[#120b1f] border border-[#e4ddf5] dark:border-[#26193f]"
               >
                 <button
                   ref={(el) => {
@@ -301,7 +346,7 @@ export function ResumeDiagnosticLogs({
                 </button>
               </div>
 
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
                   onClick={handleCopy}
@@ -344,65 +389,86 @@ export function ResumeDiagnosticLogs({
             className="max-h-60 overflow-y-auto rounded-xl bg-white dark:bg-black/80 border border-[#e4ddf5] dark:border-[#26193f] divide-y divide-[#e4ddf5]/70 dark:divide-[#26193f]/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
           >
             {visibleLogs.length === 0 ? (
-              <div className="p-4 text-xs text-[#5a5170] dark:text-[#a69cbe] leading-relaxed">
+              <div className="p-4 text-xs text-[#5a5170] dark:text-[#a69cbe] leading-relaxed break-words">
                 {safeLogs.length === 0
                   ? 'No upload events yet. Upload a PDF, DOCX, or TXT file above to inspect validation, signature checks, timing, and error traces.'
                   : 'No warnings or errors recorded in the current upload trace.'}
               </div>
             ) : (
-              visibleLogs.map((entry) => (
-                <div
-                  key={entry.id}
-                  className="px-3.5 py-2.5 text-xs space-y-1"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      {entry.level === 'error' ? (
-                        <AlertCircle
-                          size={13}
-                          aria-hidden="true"
-                          className="text-rose-600 dark:text-rose-400 shrink-0"
-                        />
-                      ) : entry.level === 'warn' ? (
-                        <AlertTriangle
-                          size={13}
-                          aria-hidden="true"
-                          className="text-amber-600 dark:text-amber-400 shrink-0"
-                        />
-                      ) : entry.level === 'success' ? (
-                        <CheckCircle2
-                          size={13}
-                          aria-hidden="true"
-                          className="text-emerald-600 dark:text-emerald-400 shrink-0"
-                        />
-                      ) : (
-                        <Terminal
-                          size={13}
-                          aria-hidden="true"
-                          className="text-violet-700 dark:text-violet-400 shrink-0"
-                        />
+              <ul className="divide-y divide-[#e4ddf5]/70 dark:divide-[#26193f]/70">
+                {visibleLogs.map((entry, idx) => {
+                  const stageText =
+                    typeof entry.stage === 'string' && entry.stage.trim()
+                      ? entry.stage.trim()
+                      : 'EVENT';
+                  const levelText =
+                    typeof entry.level === 'string' && entry.level.trim()
+                      ? entry.level.trim().toUpperCase()
+                      : 'INFO';
+                  const timestampText =
+                    typeof entry.timestamp === 'string'
+                      ? entry.timestamp.trim()
+                      : '';
+                  const messageText =
+                    typeof entry.message === 'string' ? entry.message.trim() : '';
+                  const detailText =
+                    typeof entry.detail === 'string' ? entry.detail.trim() : '';
+                  return (
+                    <li
+                      key={entry.id || `${idx}-${stageText}`}
+                      className="px-3.5 py-2.5 text-xs space-y-1 min-w-0"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          {entry.level === 'error' ? (
+                            <AlertCircle
+                              size={13}
+                              aria-hidden="true"
+                              className="text-rose-600 dark:text-rose-400 shrink-0"
+                            />
+                          ) : entry.level === 'warn' ? (
+                            <AlertTriangle
+                              size={13}
+                              aria-hidden="true"
+                              className="text-amber-600 dark:text-amber-400 shrink-0"
+                            />
+                          ) : entry.level === 'success' ? (
+                            <CheckCircle2
+                              size={13}
+                              aria-hidden="true"
+                              className="text-emerald-600 dark:text-emerald-400 shrink-0"
+                            />
+                          ) : (
+                            <Terminal
+                              size={13}
+                              aria-hidden="true"
+                              className="text-violet-700 dark:text-violet-400 shrink-0"
+                            />
+                          )}
+                          <span className="font-mono font-semibold text-[#140f1f] dark:text-white truncate">
+                            {stageText}
+                          </span>
+                        </div>
+                        <span className="font-mono text-[11px] text-[#5a5170] dark:text-[#a69cbe] tabular-nums shrink-0">
+                          {timestampText
+                            ? `${levelText} · ${timestampText}`
+                            : levelText}
+                        </span>
+                      </div>
+                      {messageText && (
+                        <p className="text-[#362f47] dark:text-[#d8d0ea] leading-relaxed break-words">
+                          {messageText}
+                        </p>
                       )}
-                      <span className="font-mono font-semibold text-[#140f1f] dark:text-white truncate">
-                        {entry.stage}
-                      </span>
-                    </div>
-                    <span className="font-mono text-[11px] text-[#5a5170] dark:text-[#a69cbe] tabular-nums shrink-0">
-                      {(typeof entry.level === 'string'
-                        ? entry.level.toUpperCase()
-                        : 'INFO')}{' '}
-                      · {entry.timestamp}
-                    </span>
-                  </div>
-                  <p className="text-[#362f47] dark:text-[#d8d0ea] leading-relaxed">
-                    {entry.message}
-                  </p>
-                  {entry.detail && (
-                    <p className="font-mono text-[11px] text-[#5a5170] dark:text-[#a69cbe] break-words">
-                      {entry.detail}
-                    </p>
-                  )}
-                </div>
-              ))
+                      {detailText && (
+                        <p className="font-mono text-[11px] text-[#5a5170] dark:text-[#a69cbe] break-words">
+                          {detailText}
+                        </p>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
             )}
           </div>
 
