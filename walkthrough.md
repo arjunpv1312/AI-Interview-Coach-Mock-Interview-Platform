@@ -524,6 +524,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/ResumeDiagnosticLogs.tsx`
 - **What Changed**: Filtered out malformed log entries and added safe fallbacks for blank stages, levels, timestamps, messages, and details both in display and copied trace output; wrapped `onClear` in `try/catch` with timed `sr-only` status announcements (`aria-atomic="true"`) alongside clipboard feedback; upgraded the section landmark to `aria-labelledby` and log rows to semantic `<ul>`/`<li>` markup; and added responsive padding, `flex-wrap`, and `min-w-0`/`break-words` overflow protection across filter tabs, action buttons, and log headers.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+### `L3-96` — Live Interview View Data Guards, Error Safety & Accessibility (`LiveInterviewView.tsx`)
+- **Files Modified**: `src/components/LiveInterviewView.tsx`
+- **What Changed**: Added safe fallbacks for company, role, resume file name, archetype label, history arrays, and formatted timer seconds; sanitized camera enumeration and webcam error logs to avoid leaking raw error details; wrapped `onComplete` and `onCancel` callbacks in `try/catch` (`safeComplete`/`safeCancel`) with recoverable inline notices; upgraded the container to `<section aria-labelledby>` with a single semantic `<h1>` heading and unique `useId` ID; added a discrete `sr-only` `role="status"` announcer (`aria-atomic="true"`) for 5-minute and 1-minute timer warnings plus studio control toggles (kept pure outside React state updaters); and added `flex-wrap` and `min-w-0`/`break-words`/`break-all` overflow protection across the header bar, resume label, action buttons, and alert banner.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
 
 
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useId, useRef, useCallback } from 'react';
 import { ChatMessage, InterviewConfig } from '../types';
 import {
   getCompanyPlaybook,
@@ -79,6 +79,7 @@ export function LiveInterviewView({
   onCancel,
 }: LiveInterviewViewProps) {
   const prefersReducedMotion = useReducedMotion();
+  const headingId = useId();
   const playbook = getCompanyPlaybook(config.company);
   const calibration = getLevelCalibration(config.experience, config.difficulty);
   const silencePatienceMs =
@@ -108,6 +109,7 @@ export function LiveInterviewView({
   const [webcamError, setWebcamError] = useState(false);
   const [webcamErrorMessage, setWebcamErrorMessage] = useState('');
   const [micNotice, setMicNotice] = useState<string | null>(null);
+  const [liveAnnouncement, setLiveAnnouncement] = useState('');
 
   // Session Control Toggles
   const [isMicOn, setIsMicOn] = useState(true);
@@ -139,6 +141,8 @@ export function LiveInterviewView({
   const cameraEnabledRef = useRef(true);
   const isUnmountedRef = useRef(false);
   const hasTerminatedRef = useRef(false);
+  const announcedFiveMinRef = useRef(false);
+  const announcedOneMinRef = useRef(false);
 
   const stopRecognition = useCallback(() => {
     const rec = recognitionRef.current;
@@ -305,8 +309,10 @@ export function LiveInterviewView({
           return videoDevices[0].deviceId;
         });
       }
-    } catch (err) {
-      console.warn('[LiveInterview] Error enumerating camera devices:', err);
+    } catch (err: unknown) {
+      console.warn('[LiveInterview] Error enumerating camera devices:', {
+        name: err instanceof Error ? err.name : 'UnknownError',
+      });
     }
   }, []);
 
@@ -325,7 +331,12 @@ export function LiveInterviewView({
   }, [cameraEnabled, stopWebcamStream]);
 
   const handleWebcamError = (err: string | DOMException) => {
-    console.warn('[LiveInterview] Webcam error:', err);
+    console.warn('[LiveInterview] Webcam error:', {
+      name:
+        typeof err === 'string'
+          ? 'MediaError'
+          : err?.name || 'UnknownMediaError',
+    });
     stopWebcamStream();
     setWebcamError(true);
     const msg =
@@ -602,6 +613,43 @@ export function LiveInterviewView({
   }, [abortActiveRequests, stopRecognition, stopSpeech, stopWebcamStream]);
 
   useEffect(() => {
+    if (openingError || hasTerminatedRef.current) return;
+    if (timeLeft <= 300 && timeLeft > 60 && !announcedFiveMinRef.current) {
+      announcedFiveMinRef.current = true;
+      setLiveAnnouncement('Five minutes remaining in the interview.');
+    } else if (timeLeft <= 60 && timeLeft > 0 && !announcedOneMinRef.current) {
+      announcedOneMinRef.current = true;
+      setLiveAnnouncement('One minute remaining in the interview.');
+    }
+  }, [openingError, timeLeft]);
+
+  const safeComplete = useCallback(
+    (
+      nextHistory: ChatMessage[],
+      tierMeta: { baseTier: number; finalTier: number; peakTier: number }
+    ) => {
+      try {
+        onComplete(nextHistory, tierMeta);
+      } catch {
+        hasTerminatedRef.current = false;
+        setMicNotice(
+          'Could not finish and evaluate this session. Please try again.'
+        );
+      }
+    },
+    [onComplete]
+  );
+
+  const safeCancel = useCallback(() => {
+    try {
+      onCancel();
+    } catch {
+      hasTerminatedRef.current = false;
+      setMicNotice('Could not discard this session. Please try again.');
+    }
+  }, [onCancel]);
+
+  useEffect(() => {
     if (
       timeLeft === 0 &&
       !openingError &&
@@ -609,7 +657,11 @@ export function LiveInterviewView({
       !hasTerminatedRef.current
     ) {
       cleanupBeforeExit();
-      onComplete(history, { baseTier, finalTier: activeTier, peakTier });
+      safeComplete(Array.isArray(history) ? history : [], {
+        baseTier,
+        finalTier: activeTier,
+        peakTier,
+      });
     }
   }, [
     activeTier,
@@ -617,15 +669,19 @@ export function LiveInterviewView({
     cleanupBeforeExit,
     history,
     isThinking,
-    onComplete,
     openingError,
     peakTier,
+    safeComplete,
     timeLeft,
   ]);
 
   const formatTime = (seconds: number) => {
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
+    const safeSeconds =
+      typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0
+        ? Math.floor(seconds)
+        : 0;
+    const mins = Math.floor(safeSeconds / 60);
+    const secs = safeSeconds % 60;
     return `${mins}:${secs.toString().padStart(2, '0')}`;
   };
 
@@ -660,8 +716,25 @@ export function LiveInterviewView({
     }
   };
 
+  const safeHistory = Array.isArray(history) ? history : [];
+  const safeCompany =
+    typeof config.company === 'string' && config.company.trim()
+      ? config.company.trim()
+      : 'Target Company';
+  const safeRole =
+    typeof config.role === 'string' && config.role.trim()
+      ? config.role.trim()
+      : 'Interview Role';
   const resume = config.resumeProfile;
-  const latestInterviewerMessage = [...history]
+  const safeResumeFileName =
+    typeof resume?.fileName === 'string' && resume.fileName.trim()
+      ? resume.fileName.trim()
+      : 'Uploaded Resume';
+  const safeArchetypeLabel =
+    typeof playbook?.archetype === 'string' && playbook.archetype.trim()
+      ? playbook.archetype.split('·')[0].trim() || 'Adaptive'
+      : 'Adaptive';
+  const latestInterviewerMessage = [...safeHistory]
     .reverse()
     .find((msg) => msg.role === 'interviewer');
 
@@ -672,10 +745,17 @@ export function LiveInterviewView({
   );
 
   return (
-    <div className="w-full max-w-7xl mx-auto min-h-[calc(100vh-2rem)] flex flex-col gap-5 pb-6">
+    <section
+      aria-labelledby={headingId}
+      className="w-full max-w-7xl mx-auto min-h-[calc(100vh-2rem)] flex flex-col gap-5 pb-6 min-w-0"
+    >
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {liveAnnouncement}
+      </div>
+
       {/* Top Studio Header Bar */}
-      <div className="amoled-surface rounded-2xl p-4 sm:px-6 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
-        <div className="flex items-center gap-4 min-w-0">
+      <div className="amoled-surface rounded-2xl p-4 sm:px-6 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 min-w-0">
+        <div className="flex items-start sm:items-center gap-4 min-w-0 w-full lg:w-auto">
           <div
             aria-hidden="true"
             className="w-11 h-11 rounded-xl bg-violet-100 dark:bg-violet-600/20 border border-violet-300 dark:border-violet-500/35 flex items-center justify-center shrink-0"
@@ -687,10 +767,13 @@ export function LiveInterviewView({
             />
           </div>
           <div className="min-w-0">
-            <h2 className="text-lg font-bold text-[#140f1f] dark:text-white tracking-tight truncate">
-              {config.company} · {config.role}
-            </h2>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-[#5a5170] dark:text-[#a69cbe] mt-0.5">
+            <h1
+              id={headingId}
+              className="text-lg font-bold text-[#140f1f] dark:text-white tracking-tight break-words"
+            >
+              {safeCompany} · {safeRole}
+            </h1>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#5a5170] dark:text-[#a69cbe] mt-0.5 min-w-0">
               <span>{config.type}</span>
               <span aria-hidden="true">·</span>
               <span>
@@ -710,8 +793,8 @@ export function LiveInterviewView({
               {resume && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="text-purple-700 dark:text-purple-400 font-medium">
-                    Resume Active ({resume.fileName})
+                  <span className="text-purple-700 dark:text-purple-400 font-medium break-all sm:break-words min-w-0">
+                    Resume Active ({safeResumeFileName})
                   </span>
                 </>
               )}
@@ -719,12 +802,12 @@ export function LiveInterviewView({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto justify-between lg:justify-end shrink-0">
+        <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto justify-between lg:justify-end min-w-0">
           <div
             role="timer"
             aria-live="off"
             aria-label={`Time remaining: ${formatTime(timeLeft)}`}
-            className="flex items-center gap-2 bg-white dark:bg-black px-3.5 py-2 rounded-xl border border-[#e4ddf5] dark:border-[#26193f]"
+            className="flex items-center gap-2 bg-white dark:bg-black px-3.5 py-2 rounded-xl border border-[#e4ddf5] dark:border-[#26193f] shrink-0"
           >
             <Clock
               size={15}
@@ -742,13 +825,13 @@ export function LiveInterviewView({
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => {
                 if (hasTerminatedRef.current) return;
                 cleanupBeforeExit();
-                onCancel();
+                safeCancel();
               }}
               className="px-3.5 py-2 rounded-xl text-xs font-semibold text-[#5a5170] dark:text-[#a69cbe] hover:text-[#140f1f] dark:hover:text-white border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
             >
@@ -759,7 +842,7 @@ export function LiveInterviewView({
               onClick={() => {
                 if (hasTerminatedRef.current) return;
                 cleanupBeforeExit();
-                onComplete(history, {
+                safeComplete(safeHistory, {
                   baseTier,
                   finalTier: activeTier,
                   peakTier,
@@ -798,9 +881,11 @@ export function LiveInterviewView({
             initial={prefersReducedMotion ? false : { opacity: 0, y: -8 }}
             animate={{ opacity: 1, y: 0 }}
             exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -8 }}
-            className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-700 dark:text-rose-300 flex items-center justify-between gap-3 text-xs font-medium"
+            className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-700 dark:text-rose-300 flex flex-wrap items-center justify-between gap-3 text-xs font-medium min-w-0"
           >
-            <span className="flex-1 text-center">{errorToast || micNotice}</span>
+            <span className="flex-1 min-w-0 break-words text-left sm:text-center">
+              {errorToast || micNotice}
+            </span>
             {!errorToast && micNotice && (
               <button
                 type="button"
@@ -862,7 +947,11 @@ export function LiveInterviewView({
           }}
           onToggleMic={() => {
             setMicNotice(null);
-            setIsMicOn((prev) => !prev);
+            const next = !isMicOn;
+            setIsMicOn(next);
+            setLiveAnnouncement(
+              next ? 'Microphone enabled.' : 'Microphone muted.'
+            );
           }}
           onRequestHint={handleStuck}
           onSubmitAnswer={() => submitCandidateInteraction()}
@@ -881,24 +970,60 @@ export function LiveInterviewView({
           strictMode={strictMode}
           hasResume={Boolean(resume)}
           showResumeDrawer={showResumeDrawer}
-          archetypeLabel={playbook.archetype.split('·')[0].trim()}
+          archetypeLabel={safeArchetypeLabel}
           onScratchpadModeChange={setScratchpadMode}
           onScratchpadTextChange={(value) =>
             setScratchpadText(clampLiveScratchpad(value))
           }
           onScratchpadKeyDown={handleScratchpadKeyDown}
           onToggleAttachScratchpad={setAttachScratchpad}
-          onToggleVoiceEnabled={() => setVoiceEnabled((v) => !v)}
-          onToggleVoiceGender={() =>
-            setVoiceGender((g) => (g === 'female' ? 'male' : 'female'))
-          }
-          onToggleAutoSubmit={() => setAutoSubmitEnabled((v) => !v)}
-          onToggleCamera={() => setCameraEnabled((v) => !v)}
-          onToggleTranscript={() => setShowTranscript((v) => !v)}
-          onToggleStrictMode={() => setStrictMode((v) => !v)}
-          onToggleResumeDrawer={() => setShowResumeDrawer((v) => !v)}
+          onToggleVoiceEnabled={() => {
+            const next = !voiceEnabled;
+            setVoiceEnabled(next);
+            setLiveAnnouncement(
+              next ? 'Interviewer voice enabled.' : 'Interviewer voice muted.'
+            );
+          }}
+          onToggleVoiceGender={() => {
+            const next = voiceGender === 'female' ? 'male' : 'female';
+            setVoiceGender(next);
+            setLiveAnnouncement(`Switched interviewer voice to ${next}.`);
+          }}
+          onToggleAutoSubmit={() => {
+            const next = !autoSubmitEnabled;
+            setAutoSubmitEnabled(next);
+            setLiveAnnouncement(
+              next ? 'Auto-submit enabled.' : 'Auto-submit paused.'
+            );
+          }}
+          onToggleCamera={() => {
+            const next = !cameraEnabled;
+            setCameraEnabled(next);
+            setLiveAnnouncement(next ? 'Camera enabled.' : 'Camera turned off.');
+          }}
+          onToggleTranscript={() => {
+            const next = !showTranscript;
+            setShowTranscript(next);
+            setLiveAnnouncement(
+              next ? 'Transcript shown.' : 'Transcript hidden.'
+            );
+          }}
+          onToggleStrictMode={() => {
+            const next = !strictMode;
+            setStrictMode(next);
+            setLiveAnnouncement(
+              next ? 'Strict mode enabled.' : 'Strict mode disabled.'
+            );
+          }}
+          onToggleResumeDrawer={() => {
+            const next = !showResumeDrawer;
+            setShowResumeDrawer(next);
+            setLiveAnnouncement(
+              next ? 'Resume drawer opened.' : 'Resume drawer closed.'
+            );
+          }}
         />
       </div>
-    </div>
+    </section>
   );
 }
