@@ -512,6 +512,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/DashboardView.tsx`
 - **What Changed**: Guarded resume file/candidate names, recommended drill metadata, score history arrays, tooltip numeric values, and non-blank company counts with safe fallbacks; fixed singular/plural grammar for resume skill and project counts; replaced the hardcoded chart gradient ID with a unique `useId`-derived identifier; upgraded the container and major dashboard cards (Recommended Drill, Competency Breakdown, Score Progression, Focused Prep Tools, Interview Strategy Tips, and Interview Schedule) to semantic `<section aria-labelledby>` landmarks with unique `useId` IDs; added `flex-wrap`, `min-w-0`/`break-words`/`break-all`, and responsive padding across cards and headers; and added consistent `focus-visible` rings across all dashboard buttons and quick-action shortcuts.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+### `L3-93` — Auth View Unique IDs, Dismissible Banners & Accessibility (`AuthView.tsx`)
+- **Files Modified**: `src/components/AuthView.tsx`
+- **What Changed**: Replaced hardcoded form, password-strength, and mismatch IDs with `useId`-generated identifiers; ensured a single semantic `<h1>` heading across both mobile and desktop viewports inside a `<section aria-labelledby>` form landmark; removed the conflicting `aria-live="polite"` wrapper around `role="alert"` and `role="status"` banners; added dismiss buttons to error and status banners plus a discrete `sr-only` `role="status"` announcer for mode switches; added `maxLength` bounds on email (`254`) and password (`256`) inputs; and added responsive stacking for quick-start profile buttons (`grid-cols-1 sm:grid-cols-2`), tighter mobile card padding, `flex-wrap`, and `min-w-0`/`break-words` overflow protection.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
 
 
 

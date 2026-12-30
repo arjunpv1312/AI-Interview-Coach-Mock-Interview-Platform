@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { ColorMode, User } from '../types';
 import { Logo } from './Logo';
 import {
@@ -26,6 +26,7 @@ import {
   Lock,
   Sun,
   Moon,
+  X,
 } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
@@ -68,6 +69,14 @@ export function AuthView({
   const [storageWarning, setStorageWarning] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [liveAnnouncement, setLiveAnnouncement] = useState('');
+  const formHeadingId = useId();
+  const fullNameId = useId();
+  const emailId = useId();
+  const passwordId = useId();
+  const passwordStrengthId = useId();
+  const confirmPasswordId = useId();
+  const confirmMismatchId = useId();
   const forgotTimerRef = useRef<number | null>(null);
   const activeTimersRef = useRef<Set<number>>(new Set());
   const isSubmittingRef = useRef(false);
@@ -342,6 +351,9 @@ export function AuthView({
 
   return (
     <div className="min-h-screen bg-white text-[#140f1f] dark:bg-black dark:text-[#f5f3ff] flex flex-col lg:flex-row relative overflow-hidden">
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {liveAnnouncement}
+      </div>
       <div className="fixed inset-0 pointer-events-none">
         <div className="absolute -top-40 -left-40 w-[520px] h-[520px] rounded-full bg-violet-500/12 dark:bg-violet-600/16 blur-[140px]" />
         <div className="absolute bottom-0 right-0 w-[480px] h-[480px] rounded-full bg-purple-400/10 dark:bg-purple-500/12 blur-[150px]" />
@@ -416,9 +428,9 @@ export function AuthView({
             <p className="text-sm font-semibold text-violet-700 dark:text-violet-400">
               Zero-Knowledge Resume-Grounded Studio
             </p>
-            <h1 className="text-4xl xl:text-5xl font-extrabold tracking-tight text-[#140f1f] dark:text-white leading-[1.12] [text-wrap:balance]">
+            <p className="text-4xl xl:text-5xl font-extrabold tracking-tight text-[#140f1f] dark:text-white leading-[1.12] [text-wrap:balance]">
               Practice with questions pulled straight from your resume.
-            </h1>
+            </p>
             <p className="text-[#5a5170] dark:text-[#a69cbe] text-base leading-relaxed">
               Upload your PDF, DOCX, or TXT resume with zero server retention.
               All profile records, resumes, and interview transcripts stay
@@ -543,19 +555,20 @@ export function AuthView({
       </div>
 
       {/* Right Auth Form Column */}
-      <div className="flex-1 relative z-10 flex items-center justify-center p-6 sm:p-10">
-        <motion.div
+      <div className="flex-1 relative z-10 flex items-center justify-center p-4 sm:p-10 min-w-0">
+        <motion.section
+          aria-labelledby={formHeadingId}
           initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
-          className="w-full max-w-md space-y-6 bg-[#faf8ff] dark:bg-[#08050f]/95 border border-[#e4ddf5] dark:border-[#26193f] rounded-2xl p-7 sm:p-8 shadow-2xl"
+          className="w-full max-w-md space-y-6 bg-[#faf8ff] dark:bg-[#08050f]/95 border border-[#e4ddf5] dark:border-[#26193f] rounded-2xl p-5 sm:p-8 shadow-2xl min-w-0"
         >
-          <div className="flex items-center justify-between lg:hidden mb-2">
-            <div className="flex items-center gap-2.5">
-              <div className="w-10 h-10 rounded-xl border border-violet-300 dark:border-violet-500/35 overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 lg:hidden mb-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-10 h-10 rounded-xl border border-violet-300 dark:border-violet-500/35 overflow-hidden shrink-0">
                 <Logo />
               </div>
-              <span className="font-bold text-base text-[#140f1f] dark:text-white">
+              <span className="font-bold text-base text-[#140f1f] dark:text-white truncate">
                 InterviewCoach
               </span>
             </div>
@@ -567,7 +580,7 @@ export function AuthView({
                   ? 'Switch to White Light Mode'
                   : 'Switch to Black Dark Mode'
               }
-              className="px-3 py-1.5 rounded-lg border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black text-xs font-semibold text-[#362f47] dark:text-[#d8d0ea] hover:border-violet-500 flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+              className="px-3 py-1.5 rounded-lg border border-[#e4ddf5] dark:border-[#26193f] bg-white dark:bg-black text-xs font-semibold text-[#362f47] dark:text-[#d8d0ea] hover:border-violet-500 flex items-center gap-1.5 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
             >
               {colorMode === 'dark' ? (
                 <Sun size={14} aria-hidden="true" />
@@ -578,15 +591,18 @@ export function AuthView({
             </button>
           </div>
 
-          <div className="space-y-2">
-            <h2 className="text-2xl font-bold tracking-tight text-[#140f1f] dark:text-white">
+          <div className="space-y-2 min-w-0">
+            <h1
+              id={formHeadingId}
+              className="text-2xl font-bold tracking-tight text-[#140f1f] dark:text-white break-words"
+            >
               {isForgotPassword
                 ? 'Local Vault Recovery'
                 : isLogin
                   ? 'Sign in to your encrypted studio'
                   : 'Create your encrypted account'}
-            </h2>
-            <p className="text-sm text-[#5a5170] dark:text-[#a69cbe]">
+            </h1>
+            <p className="text-sm text-[#5a5170] dark:text-[#a69cbe] break-words">
               {isForgotPassword
                 ? 'Vault data is stored locally in your browser with no remote password server.'
                 : isLogin
@@ -598,29 +614,33 @@ export function AuthView({
           {storageWarning && (
             <div
               role="alert"
-              className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-800 dark:text-amber-300 text-xs flex items-start gap-2.5"
+              className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-800 dark:text-amber-300 text-xs flex items-start gap-2.5 min-w-0"
             >
               <AlertCircle
                 size={15}
                 aria-hidden="true"
                 className="shrink-0 mt-0.5"
               />
-              <span className="leading-relaxed">{storageWarning}</span>
+              <span className="leading-relaxed min-w-0 break-words">
+                {storageWarning}
+              </span>
             </div>
           )}
 
           {lockNotice && (
             <div
               role="status"
-              className="p-3.5 rounded-xl bg-violet-600/10 border border-violet-500/40 text-violet-900 dark:text-violet-200 text-xs flex items-start justify-between gap-3"
+              className="p-3.5 rounded-xl bg-violet-600/10 border border-violet-500/40 text-violet-900 dark:text-violet-200 text-xs flex items-start justify-between gap-3 min-w-0"
             >
-              <div className="flex items-start gap-2.5">
+              <div className="flex items-start gap-2.5 min-w-0">
                 <Lock
                   size={15}
                   aria-hidden="true"
                   className="text-violet-700 dark:text-violet-400 shrink-0 mt-0.5"
                 />
-                <span className="leading-relaxed">{lockNotice}</span>
+                <span className="leading-relaxed min-w-0 break-words">
+                  {lockNotice}
+                </span>
               </div>
               {onDismissLockNotice && (
                 <button
@@ -661,7 +681,7 @@ export function AuthView({
                 )}
               </button>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <button
                   type="button"
                   onClick={() => handleFederatedQuickConnect('google')}
@@ -726,24 +746,57 @@ export function AuthView({
             </div>
           )}
 
-          <div aria-live="polite" className="space-y-3">
+          <div className="space-y-3">
             {error && (
               <div
                 role="alert"
-                className="p-3.5 bg-rose-500/10 border border-rose-500/40 rounded-xl flex items-center gap-2.5 text-rose-700 dark:text-rose-300 text-xs font-medium"
+                className="p-3.5 bg-rose-500/10 border border-rose-500/40 rounded-xl flex items-start justify-between gap-2.5 text-rose-700 dark:text-rose-300 text-xs font-medium min-w-0"
               >
-                <AlertCircle size={16} aria-hidden="true" className="shrink-0" />
-                <p>{error}</p>
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <AlertCircle
+                    size={16}
+                    aria-hidden="true"
+                    className="shrink-0 mt-0.5"
+                  />
+                  <p className="min-w-0 break-words leading-relaxed">{error}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setError('')}
+                  aria-label="Dismiss error message"
+                  className="p-1 rounded-md hover:bg-rose-500/15 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+                >
+                  <X size={14} aria-hidden="true" />
+                </button>
               </div>
             )}
 
             {success && (
               <div
                 role="status"
-                className="p-3.5 bg-emerald-500/10 border border-emerald-500/40 rounded-xl flex items-center gap-2.5 text-emerald-700 dark:text-emerald-300 text-xs font-medium"
+                className="p-3.5 bg-emerald-500/10 border border-emerald-500/40 rounded-xl flex items-start justify-between gap-2.5 text-emerald-700 dark:text-emerald-300 text-xs font-medium min-w-0"
               >
-                <CheckCircle2 size={16} aria-hidden="true" className="shrink-0" />
-                <p>{success}</p>
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <CheckCircle2
+                    size={16}
+                    aria-hidden="true"
+                    className="shrink-0 mt-0.5"
+                  />
+                  <p className="min-w-0 break-words leading-relaxed">
+                    {success}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearForgotTimer();
+                    setSuccess('');
+                  }}
+                  aria-label="Dismiss status message"
+                  className="p-1 rounded-md hover:bg-emerald-500/15 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                >
+                  <X size={14} aria-hidden="true" />
+                </button>
               </div>
             )}
           </div>
@@ -756,13 +809,13 @@ export function AuthView({
             {!isLogin && !isForgotPassword && (
               <div>
                 <label
-                  htmlFor="auth-fullname"
+                  htmlFor={fullNameId}
                   className="block text-xs font-medium text-[#362f47] dark:text-[#d8d0ea] mb-1.5"
                 >
                   Full Name
                 </label>
                 <input
-                  id="auth-fullname"
+                  id={fullNameId}
                   type="text"
                   autoComplete="name"
                   maxLength={80}
@@ -777,15 +830,16 @@ export function AuthView({
 
             <div>
               <label
-                htmlFor="auth-email"
+                htmlFor={emailId}
                 className="block text-xs font-medium text-[#362f47] dark:text-[#d8d0ea] mb-1.5"
               >
                 Email Address
               </label>
               <input
-                id="auth-email"
+                id={emailId}
                 type="email"
                 autoComplete="email"
+                maxLength={254}
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -796,9 +850,9 @@ export function AuthView({
 
             {!isForgotPassword && !(passwordlessDemo && isLogin) && (
               <div className="space-y-2">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <label
-                    htmlFor="auth-password"
+                    htmlFor={passwordId}
                     className="block text-xs font-medium text-[#362f47] dark:text-[#d8d0ea]"
                   >
                     Password
@@ -814,6 +868,7 @@ export function AuthView({
                         setShowConfirmPassword(false);
                         setError('');
                         setSuccess('');
+                        setLiveAnnouncement('Opened local vault recovery view.');
                       }}
                       className="rounded px-1 text-xs text-violet-700 dark:text-violet-400 hover:text-violet-600 dark:hover:text-violet-300 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                     >
@@ -823,14 +878,15 @@ export function AuthView({
                 </div>
                 <div className="relative">
                   <input
-                    id="auth-password"
+                    id={passwordId}
                     type={showPassword ? 'text' : 'password'}
                     autoComplete={isLogin ? 'current-password' : 'new-password'}
                     required={!passwordlessDemo}
                     minLength={MIN_PASSWORD_LENGTH}
+                    maxLength={256}
                     aria-describedby={
                       !isLogin && password.length > 0
-                        ? 'auth-password-strength'
+                        ? passwordStrengthId
                         : undefined
                     }
                     value={password}
@@ -876,7 +932,7 @@ export function AuthView({
                       ))}
                     </div>
                     <div
-                      id="auth-password-strength"
+                      id={passwordStrengthId}
                       className="text-[11px] font-medium text-[#5a5170] dark:text-[#a69cbe]"
                     >
                       {strength.label} (PBKDF2 120k rounds)
@@ -889,21 +945,22 @@ export function AuthView({
             {!isLogin && !isForgotPassword && (
               <div className="space-y-1.5">
                 <label
-                  htmlFor="auth-confirm-password"
+                  htmlFor={confirmPasswordId}
                   className="block text-xs font-medium text-[#362f47] dark:text-[#d8d0ea]"
                 >
                   Confirm Password
                 </label>
                 <div className="relative">
                   <input
-                    id="auth-confirm-password"
+                    id={confirmPasswordId}
                     type={showConfirmPassword ? 'text' : 'password'}
                     autoComplete="new-password"
                     required
                     minLength={MIN_PASSWORD_LENGTH}
+                    maxLength={256}
                     aria-invalid={passwordsMismatch}
                     aria-describedby={
-                      passwordsMismatch ? 'auth-confirm-mismatch' : undefined
+                      passwordsMismatch ? confirmMismatchId : undefined
                     }
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
@@ -935,7 +992,7 @@ export function AuthView({
                 </div>
                 {passwordsMismatch && (
                   <p
-                    id="auth-confirm-mismatch"
+                    id={confirmMismatchId}
                     role="alert"
                     className="text-[11px] text-rose-600 dark:text-rose-400"
                   >
@@ -1035,13 +1092,20 @@ export function AuthView({
                   setIsForgotPassword(false);
                   setError('');
                   setSuccess('');
+                  setLiveAnnouncement('Returned to sign in.');
                 } else {
-                  setIsLogin(!isLogin);
+                  const nextIsLogin = !isLogin;
+                  setIsLogin(nextIsLogin);
                   setPasswordlessDemo(false);
                   setError('');
                   setSuccess('');
                   setPassword('');
                   setConfirmPassword('');
+                  setLiveAnnouncement(
+                    nextIsLogin
+                      ? 'Switched to sign in form.'
+                      : 'Switched to create account form.'
+                  );
                 }
               }}
               className="rounded px-1 text-xs font-medium text-[#5a5170] dark:text-[#a69cbe] hover:text-violet-700 dark:hover:text-violet-400 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer pt-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
@@ -1053,7 +1117,7 @@ export function AuthView({
                   : 'Already have an account? Sign in'}
             </button>
           </div>
-        </motion.div>
+        </motion.section>
       </div>
     </div>
   );
