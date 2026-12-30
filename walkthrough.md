@@ -540,6 +540,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/live/LiveScratchpadControlsPane.tsx`
 - **What Changed**: Replaced the hardcoded scratchpad textarea ID with a `useId`-derived identifier and upgraded both the scratchpad and session controls cards to `<section aria-labelledby>` landmarks with semantic `<h2>` headings; added safe runtime guards for `scratchpadMode`, `voiceGender`, and `archetypeLabel`; added a timed `sr-only` `role="status"` announcer (`aria-atomic="true"`, cleaned up on unmount) for template insertion (including limit-truncation notices) and clear actions; wrapped scratchpad and session control callbacks in `try/catch` handlers with dismissible inline `role="alert"` feedback placed in the affected card; and added `flex-wrap` on the tablist and controls header, `min-w-0`/`break-words` overflow protection, bounded toggle button labels, and tighter mobile padding.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+### `L3-100` — Live Resume Drawer Headings, Trimmed Guards & Remaining Counts (`LiveResumeDrawer.tsx`)
+- **Files Modified**: `src/components/live/LiveResumeDrawer.tsx`
+- **What Changed**: Upgraded the drawer landmark to `<motion.section role="region" aria-labelledby>` with semantic `<h2>` drawer heading and `<h3>` sub-card headings; trimmed and guarded candidate name, file name, skills, projects, and tailored angles; surfaced concise remaining counts when lists are capped (`+N more`); wrapped `onClose` in `try/catch` with a dismissible inline `role="alert"` notice and added `preventDefault()` on Escape; respected `prefers-reduced-motion` with zero transition duration; and replaced truncation with `min-w-0`/`break-words` plus tighter mobile padding.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
 
 
 
