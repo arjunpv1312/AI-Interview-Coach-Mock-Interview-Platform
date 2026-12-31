@@ -39,6 +39,15 @@ test('validateResumeFileSelection enforces extension allowlist, legacy .doc erro
   });
   assert.equal(oversizedFile.ok, false);
   if (!oversizedFile.ok) assert.equal(oversizedFile.stage, 'SIZE_CHECK');
+
+  for (const invalidSize of [NaN, -1, Infinity]) {
+    const invalidFile = validateResumeFileSelection({
+      name: 'bad-size.pdf',
+      size: invalidSize,
+    });
+    assert.equal(invalidFile.ok, false);
+    if (!invalidFile.ok) assert.equal(invalidFile.stage, 'SIZE_CHECK');
+  }
 });
 
 test('isActiveUploadRequest blocks stale, aborted, superseded, and unmounted resolutions', () => {

@@ -576,6 +576,11 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/hooks/useAudioVisualizer.ts`
 - **What Changed**: Added `ended` track listeners so unplugging a microphone or revoking permission mid-session cleanly stops audio processing and transitions to a `Disconnected` state instead of displaying a frozen listening line; subscribed to `prefers-reduced-motion` changes live with safe `try/catch` guards; consolidated audio node and stream teardown with defensive error handling; and suppressed redundant `setTelemetry` updates when status, dB label, and rounded signal levels are unchanged (avoiding unnecessary re-renders during silence or AI speech pauses).
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+### `L3-109` — Resume Upload Abortable File Reads, Non-Finite Size Guards & Callback Isolation (`useResumeUpload.ts`, `resume-upload.test.ts`)
+- **Files Modified**: `src/hooks/useResumeUpload.ts`, `tests/resume-upload.test.ts`
+- **What Changed**: Rejected `NaN`, negative, and infinite file sizes in `validateResumeFileSelection` (with matching unit test assertions); wired `AbortSignal` into `readFileAsBase64` so clearing, replacing, timing out, or unmounting aborts active `FileReader` reads immediately and cleans up abort listeners; guarded nullish/malformed file inputs and non-array response fields; stabilized `onParsed`/`onCleared` via refs and isolated callback errors so a downstream view error cannot masquerade as a resume parse failure; and replaced fragile `msg.includes('HTTP')` string sniffing with an explicit `serverRejectLogged` flag.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+
 
 
 

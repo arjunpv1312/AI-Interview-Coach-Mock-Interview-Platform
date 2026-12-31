@@ -48,7 +48,7 @@ export function validateResumeFileSelection(file: {
     };
   }
 
-  if (file.size <= 0) {
+  if (!Number.isFinite(file?.size) || file.size <= 0) {
     return {
       ok: false,
       stage: 'SIZE_CHECK',
@@ -77,16 +77,53 @@ export function isActiveUploadRequest(
   return isMounted && !aborted && currentGeneration === requestGeneration;
 }
 
-function readFileAsBase64(file: File): Promise<string> {
+function readFileAsBase64(file: File, signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      const abortErr = new Error('File read aborted.');
+      abortErr.name = 'AbortError';
+      reject(abortErr);
+      return;
+    }
+
     const reader = new FileReader();
+    const handleAbort = () => {
+      try {
+        reader.abort();
+      } catch {
+        // ignore FileReader abort race
+      }
+    };
+    const cleanup = () => {
+      signal?.removeEventListener('abort', handleAbort);
+    };
+
+    if (signal) {
+      signal.addEventListener('abort', handleAbort, { once: true });
+    }
+
     reader.onload = () => {
+      cleanup();
       const result = String(reader.result || '');
       const base64 = result.includes(',') ? result.split(',')[1] : result;
       resolve(base64);
     };
-    reader.onerror = () => reject(new Error('Failed to read file.'));
-    reader.readAsDataURL(file);
+    reader.onerror = () => {
+      cleanup();
+      reject(new Error('Failed to read file.'));
+    };
+    reader.onabort = () => {
+      cleanup();
+      const abortErr = new Error('File read aborted.');
+      abortErr.name = 'AbortError';
+      reject(abortErr);
+    };
+    try {
+      reader.readAsDataURL(file);
+    } catch (err) {
+      cleanup();
+      reject(err instanceof Error ? err : new Error('Failed to read file.'));
+    }
   });
 }
 
@@ -117,6 +154,10 @@ export function useResumeUpload({
   const isMountedRef = useRef(true);
   const saveToProfileRef = useRef(saveToProfile);
   saveToProfileRef.current = saveToProfile;
+  const onParsedRef = useRef(onParsed);
+  onParsedRef.current = onParsed;
+  const onClearedRef = useRef(onCleared);
+  onClearedRef.current = onCleared;
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -162,13 +203,26 @@ export function useResumeUpload({
     async (file: File) => {
       setParseError('');
       setParseNotice('');
+
+      if (!file || typeof file.name !== 'string') {
+        const msg = 'No valid resume file was selected.';
+        setParseError(msg);
+        appendLog('FORMAT_CHECK', 'error', msg);
+        if (fileInputRef.current) fileInputRef.current.value = '';
+        return;
+      }
+
       const startedAt = performance.now();
+      const safeRawName = file.name.trim() || 'resume';
       const preSafeName =
-        file.name.replace(/[^\w.\- ]+/g, '').slice(0, 90) || 'resume';
+        safeRawName.replace(/[^\w.\- ]+/g, '').slice(0, 90) || 'resume';
+      const safeSizeKb = Number.isFinite(file.size) && file.size >= 0
+        ? (file.size / 1024).toFixed(1)
+        : 'unknown';
       appendLog(
         'FILE_SELECTED',
         'info',
-        `Selected "${preSafeName}" (${(file.size / 1024).toFixed(1)} KB)`,
+        `Selected "${preSafeName}" (${safeSizeKb} KB)`,
         `MIME: ${file.type || 'unspecified'}`
       );
 
@@ -198,13 +252,14 @@ export function useResumeUpload({
       abortControllerRef.current = controller;
 
       let timedOut = false;
-      const timeoutId = window.setTimeout(() => {
+      let serverRejectLogged = false;
+      const timeoutId = setTimeout(() => {
         timedOut = true;
         controller.abort();
       }, PARSE_TIMEOUT_MS);
 
       setUploadedFileMeta({
-        name: file.name,
+        name: safeRawName,
         size: file.size,
         rawText: null,
       });
@@ -236,7 +291,7 @@ export function useResumeUpload({
           }
           payload.textContent = textVal;
           setUploadedFileMeta({
-            name: file.name,
+            name: safeRawName,
             size: file.size,
             rawText: textVal,
           });
@@ -246,7 +301,7 @@ export function useResumeUpload({
             `Read UTF text payload (${textVal.length.toLocaleString()} chars) in ${Math.round(performance.now() - readStart)} ms.`
           );
         } else {
-          payload.base64Data = await readFileAsBase64(file);
+          payload.base64Data = await readFileAsBase64(file, controller.signal);
           if (
             !isActiveUploadRequest(
               isMountedRef.current,
@@ -315,6 +370,7 @@ export function useResumeUpload({
         if (!res.ok || data.error || !data.profile) {
           const errMsg =
             data.error || `Could not parse resume (HTTP ${res.status}).`;
+          serverRejectLogged = true;
           appendLog(
             'SERVER_REJECT',
             'error',
@@ -335,14 +391,31 @@ export function useResumeUpload({
           );
         }
 
+        const skillCount = Array.isArray(parsedProfile.skills)
+          ? parsedProfile.skills.length
+          : 0;
+        const projectCount = Array.isArray(parsedProfile.projects)
+          ? parsedProfile.projects.length
+          : 0;
+
         appendLog(
           'PARSE_COMPLETE',
           'success',
-          `Extracted ${parsedProfile.skills?.length || 0} skills and ${parsedProfile.projects?.length || 0} projects in ${Math.round(performance.now() - startedAt)} ms.`,
+          `Extracted ${skillCount} skills and ${projectCount} projects in ${Math.round(performance.now() - startedAt)} ms.`,
           `Pipeline mode: ${data.extractionMode || 'gemini-ai'} · Buffer wiped from server memory`
         );
 
-        onParsed(parsedProfile, saveToProfileRef.current);
+        try {
+          onParsedRef.current(parsedProfile, saveToProfileRef.current);
+        } catch (callbackErr: unknown) {
+          appendLog(
+            'APPLY_PROFILE_ERROR',
+            'warn',
+            callbackErr instanceof Error && callbackErr.message
+              ? callbackErr.message
+              : 'Resume parsed, but saving it into the current view failed.'
+          );
+        }
       } catch (err: unknown) {
         // Ignore stale or intentionally cancelled requests (superseded upload, clear, unmount)
         if (!isMountedRef.current || uploadGenerationRef.current !== myGeneration) {
@@ -365,7 +438,7 @@ export function useResumeUpload({
               ? err.message
               : 'Failed to parse resume.';
           setParseError(msg);
-          if (!msg.includes('HTTP')) {
+          if (!serverRejectLogged) {
             appendLog(
               'PARSE_ERROR',
               'error',
@@ -375,7 +448,7 @@ export function useResumeUpload({
           }
         }
       } finally {
-        window.clearTimeout(timeoutId);
+        clearTimeout(timeoutId);
         if (abortControllerRef.current === controller) {
           abortControllerRef.current = null;
         }
@@ -387,7 +460,7 @@ export function useResumeUpload({
         }
       }
     },
-    [appendLog, onParsed]
+    [appendLog]
   );
 
   const clearResume = useCallback(() => {
@@ -404,8 +477,12 @@ export function useResumeUpload({
       'Removed resume from active setup configuration.'
     );
     if (fileInputRef.current) fileInputRef.current.value = '';
-    onCleared();
-  }, [appendLog, onCleared]);
+    try {
+      onClearedRef.current();
+    } catch {
+      // keep local resume state cleared even if caller callback throws
+    }
+  }, [appendLog]);
 
   const clearDiagnosticLogs = useCallback(() => {
     setDiagnosticLogs([]);
