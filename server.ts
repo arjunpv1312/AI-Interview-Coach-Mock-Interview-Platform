@@ -44,6 +44,12 @@ async function startServer() {
 
   app.use(apiErrorMiddleware);
 
+  app.get('/googlecefec11f4fbf64b6.html', (_req, res) => {
+    res
+      .type('text/html; charset=utf-8')
+      .sendFile(path.join(process.cwd(), 'public', 'googlecefec11f4fbf64b6.html'));
+  });
+
   let viteServer: { close: () => Promise<void> } | null = null;
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

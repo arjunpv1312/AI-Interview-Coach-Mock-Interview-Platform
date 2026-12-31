@@ -548,6 +548,14 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/live/AudioWaveformVisualizer.tsx`
 - **What Changed**: Standardized `useReducedMotion` import from `framer-motion` to `motion/react` (removing the lone outlier across `src/`); guarded `telemetry.status` and prevented stale dB readings from displaying while connecting (showing `Connecting` instead); upgraded the container to a semantic `<section aria-label>`; and enabled `flex-wrap` with `min-w-0`/`break-words` so status labels stay readable on narrow mobile viewports.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+### `L3-102` — Google Site Verification Static Serving (`public/googlecefec11f4fbf64b6.html`, `server.ts`)
+- **Files Modified**: `public/googlecefec11f4fbf64b6.html` (byte-identical copy; original root file and uploaded asset preserved untouched), `server.ts`
+- **What Changed**: Copied the exact 53-byte verification token (`google-site-verification: googlecefec11f4fbf64b6.html`, SHA-256 `f6aa3a55daa50ddcab0bb766e42d8a91c38c0ecd8dc2c7e25697e3ba1a6cf429`) into `public/` so Vite includes it verbatim in `dist/`, and added an explicit `GET /googlecefec11f4fbf64b6.html` handler before Vite middleware in `server.ts` so dev mode returns the exact 53 bytes without injecting `/@vite/client`.
+- **Verification**: Verified via `curl` (`HTTP/1.1 200 OK`, `Content-Length: 53`, exact body), SHA-256 parity across root/public/dist/upload copies, `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+### `L3-103` — App Header Unique IDs, Focus Rings, Discrete Idle Alerts & Mobile Relief (`AppHeader.tsx`)
+- **Files Modified**: `src/components/layout/AppHeader.tsx`
+- **What Changed**: Replaced hardcoded theme and mobile menu IDs with `useId`-derived identifiers; added `aria-hidden="true"` to decorative icons and consistent `focus-visible` rings across every interactive button in the header, mobile drawer, theme menu, and inactivity banner; added outside-pointerdown dismissal for the mobile navigation drawer and mutual closing with the theme menu; replaced per-second screen-reader spam on the inactivity countdown with `aria-live="off"` plus a discrete threshold `sr-only` `role="status"` announcer (`<60s`, `<=30s`, `<=10s`); guarded `fullName` and `idleSecondsRemaining` runtime inputs; and hid duplicate Guide/Security header icon buttons below `sm` (already inside the mobile drawer) with bounded menu width and wrapping polish.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
 
 
 
