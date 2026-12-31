@@ -564,6 +564,11 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/Logo.tsx`
 - **What Changed**: Replaced the hardcoded SVG `linearGradient` ID (`icMonogramGrad`) with a sanitized `useId`-derived identifier so multiple `<Logo />` instances on the same page (including hidden responsive layouts) cannot collide or lose their gradient stroke; added `aria-hidden="true"` and `focusable="false"` on the inline SVG; guarded `className` against blank values; and removed the unused React default import.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+### `L3-106` — Quantum Chronos Transition Guards & Mobile Readout Bounds (`QuantumChronosTransition.tsx`)
+- **Files Modified**: `src/components/QuantumChronosTransition.tsx`
+- **What Changed**: Removed unused `React` default import; added safe runtime guards for `direction`, `triggerKey`, and `label`; added horizontal viewport padding (`px-4`), `max-w-[calc(100vw-2rem)]`, centered text, and tighter mobile padding on the aperture readout, plus `break-words max-w-full` on the subtitle label so the transition overlay never clips on narrow mobile screens.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+
 
 
 

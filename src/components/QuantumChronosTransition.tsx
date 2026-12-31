@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AnimatePresence,
   animate,
@@ -79,8 +79,17 @@ export function QuantumChronosTransition({
   const prefersReducedMotion = useReducedMotion();
   const [visible, setVisible] = useState(false);
 
-  const fromYear = direction === 'forward' ? 2026 : 5026;
-  const toYear = direction === 'forward' ? 5026 : 2026;
+  const safeDirection: ChronosDirection =
+    direction === 'rewind' ? 'rewind' : 'forward';
+  const safeTriggerKey =
+    typeof triggerKey === 'number' && Number.isFinite(triggerKey)
+      ? triggerKey
+      : 0;
+  const safeLabel =
+    typeof label === 'string' && label.trim() ? label.trim() : '';
+
+  const fromYear = safeDirection === 'forward' ? 2026 : 5026;
+  const toYear = safeDirection === 'forward' ? 5026 : 2026;
 
   const yearValue = useMotionValue(fromYear);
   const roundedYear = useTransform(yearValue, (v) => Math.round(v));
@@ -96,7 +105,7 @@ export function QuantumChronosTransition({
   }, [roundedYear]);
 
   useEffect(() => {
-    if (triggerKey <= 0 || prefersReducedMotion) {
+    if (safeTriggerKey <= 0 || prefersReducedMotion) {
       setVisible(false);
       setDisplayYear(toYear);
       return;
@@ -118,7 +127,7 @@ export function QuantumChronosTransition({
       controls.stop();
       window.clearTimeout(hideTimer);
     };
-  }, [triggerKey, direction, fromYear, toYear, prefersReducedMotion, yearValue]);
+  }, [safeTriggerKey, safeDirection, fromYear, toYear, prefersReducedMotion, yearValue]);
 
   if (prefersReducedMotion) return null;
 
@@ -126,13 +135,13 @@ export function QuantumChronosTransition({
     <AnimatePresence>
       {visible && (
         <motion.div
-          key={`chronos-${triggerKey}-${direction}`}
+          key={`chronos-${safeTriggerKey}-${safeDirection}`}
           aria-hidden="true"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-          className="pointer-events-none fixed inset-0 z-[90] flex items-center justify-center overflow-hidden"
+          className="pointer-events-none fixed inset-0 z-[90] flex items-center justify-center overflow-hidden px-4"
         >
           {/* Radial temporal field wash */}
           <motion.div
@@ -145,9 +154,13 @@ export function QuantumChronosTransition({
           {/* Concentric temporal distortion wavefronts */}
           {[0, 1, 2].map((ringIdx) => {
             const initialScale =
-              direction === 'forward' ? 0.35 + ringIdx * 0.12 : 1.55 - ringIdx * 0.15;
+              safeDirection === 'forward'
+                ? 0.35 + ringIdx * 0.12
+                : 1.55 - ringIdx * 0.15;
             const targetScale =
-              direction === 'forward' ? 1.55 + ringIdx * 0.25 : 0.3 + ringIdx * 0.1;
+              safeDirection === 'forward'
+                ? 1.55 + ringIdx * 0.25
+                : 0.3 + ringIdx * 0.1;
 
             return (
               <motion.div
@@ -155,12 +168,12 @@ export function QuantumChronosTransition({
                 initial={{
                   scale: initialScale,
                   opacity: 0,
-                  rotate: direction === 'forward' ? -18 : 18,
+                  rotate: safeDirection === 'forward' ? -18 : 18,
                 }}
                 animate={{
                   scale: targetScale,
                   opacity: [0, 0.75 - ringIdx * 0.18, 0],
-                  rotate: direction === 'forward' ? 24 : -24,
+                  rotate: safeDirection === 'forward' ? 24 : -24,
                 }}
                 transition={{
                   duration: 0.68,
@@ -175,10 +188,10 @@ export function QuantumChronosTransition({
           {/* Particle distortion field (radial warp streaks) */}
           <div className="relative w-0 h-0">
             {particles.map((p) => {
-              const originX = direction === 'forward' ? p.startX : p.endX;
-              const originY = direction === 'forward' ? p.startY : p.endY;
-              const targetX = direction === 'forward' ? p.endX : p.startX;
-              const targetY = direction === 'forward' ? p.endY : p.startY;
+              const originX = safeDirection === 'forward' ? p.startX : p.endX;
+              const originY = safeDirection === 'forward' ? p.startY : p.endY;
+              const targetX = safeDirection === 'forward' ? p.endX : p.startX;
+              const targetY = safeDirection === 'forward' ? p.endY : p.startY;
 
               const colorClass =
                 p.tone === 'silver'
@@ -202,7 +215,7 @@ export function QuantumChronosTransition({
                     y: targetY,
                     scaleX: [0.6, 2.4, 0.4],
                     opacity: [0, 0.95, 0],
-                    rotate: p.angleDeg + (direction === 'forward' ? 14 : -14),
+                    rotate: p.angleDeg + (safeDirection === 'forward' ? 14 : -14),
                   }}
                   transition={{
                     duration: 0.64,
@@ -232,11 +245,11 @@ export function QuantumChronosTransition({
               times: [0, 0.22, 0.72, 1],
               ease: [0.16, 1, 0.3, 1],
             }}
-            className="relative flex flex-col items-center justify-center px-6 py-3.5 rounded-2xl bg-white/90 dark:bg-black/90 border border-violet-500/45 shadow-2xl shadow-violet-500/20 backdrop-blur-md"
+            className="relative flex flex-col items-center justify-center max-w-[calc(100vw-2rem)] text-center px-4 sm:px-6 py-3.5 rounded-2xl bg-white/90 dark:bg-black/90 border border-violet-500/45 shadow-2xl shadow-violet-500/20 backdrop-blur-md"
           >
-            <span className="text-[11px] font-medium tracking-wide text-[#5a5170] dark:text-[#a69cbe]">
-              {label ||
-                (direction === 'forward'
+            <span className="text-[11px] font-medium tracking-wide text-[#5a5170] dark:text-[#a69cbe] break-words max-w-full">
+              {safeLabel ||
+                (safeDirection === 'forward'
                   ? 'Quantum Chronos · Shifting +3,000 Years'
                   : 'Quantum Chronos · Returning to 2026 Baseline')}
             </span>
