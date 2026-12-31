@@ -572,6 +572,11 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/hooks/useSpeechSynthesis.ts`
 - **What Changed**: Fixed a subtle speaking-lock deadlock where an external `canceled` or `interrupted` `SpeechSynthesisErrorEvent` during an active session left `isSpeaking` stuck `true` (keeping the microphone visualizer paused); added safe `try/catch` guards around `speechSynthesis` access, voice enumeration, `SpeechSynthesisUtterance`, `speak`, `cancel`, `pause`, and `resume` for restricted WebViews/privacy browsers; switched `voiceschanged` to `addEventListener`/`removeEventListener` (with fallback preserving any previous handler); restricted the 10-second Chrome/Safari keepalive interval to run only while actively speaking; and guarded `speakText` inputs and lifecycle callbacks against unexpected errors or post-unmount state updates.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+### `L3-108` — Audio Visualizer Mic Disconnect Handling, Live Reduced Motion & Render Relief (`useAudioVisualizer.ts`)
+- **Files Modified**: `src/hooks/useAudioVisualizer.ts`
+- **What Changed**: Added `ended` track listeners so unplugging a microphone or revoking permission mid-session cleanly stops audio processing and transitions to a `Disconnected` state instead of displaying a frozen listening line; subscribed to `prefers-reduced-motion` changes live with safe `try/catch` guards; consolidated audio node and stream teardown with defensive error handling; and suppressed redundant `setTelemetry` updates when status, dB label, and rounded signal levels are unchanged (avoiding unnecessary re-renders during silence or AI speech pauses).
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+
 
 
 

@@ -163,11 +163,98 @@ export function useAudioVisualizer({
     let smoothedPeak = 0;
     let lastUiUpdateAt = 0;
     let lastCommittedStatus: AudioInputStatus = isMicOn ? 'connecting' : 'muted';
+    let lastCommittedDbLabel = isMicOn ? 'Connecting' : 'Muted';
+    let lastCommittedRms = 0;
+    let lastCommittedPeak = 0;
+    let mediaQueryList: MediaQueryList | null = null;
+    let reducedMotion = false;
+    let audioTracks: MediaStreamTrack[] = [];
 
-    const reducedMotion =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const stopStreamTracks = (target: MediaStream | null) => {
+      if (!target) return;
+      try {
+        target.getTracks().forEach((track) => {
+          try {
+            track.stop();
+          } catch {
+            // ignore track stop race
+          }
+        });
+      } catch {
+        // ignore getTracks failure
+      }
+    };
+
+    const cleanupAudioNodes = () => {
+      if (animationFrameId !== null) {
+        cancelAnimationFrame(animationFrameId);
+        animationFrameId = null;
+      }
+      if (source) {
+        try {
+          source.disconnect();
+        } catch {
+          // ignore disconnect race
+        }
+        source = null;
+      }
+      analyser = null;
+      if (audioContext && audioContext.state !== 'closed') {
+        try {
+          void audioContext.close().catch(() => {});
+        } catch {
+          // ignore close race
+        }
+      }
+      audioContext = null;
+    };
+
+    const detachTrackListeners = () => {
+      for (const track of audioTracks) {
+        try {
+          track.removeEventListener('ended', handleTrackEnded);
+        } catch {
+          // ignore listener cleanup error
+        }
+      }
+      audioTracks = [];
+    };
+
+    const handleMotionPreferenceChange = (event: MediaQueryListEvent) => {
+      reducedMotion = event.matches;
+    };
+
+    const handleTrackEnded = () => {
+      if (!isActive) return;
+      cleanupAudioNodes();
+      detachTrackListeners();
+      stopStreamTracks(stream);
+      stream = null;
+      lastCommittedStatus = 'unsupported';
+      lastCommittedDbLabel = 'Disconnected';
+      lastCommittedRms = 0;
+      lastCommittedPeak = 0;
+      setTelemetry({
+        status: 'unsupported',
+        rmsLevel: 0,
+        peakLevel: 0,
+        dbLabel: 'Disconnected',
+      });
+      drawStaticState(true);
+    };
+
+    try {
+      if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+        mediaQueryList = window.matchMedia('(prefers-reduced-motion: reduce)');
+        reducedMotion = mediaQueryList.matches;
+        if (typeof mediaQueryList.addEventListener === 'function') {
+          mediaQueryList.addEventListener('change', handleMotionPreferenceChange);
+        }
+      }
+    } catch {
+      mediaQueryList = null;
+      reducedMotion = false;
+    }
 
     const drawStaticState = (isBlocked: boolean) => {
       const canvas = visualizerCanvasRef.current;
@@ -221,7 +308,7 @@ export function useAudioVisualizer({
       try {
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         if (!isActive) {
-          stream.getTracks().forEach((track) => track.stop());
+          stopStreamTracks(stream);
           stream = null;
           return;
         }
@@ -229,7 +316,7 @@ export function useAudioVisualizer({
         const AudioContextCtor =
           window.AudioContext || (window as ExtendedAudioWindow).webkitAudioContext;
         if (!AudioContextCtor) {
-          stream.getTracks().forEach((track) => track.stop());
+          stopStreamTracks(stream);
           stream = null;
           setTelemetry({
             status: 'unsupported',
@@ -239,6 +326,15 @@ export function useAudioVisualizer({
           });
           drawStaticState(true);
           return;
+        }
+
+        try {
+          audioTracks = stream.getAudioTracks();
+          for (const track of audioTracks) {
+            track.addEventListener('ended', handleTrackEnded);
+          }
+        } catch {
+          audioTracks = [];
         }
 
         audioContext = new AudioContextCtor();
@@ -288,23 +384,37 @@ export function useAudioVisualizer({
           }
 
           if (nowMs - lastUiUpdateAt >= 65 || nextStatus !== lastCommittedStatus) {
-            lastUiUpdateAt = nowMs;
-            lastCommittedStatus = nextStatus;
-            setTelemetry({
-              status: nextStatus,
-              rmsLevel: rms,
-              peakLevel: smoothedPeak,
-              dbLabel: isPausedForAi ? 'Paused' : formatSignalDb(rms),
-            });
+            const nextDbLabel = isPausedForAi ? 'Paused' : formatSignalDb(rms);
+            const rmsChanged = Math.abs(rms - lastCommittedRms) >= 0.005;
+            const peakChanged = Math.abs(smoothedPeak - lastCommittedPeak) >= 0.005;
+            const stateChanged =
+              nextStatus !== lastCommittedStatus ||
+              nextDbLabel !== lastCommittedDbLabel ||
+              rmsChanged ||
+              peakChanged;
+
+            if (stateChanged) {
+              lastUiUpdateAt = nowMs;
+              lastCommittedStatus = nextStatus;
+              lastCommittedDbLabel = nextDbLabel;
+              lastCommittedRms = rms;
+              lastCommittedPeak = smoothedPeak;
+              setTelemetry({
+                status: nextStatus,
+                rmsLevel: rms,
+                peakLevel: smoothedPeak,
+                dbLabel: nextDbLabel,
+              });
+            }
           }
         };
 
         animationFrameId = requestAnimationFrame(renderLoop);
       } catch (err: unknown) {
-        if (stream) {
-          stream.getTracks().forEach((track) => track.stop());
-          stream = null;
-        }
+        detachTrackListeners();
+        cleanupAudioNodes();
+        stopStreamTracks(stream);
+        stream = null;
         if (!isActive) return;
         const errName =
           err && typeof err === 'object' && 'name' in err
@@ -312,11 +422,15 @@ export function useAudioVisualizer({
             : '';
         const denied =
           errName === 'NotAllowedError' || errName === 'PermissionDeniedError';
+        lastCommittedStatus = denied ? 'denied' : 'unsupported';
+        lastCommittedDbLabel = denied ? 'Blocked' : 'Unavailable';
+        lastCommittedRms = 0;
+        lastCommittedPeak = 0;
         setTelemetry({
-          status: denied ? 'denied' : 'unsupported',
+          status: lastCommittedStatus,
           rmsLevel: 0,
           peakLevel: 0,
-          dbLabel: denied ? 'Blocked' : 'Unavailable',
+          dbLabel: lastCommittedDbLabel,
         });
         drawStaticState(true);
       }
@@ -326,20 +440,17 @@ export function useAudioVisualizer({
 
     return () => {
       isActive = false;
-      if (animationFrameId !== null) cancelAnimationFrame(animationFrameId);
-      if (source) {
+      if (mediaQueryList && typeof mediaQueryList.removeEventListener === 'function') {
         try {
-          source.disconnect();
+          mediaQueryList.removeEventListener('change', handleMotionPreferenceChange);
         } catch {
-          // ignore disconnect race
+          // ignore media query cleanup error
         }
       }
-      if (audioContext && audioContext.state !== 'closed') {
-        void audioContext.close().catch(() => {});
-      }
-      if (stream) {
-        stream.getTracks().forEach((track) => track.stop());
-      }
+      detachTrackListeners();
+      cleanupAudioNodes();
+      stopStreamTracks(stream);
+      stream = null;
     };
   }, [isMicOn, isSpeakingRef, isThinkingRef, visualizerCanvasRef]);
 
