@@ -560,6 +560,10 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/layout/AppFooter.tsx`
 - **What Changed**: Wrapped external icon links in a labelled `<nav aria-label="External links">` with semantic `<ul>`/`<li>` list markup; marked inline and Lucide icons `aria-hidden="true"` (with `focusable="false"` on the inline SVG); clarified `(opens in new tab)` in link `aria-label` values with tooltip titles; added consistent `focus-visible` rings with offset; switched attribution text to a `<p>` element with wrapping; and added horizontal mobile padding with responsive spacing.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+### `L3-105` — Brand Logo Unique SVG Gradient ID & Accessibility (`Logo.tsx`)
+- **Files Modified**: `src/components/Logo.tsx`
+- **What Changed**: Replaced the hardcoded SVG `linearGradient` ID (`icMonogramGrad`) with a sanitized `useId`-derived identifier so multiple `<Logo />` instances on the same page (including hidden responsive layouts) cannot collide or lose their gradient stroke; added `aria-hidden="true"` and `focusable="false"` on the inline SVG; guarded `className` against blank values; and removed the unused React default import.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
 
 
 
