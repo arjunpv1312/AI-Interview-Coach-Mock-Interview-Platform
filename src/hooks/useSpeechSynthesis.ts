@@ -11,12 +11,29 @@ interface UseSpeechSynthesisOptions {
 }
 
 function hasSpeechSynthesis(): boolean {
-  return typeof window !== 'undefined' && 'speechSynthesis' in window;
+  try {
+    return typeof window !== 'undefined' && 'speechSynthesis' in window && Boolean(window.speechSynthesis);
+  } catch {
+    return false;
+  }
+}
+
+function safeCancelSpeech(): void {
+  if (!hasSpeechSynthesis()) return;
+  try {
+    window.speechSynthesis.cancel();
+  } catch {
+    // ignore restricted WebView / browser speech errors
+  }
 }
 
 function getSelectedVoice(gender: 'male' | 'female'): SpeechSynthesisVoice | null {
   if (!hasSpeechSynthesis()) return null;
-  return pickSpeechVoice(window.speechSynthesis.getVoices(), gender);
+  try {
+    return pickSpeechVoice(window.speechSynthesis.getVoices(), gender);
+  } catch {
+    return null;
+  }
 }
 
 export function useSpeechSynthesis({
@@ -59,12 +76,12 @@ export function useSpeechSynthesis({
     }
     activeTimersRef.current.clear();
     utteranceRef.current = null;
-    if (hasSpeechSynthesis()) {
-      window.speechSynthesis.cancel();
+    safeCancelSpeech();
+    if (!isUnmountedRef.current) {
+      setIsSpeaking(false);
     }
-    setIsSpeaking(false);
     isSpeakingRef.current = false;
-  }, []);
+  }, [isUnmountedRef]);
 
   useEffect(() => stopSpeech, [stopSpeech]);
 
@@ -77,45 +94,63 @@ export function useSpeechSynthesis({
 
   useEffect(() => {
     if (!hasSpeechSynthesis()) return;
+    const synth = window.speechSynthesis;
     const loadVoices = () => {
-      if (hasSpeechSynthesis()) {
-        window.speechSynthesis.getVoices();
+      if (!hasSpeechSynthesis()) return;
+      try {
+        synth.getVoices();
+      } catch {
+        // ignore restricted voice enumeration errors
       }
     };
     loadVoices();
-    if (window.speechSynthesis.onvoiceschanged !== undefined) {
-      window.speechSynthesis.onvoiceschanged = loadVoices;
+
+    if (typeof synth.addEventListener === 'function' && typeof synth.removeEventListener === 'function') {
+      synth.addEventListener('voiceschanged', loadVoices);
+      return () => {
+        try {
+          synth.removeEventListener('voiceschanged', loadVoices);
+        } catch {
+          // ignore teardown errors
+        }
+      };
     }
+
+    const previousHandler = synth.onvoiceschanged;
+    synth.onvoiceschanged = loadVoices;
     return () => {
-      if (
-        hasSpeechSynthesis() &&
-        window.speechSynthesis.onvoiceschanged === loadVoices
-      ) {
-        window.speechSynthesis.onvoiceschanged = null;
+      if (hasSpeechSynthesis() && synth.onvoiceschanged === loadVoices) {
+        synth.onvoiceschanged = previousHandler ?? null;
       }
     };
   }, []);
 
-  // Chrome/Safari keepalive for long utterances
+  // Chrome/Safari keepalive only while actively speaking long utterances
   useEffect(() => {
-    if (!hasSpeechSynthesis()) return;
+    if (!isSpeaking || !hasSpeechSynthesis()) return;
     const interval = setInterval(() => {
-      if (
-        hasSpeechSynthesis() &&
-        window.speechSynthesis.speaking &&
-        !window.speechSynthesis.paused
-      ) {
-        window.speechSynthesis.pause();
-        window.speechSynthesis.resume();
+      if (!hasSpeechSynthesis()) return;
+      try {
+        if (window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
+          window.speechSynthesis.pause();
+          window.speechSynthesis.resume();
+        }
+      } catch {
+        // ignore browser keepalive exceptions
       }
     }, 10000);
     return () => clearInterval(interval);
-  }, []);
+  }, [isSpeaking]);
 
   const speakText = useCallback(
     (text: string) => {
       stopSpeech();
-      if (!voiceEnabledRef.current || !hasSpeechSynthesis() || !text) {
+      if (
+        !voiceEnabledRef.current ||
+        !hasSpeechSynthesis() ||
+        typeof text !== 'string' ||
+        !text.trim()
+      ) {
         return;
       }
 
@@ -126,12 +161,22 @@ export function useSpeechSynthesis({
 
       const currentSession = speakingSessionRef.current;
 
-      onBeforeSpeakRef.current?.();
-      setIsSpeaking(true);
+      try {
+        onBeforeSpeakRef.current?.();
+      } catch {
+        // keep TTS resilient if caller callback throws
+      }
+      if (!isUnmountedRef.current) {
+        setIsSpeaking(true);
+      }
       isSpeakingRef.current = true;
 
-      if (window.speechSynthesis.paused) {
-        window.speechSynthesis.resume();
+      try {
+        if (window.speechSynthesis.paused) {
+          window.speechSynthesis.resume();
+        }
+      } catch {
+        // ignore resume failures
       }
 
       scheduleTimer(() => {
@@ -150,9 +195,14 @@ export function useSpeechSynthesis({
         const finishSpeaking = () => {
           if (speakingSessionRef.current !== currentSession) return;
           utteranceRef.current = null;
-          setIsSpeaking(false);
           isSpeakingRef.current = false;
-          onFinishSpeakingRef.current?.();
+          if (isUnmountedRef.current) return;
+          setIsSpeaking(false);
+          try {
+            onFinishSpeakingRef.current?.();
+          } catch {
+            // do not rethrow after speaking lock is released
+          }
         };
 
         const speakNext = () => {
@@ -172,9 +222,15 @@ export function useSpeechSynthesis({
           }
 
           const sentence = sentences[currentIndex];
-          const utterance = new SpeechSynthesisUtterance(sentence);
+          let utterance: SpeechSynthesisUtterance;
+          try {
+            utterance = new SpeechSynthesisUtterance(sentence);
+          } catch {
+            finishSpeaking();
+            return;
+          }
           utteranceRef.current = utterance;
-          const voice = getSelectedVoice(voiceGender);
+          const voice = getSelectedVoice(voiceGender === 'male' ? 'male' : 'female');
           if (voice) utterance.voice = voice;
 
           utterance.volume = 1.0;
@@ -202,7 +258,12 @@ export function useSpeechSynthesis({
             clearTimer(fallbackTimeout);
             clearTimer(startWatchdog);
             if (speakingSessionRef.current !== currentSession) return;
-            if (e.error === 'canceled' || e.error === 'interrupted') return;
+            // Intentional stopSpeech() bumps speakingSessionRef before canceling;
+            // reaching here on cancel/interrupt means an external cancellation occurred.
+            if (e.error === 'canceled' || e.error === 'interrupted') {
+              finishSpeaking();
+              return;
+            }
             if (e.error === 'not-allowed') {
               console.warn('[LiveInterview] TTS blocked by autoplay policy');
               finishSpeaking();
@@ -227,9 +288,7 @@ export function useSpeechSynthesis({
               console.info(
                 '[LiveInterview] TTS start watchdog released speaking lock'
               );
-              if (hasSpeechSynthesis()) {
-                window.speechSynthesis.cancel();
-              }
+              safeCancelSpeech();
               finishSpeaking();
             }
           }, 1800);
@@ -241,9 +300,7 @@ export function useSpeechSynthesis({
           fallbackTimeout = scheduleTimer(() => {
             clearTimer(startWatchdog);
             if (speakingSessionRef.current !== currentSession) return;
-            if (hasSpeechSynthesis()) {
-              window.speechSynthesis.cancel();
-            }
+            safeCancelSpeech();
             currentIndex++;
             speakNext();
           }, estimatedDuration);

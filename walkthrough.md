@@ -568,6 +568,11 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/components/QuantumChronosTransition.tsx`
 - **What Changed**: Removed unused `React` default import; added safe runtime guards for `direction`, `triggerKey`, and `label`; added horizontal viewport padding (`px-4`), `max-w-[calc(100vw-2rem)]`, centered text, and tighter mobile padding on the aperture readout, plus `break-words max-w-full` on the subtitle label so the transition overlay never clips on narrow mobile screens.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+### `L3-107` — Speech Synthesis Deadlock Fix, Restricted Browser Guards & Idle Keepalive Relief (`useSpeechSynthesis.ts`)
+- **Files Modified**: `src/hooks/useSpeechSynthesis.ts`
+- **What Changed**: Fixed a subtle speaking-lock deadlock where an external `canceled` or `interrupted` `SpeechSynthesisErrorEvent` during an active session left `isSpeaking` stuck `true` (keeping the microphone visualizer paused); added safe `try/catch` guards around `speechSynthesis` access, voice enumeration, `SpeechSynthesisUtterance`, `speak`, `cancel`, `pause`, and `resume` for restricted WebViews/privacy browsers; switched `voiceschanged` to `addEventListener`/`removeEventListener` (with fallback preserving any previous handler); restricted the 10-second Chrome/Safari keepalive interval to run only while actively speaking; and guarded `speakText` inputs and lifecycle callbacks against unexpected errors or post-unmount state updates.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+
 
 
 
