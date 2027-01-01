@@ -38,17 +38,25 @@ export function useKeyPress(
   const callbackRef = useRef(callback);
   callbackRef.current = callback;
 
-  const normalizedKeys = Array.isArray(targetKeys)
-    ? targetKeys.map((k) => k.toLowerCase())
-    : [targetKeys.toLowerCase()];
+  const normalizedKeys = (Array.isArray(targetKeys) ? targetKeys : [targetKeys])
+    .filter((k): k is string => typeof k === 'string' && k.length > 0)
+    .map((k) => k.toLowerCase());
   const normalizedKeysRef = useRef(normalizedKeys);
   normalizedKeysRef.current = normalizedKeys;
   const keysSignature = normalizedKeys.join('|');
 
   useEffect(() => {
-    if (!enabled || typeof window === 'undefined') return;
+    if (!enabled || !keysSignature || typeof window === 'undefined') return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        !event ||
+        event.defaultPrevented ||
+        typeof event.key !== 'string' ||
+        !event.key
+      ) {
+        return;
+      }
       if (shouldIgnoreShortcutEvent(event, { ignoreInputs, ignoreModifiers })) {
         return;
       }
@@ -58,7 +66,9 @@ export function useKeyPress(
         if (preventDefault) {
           event.preventDefault();
         }
-        callbackRef.current(event);
+        if (typeof callbackRef.current === 'function') {
+          callbackRef.current(event);
+        }
       }
     };
 
@@ -88,12 +98,23 @@ export function useGlobalShortcuts(
     if (!enabled || typeof window === 'undefined') return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        !event ||
+        event.defaultPrevented ||
+        typeof event.key !== 'string' ||
+        !event.key
+      ) {
+        return;
+      }
       if (shouldIgnoreShortcutEvent(event, { ignoreInputs, ignoreModifiers })) {
+        return;
+      }
+      if (!Array.isArray(bindingsRef.current) || bindingsRef.current.length === 0) {
         return;
       }
 
       const match = findMatchingShortcutBinding(bindingsRef.current, event);
-      if (!match) return;
+      if (!match || typeof match.handler !== 'function') return;
       if (preventDefault) {
         event.preventDefault();
       }

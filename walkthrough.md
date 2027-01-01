@@ -588,6 +588,11 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/hooks/useEncryptedVaultSession.ts`, `tests/session-isolation.test.ts`
 - **What Changed**: Wrapped `speechSynthesis` access and `cancel()` in `try/catch` inside `clearClientSessionArtifacts` so restricted browsers cannot block `onSessionCleared` cleanup (with unit test coverage); guarded `applyHtmlTheme` root access, `staySignedIn` when signed out, and `hydrateEncryptedVault` against overwriting an already active manual login; caught `saveVaultSession` storage failures inside `loginUser` so blocked storage never traps signed-in users on the auth screen; keyed the inactivity monitor off `activeUserEmail` instead of the `user` object reference so profile/history/theme updates do not tear down listeners or reset the idle clock; and switched the idle check to an adaptive timeout (1s during the final 60s warning countdown, 5s otherwise).
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`139/139`), and `npm run verify:release` (`139/139`).
+### `L3-112` — Global Keyboard Shortcuts Autofill, DefaultPrevented & Empty-Key Guards (`useKeyPress.ts`)
+- **Files Modified**: `src/hooks/useKeyPress.ts`
+- **What Changed**: Guarded `event.key` against `undefined`/non-string values emitted by browser autofill and synthetic key events; skipped events already consumed via `event.defaultPrevented` so inner dialogs and menus do not double-trigger global shortcuts; filtered non-string/empty `targetKeys` and skipped attaching window listeners when no valid keys are configured; and guarded `bindings` array and handler callback types in `useGlobalShortcuts` and `useKeyPress`.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`139/139`), and `npm run verify:release` (`139/139`).
+
 
 
 
