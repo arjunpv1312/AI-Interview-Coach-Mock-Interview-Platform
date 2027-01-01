@@ -84,7 +84,7 @@ function createAbortError(): Error {
 }
 
 export function isErrorTurnPayload(data: PrewarmedTurnResult | null): boolean {
-  if (!data || !data.text) return true;
+  if (!data || typeof data.text !== 'string' || !data.text.trim()) return true;
   return Boolean(
     data.error ||
       data.quotaExceeded ||
@@ -154,8 +154,14 @@ export async function executeInteractWithRetry({
   onQuotaExceeded = () => markQuotaCooldown(),
   onLog,
 }: ExecuteInteractOptions): Promise<PrewarmedTurnResult> {
+  const safeMaxAttempts = Number.isFinite(maxAttempts)
+    ? Math.max(1, Math.floor(maxAttempts))
+    : 1;
+  const safeTimeoutMs = Number.isFinite(timeoutMs) ? Math.max(100, timeoutMs) : 24000;
+  const safeBackoffMs = Number.isFinite(backoffMs) ? Math.max(0, backoffMs) : 450;
+
   let lastErr: unknown = null;
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+  for (let attempt = 0; attempt < safeMaxAttempts; attempt++) {
     if (signal?.aborted) {
       throw createAbortError();
     }
@@ -169,12 +175,12 @@ export async function executeInteractWithRetry({
     const timer = setTimeout(() => {
       timedOut = true;
       attemptController.abort();
-    }, timeoutMs);
+    }, safeTimeoutMs);
 
     try {
       onLog?.('Dispatching /api/interact request', {
         attempt: attempt + 1,
-        historyLength: payload.history.length,
+        historyLength: Array.isArray(payload.history) ? payload.history.length : 0,
       });
       const res = await fetchFn('/api/interact', {
         method: 'POST',
@@ -182,31 +188,42 @@ export async function executeInteractWithRetry({
         body: JSON.stringify(payload),
         signal: attemptController.signal,
       });
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', onParentAbort);
 
       const durationMs = Math.round(getNowMs() - started);
       const textResponse = await res.text();
       try {
-        const parsed = JSON.parse(textResponse) as PrewarmedTurnResult;
+        const rawParsed: unknown = JSON.parse(textResponse);
+        if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
+          onLog?.('Received non-object /api/interact JSON', {
+            status: res.status,
+            durationMs,
+          });
+          return {
+            error: true,
+            text: "I'm having trouble connecting to the server. Please try again.",
+          };
+        }
+        const parsed = rawParsed as PrewarmedTurnResult;
         onLog?.('Received /api/interact response', {
           status: res.status,
           durationMs,
-          phase: parsed?.phase,
-          difficultyTier: parsed?.difficultyTier,
-          hasError: Boolean(parsed?.error),
+          phase: parsed.phase,
+          difficultyTier: parsed.difficultyTier,
+          hasError: Boolean(parsed.error),
         });
-        if (res.status === 429 || parsed?.quotaExceeded) {
+        if (res.status === 429 || parsed.quotaExceeded) {
           onQuotaExceeded();
           return { ...parsed, error: true, quotaExceeded: true };
         }
         if (!res.ok) {
+          const safeErrorText =
+            typeof parsed.text === 'string' && parsed.text.trim()
+              ? parsed.text
+              : 'Unable to reach the AI interviewer right now. Please retry.';
           return {
             ...parsed,
             error: true,
-            text:
-              parsed?.text ||
-              'Unable to reach the AI interviewer right now. Please retry.',
+            text: safeErrorText,
           };
         }
         return parsed;
@@ -221,9 +238,6 @@ export async function executeInteractWithRetry({
         };
       }
     } catch (err: unknown) {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', onParentAbort);
-
       // Immediate exit without retrying if the caller/session aborted this controller
       if (signal?.aborted && !timedOut) {
         throw isAbortError(err) ? err : createAbortError();
@@ -234,9 +248,12 @@ export async function executeInteractWithRetry({
         attempt: attempt + 1,
         message: err instanceof Error ? err.message : String(err),
       });
-      if (attempt < maxAttempts - 1) {
-        await sleepWithAbort(backoffMs, signal);
+      if (attempt < safeMaxAttempts - 1) {
+        await sleepWithAbort(safeBackoffMs, signal);
       }
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onParentAbort);
     }
   }
   throw lastErr || new Error('Connection timed out');
@@ -320,11 +337,17 @@ export function useLiveTurnController({
   const historyRef = useRef<ChatMessage[]>([]);
   const turnCountRef = useRef<number>(1);
   const isSubmittingRef = useRef(false);
+  const turnLifecycleRef = useRef<TurnLifecycleState>('loading-opening');
   const errorToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryPromoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeTurnAbortRef = useRef<AbortController | null>(null);
   const openingPromiseRef = useRef<Promise<PrewarmedTurnResult | null> | null>(
     null
   );
+
+  useEffect(() => {
+    turnLifecycleRef.current = turnLifecycle;
+  }, [turnLifecycle]);
 
   useEffect(() => {
     historyRef.current = history;
@@ -356,11 +379,16 @@ export function useLiveTurnController({
       clearTimeout(errorToastTimerRef.current);
       errorToastTimerRef.current = null;
     }
+    if (retryPromoteTimerRef.current) {
+      clearTimeout(retryPromoteTimerRef.current);
+      retryPromoteTimerRef.current = null;
+    }
     if (activeTurnAbortRef.current) {
       activeTurnAbortRef.current.abort();
       activeTurnAbortRef.current = null;
     }
     clearPrewarmedOpeningTurn(config);
+    turnLifecycleRef.current = 'closed';
     setTurnLifecycle('closed');
   }, [config, silenceTimerRef]);
 
@@ -369,6 +397,10 @@ export function useLiveTurnController({
       if (errorToastTimerRef.current) {
         clearTimeout(errorToastTimerRef.current);
         errorToastTimerRef.current = null;
+      }
+      if (retryPromoteTimerRef.current) {
+        clearTimeout(retryPromoteTimerRef.current);
+        retryPromoteTimerRef.current = null;
       }
       if (activeTurnAbortRef.current) {
         activeTurnAbortRef.current.abort();
@@ -640,6 +672,11 @@ export function useLiveTurnController({
   }, [config, isUnmountedRef]);
 
   const retryOpeningQuestion = useCallback(async () => {
+    if (turnLifecycleRef.current === 'closed') return;
+    if (retryPromoteTimerRef.current) {
+      clearTimeout(retryPromoteTimerRef.current);
+      retryPromoteTimerRef.current = null;
+    }
     const retryStarted = getNowMs();
     logTransition('User triggered Retry Opening Question');
     clearPrewarmedOpeningTurn(config);
@@ -647,29 +684,46 @@ export function useLiveTurnController({
     setOpeningError(null);
     setErrorToast('');
     setConnectionPhase('waiting-for-connection');
+    turnLifecycleRef.current = 'loading-opening';
     setTurnLifecycle('loading-opening');
     setIsThinking(true);
     isThinkingRef.current = true;
 
-    const retryPromoteTimer = setTimeout(() => {
-      if (!isUnmountedRef.current && isThinkingRef.current) {
+    const timerId = setTimeout(() => {
+      if (
+        retryPromoteTimerRef.current === timerId &&
+        !isUnmountedRef.current &&
+        isThinkingRef.current &&
+        turnLifecycleRef.current === 'loading-opening'
+      ) {
         setConnectionPhase('preparing-to-start');
       }
     }, 900);
+    retryPromoteTimerRef.current = timerId;
 
+    const clearRetryTimer = () => {
+      if (retryPromoteTimerRef.current === timerId) {
+        clearTimeout(timerId);
+        retryPromoteTimerRef.current = null;
+      }
+    };
+
+    const isSessionClosed = () => turnLifecycleRef.current === 'closed';
     try {
       const data = await postInteractWithRetry([]);
-      clearTimeout(retryPromoteTimer);
-      if (isUnmountedRef.current) return;
+      clearRetryTimer();
+      if (isUnmountedRef.current || isSessionClosed()) return;
       if (isErrorTurnPayload(data)) {
         const msg =
-          data?.text ||
-          'Still unable to reach the AI interviewer. Please retry.';
+          typeof data?.text === 'string' && data.text.trim()
+            ? data.text
+            : 'Still unable to reach the AI interviewer. Please retry.';
         logTransition('Retry failed with error payload', {
           retryElapsedMs: Math.round(getNowMs() - retryStarted),
           msg,
         });
         setConnectionPhase('error');
+        turnLifecycleRef.current = 'opening-error';
         setTurnLifecycle('opening-error');
         setOpeningError(msg);
         setErrorToast(msg);
@@ -684,6 +738,7 @@ export function useLiveTurnController({
         difficultyTier: data.difficultyTier,
       });
       setConnectionPhase('active');
+      turnLifecycleRef.current = 'ready';
       setTurnLifecycle('ready');
       syncAdaptiveTierFromResponse(data, []);
       const questionText = data.text!.trim();
@@ -700,14 +755,21 @@ export function useLiveTurnController({
       isThinkingRef.current = false;
       speakText(questionText);
     } catch (err: unknown) {
-      clearTimeout(retryPromoteTimer);
-      if (isUnmountedRef.current || isAbortError(err)) return;
+      clearRetryTimer();
+      if (
+        isUnmountedRef.current ||
+        isSessionClosed() ||
+        isAbortError(err)
+      ) {
+        return;
+      }
       logTransition('Retry request threw error', {
         retryElapsedMs: Math.round(getNowMs() - retryStarted),
         error: err instanceof Error ? err.message : String(err),
       });
       const msg = 'Connection interrupted while loading the opening question.';
       setConnectionPhase('error');
+      turnLifecycleRef.current = 'opening-error';
       setTurnLifecycle('opening-error');
       setOpeningError(msg);
       setErrorToast(msg);
@@ -730,12 +792,21 @@ export function useLiveTurnController({
         silenceTimerRef.current = null;
       }
 
-      if (isSubmittingRef.current || isThinkingRef.current) return;
+      if (
+        isSubmittingRef.current ||
+        isThinkingRef.current ||
+        turnLifecycleRef.current === 'closed'
+      ) {
+        return;
+      }
 
-      const rawSpoken = textOverride ?? answerTextRef.current;
+      const rawCandidate = textOverride ?? answerTextRef.current;
+      const rawSpoken = typeof rawCandidate === 'string' ? rawCandidate : '';
       const trimmedSpoken = rawSpoken.trim();
       const attachedNotes =
-        !textOverride && attachScratchpadRef.current
+        !textOverride &&
+        attachScratchpadRef.current &&
+        typeof scratchpadTextRef.current === 'string'
           ? scratchpadTextRef.current.trim()
           : '';
       const currentMode = scratchpadModeRef.current;
@@ -882,9 +953,15 @@ export function useLiveTurnController({
   }, [submitCandidateInteraction]);
 
   const repeatLastAudio = useCallback(() => {
+    if (!Array.isArray(historyRef.current)) return;
     const lastMsg = [...historyRef.current]
       .reverse()
-      .find((msg) => msg.role === 'interviewer');
+      .find(
+        (msg) =>
+          msg?.role === 'interviewer' &&
+          typeof msg.text === 'string' &&
+          Boolean(msg.text.trim())
+      );
     if (lastMsg) {
       speakText(lastMsg.text);
     }

@@ -68,6 +68,11 @@ test('computeOptimisticTurnCommit and computeTurnRollback preserve history, turn
 test('isErrorTurnPayload rejects empty, flagged, quota-exceeded, and fallback error messages', () => {
   assert.equal(isErrorTurnPayload(null), true);
   assert.equal(isErrorTurnPayload({ text: '' }), true);
+  assert.equal(isErrorTurnPayload({ text: '   \n\t  ' }), true);
+  assert.equal(
+    isErrorTurnPayload({ text: 42 as unknown as string }),
+    true
+  );
   assert.equal(isErrorTurnPayload({ text: 'ok', error: true }), true);
   assert.equal(isErrorTurnPayload({ text: 'ok', quotaExceeded: true }), true);
   assert.equal(
@@ -158,4 +163,22 @@ test('executeInteractWithRetry aborts immediately during retry backoff without l
     elapsedMs < 500,
     `Expected immediate abort during 5000ms backoff, took ${elapsedMs}ms`
   );
+});
+
+test('executeInteractWithRetry converts JSON null and array responses into structured error payloads', async () => {
+  for (const body of ['null', '[]', '"oops"']) {
+    const result = await executeInteractWithRetry({
+      payload: basePayload,
+      maxAttempts: 0,
+      backoffMs: 1,
+      fetchFn: async () =>
+        new Response(body, {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    });
+    assert.equal(result.error, true);
+    assert.equal(typeof result.text, 'string');
+    assert.ok(result.text!.trim().length > 0);
+  }
 });

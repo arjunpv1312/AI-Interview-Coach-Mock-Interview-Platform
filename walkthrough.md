@@ -580,6 +580,11 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/hooks/useResumeUpload.ts`, `tests/resume-upload.test.ts`
 - **What Changed**: Rejected `NaN`, negative, and infinite file sizes in `validateResumeFileSelection` (with matching unit test assertions); wired `AbortSignal` into `readFileAsBase64` so clearing, replacing, timing out, or unmounting aborts active `FileReader` reads immediately and cleans up abort listeners; guarded nullish/malformed file inputs and non-array response fields; stabilized `onParsed`/`onCleared` via refs and isolated callback errors so a downstream view error cannot masquerade as a resume parse failure; and replaced fragile `msg.includes('HTTP')` string sniffing with an explicit `serverRejectLogged` flag.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`138/138`), and `npm run verify:release` (`138/138`).
+### `L3-110` — Live Turn Controller Payload Guards, Full-Body Timeout & Retry Timer Cleanup (`useLiveTurnController.ts`, `live-turn-controller.test.ts`)
+- **Files Modified**: `src/hooks/useLiveTurnController.ts`, `tests/live-turn-controller.test.ts`
+- **What Changed**: Rejected whitespace-only and non-string text payloads in `isErrorTurnPayload` and converted JSON `null`/array/primitive responses into structured error payloads (with unit tests); kept request timeout and parent `AbortSignal` active across the full `res.text()` body read via `finally` while clamping `maxAttempts`, `timeoutMs`, and `backoffMs`; tracked `retryPromoteTimerRef` and `turnLifecycleRef` so retry timers are cleared on abort/unmount and closed sessions cannot accept ghost submissions or stale retry resolutions; and guarded nullish transcript/scratchpad/history inputs in `submitCandidateInteraction` and `repeatLastAudio`.
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`139/139`), and `npm run verify:release` (`139/139`).
+
 
 
 
