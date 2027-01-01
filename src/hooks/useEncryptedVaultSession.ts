@@ -35,6 +35,7 @@ export function applyHtmlTheme(
 ) {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
+  if (!root) return;
   if (mode === 'dark') {
     root.classList.add('dark');
     root.classList.remove('light');
@@ -62,14 +63,25 @@ export function clearClientSessionArtifacts(options?: {
   clearHorizonCache();
   clearInsightsCooldown();
   clearEvaluationCache();
-  const synth =
-    options?.speech !== undefined
-      ? options.speech
-      : typeof window !== 'undefined' && 'speechSynthesis' in window
-        ? window.speechSynthesis
-        : null;
-  if (synth) {
-    synth.cancel();
+  let synth: { cancel: () => void } | null = null;
+  if (options?.speech !== undefined) {
+    synth = options.speech;
+  } else {
+    try {
+      synth =
+        typeof window !== 'undefined' && 'speechSynthesis' in window
+          ? window.speechSynthesis
+          : null;
+    } catch {
+      synth = null;
+    }
+  }
+  if (synth && typeof synth.cancel === 'function') {
+    try {
+      synth.cancel();
+    } catch {
+      // never block session cleanup if browser speech cancellation throws
+    }
   }
   options?.onSessionCleared?.();
 }
@@ -176,7 +188,7 @@ export function useEncryptedVaultSession({
         if (session) {
           if (isRememberedSessionValid(session.timestamp)) {
             const dbUser = await getVaultUser(session.email);
-            if (dbUser && isActiveCheck()) {
+            if (dbUser && isActiveCheck() && !userRef.current) {
               setUser(dbUser);
               lastActivityRef.current = Date.now();
               const resolved = resolveThemeForUser(
@@ -186,6 +198,9 @@ export function useEncryptedVaultSession({
               updateColorMode(resolved.colorMode);
               applyHtmlTheme(resolved.colorMode, resolved.themePreference);
               onViewChangeRef.current('dashboard');
+              return;
+            }
+            if (userRef.current && isActiveCheck()) {
               return;
             }
           } else {
@@ -217,7 +232,11 @@ export function useEncryptedVaultSession({
       setLockNotice(null);
       lastActivityRef.current = Date.now();
       if (rememberMe) {
-        await saveVaultSession(loggedInUser.email);
+        try {
+          await saveVaultSession(loggedInUser.email);
+        } catch (err) {
+          console.warn('Could not persist remembered vault session:', err);
+        }
       } else {
         clearVaultSession();
       }
@@ -237,6 +256,7 @@ export function useEncryptedVaultSession({
   }, [resetActiveSessionState]);
 
   const staySignedIn = useCallback(() => {
+    if (!userRef.current) return;
     lastActivityRef.current = Date.now();
     setIdleSecondsRemaining(null);
     touchVaultSessionActivity().catch(() => {});
@@ -264,15 +284,32 @@ export function useEncryptedVaultSession({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const activeUserEmail = user?.email ?? null;
+
   // 15-minute inactivity auto-lock monitor for client-side CryptoVault security
   useEffect(() => {
-    if (!user) {
+    if (!activeUserEmail) {
       setIdleSecondsRemaining(null);
       return;
     }
 
     lastActivityRef.current = Date.now();
     lastVaultTouchRef.current = Date.now();
+    let active = true;
+    let checkTimerId: ReturnType<typeof setTimeout> | null = null;
+
+    const clearCheckTimer = () => {
+      if (checkTimerId !== null) {
+        clearTimeout(checkTimerId);
+        checkTimerId = null;
+      }
+    };
+
+    const scheduleCheck = (delayMs: number) => {
+      clearCheckTimer();
+      if (!active) return;
+      checkTimerId = setTimeout(checkInactivity, delayMs);
+    };
 
     const recordActivity = () => {
       const now = Date.now();
@@ -282,6 +319,7 @@ export function useEncryptedVaultSession({
         INACTIVITY_LOCK_TIMEOUT_MS
       );
       if (status.expired) {
+        clearCheckTimer();
         lockVaultWithNotice(
           'Vault auto-locked after 15 minutes of inactivity. Sign in again to continue.'
         );
@@ -290,6 +328,7 @@ export function useEncryptedVaultSession({
 
       lastActivityRef.current = now;
       setIdleSecondsRemaining(null);
+      scheduleCheck(5000);
 
       if (now - lastVaultTouchRef.current >= 30_000) {
         lastVaultTouchRef.current = now;
@@ -298,18 +337,21 @@ export function useEncryptedVaultSession({
     };
 
     const checkInactivity = () => {
+      if (!active) return;
       const status = computeInactivityStatus(
         lastActivityRef.current,
         Date.now(),
         INACTIVITY_LOCK_TIMEOUT_MS
       );
       if (status.expired) {
+        clearCheckTimer();
         lockVaultWithNotice(
           'Vault auto-locked after 15 minutes of inactivity. Sign in again to continue.'
         );
         return;
       }
       setIdleSecondsRemaining(status.remainingSeconds);
+      scheduleCheck(status.remainingSeconds !== null ? 1000 : 5000);
     };
 
     const handleVisibilityChange = () => {
@@ -331,16 +373,17 @@ export function useEncryptedVaultSession({
       window.addEventListener(evt, recordActivity, { passive: true })
     );
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    const intervalId = setInterval(checkInactivity, 5000);
+    scheduleCheck(5000);
 
     return () => {
+      active = false;
+      clearCheckTimer();
       activityEvents.forEach((evt) =>
         window.removeEventListener(evt, recordActivity)
       );
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      clearInterval(intervalId);
     };
-  }, [user, lockVaultWithNotice]);
+  }, [activeUserEmail, lockVaultWithNotice]);
 
   return {
     vaultReady,

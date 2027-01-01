@@ -584,6 +584,11 @@ Validated extension/MIME combinations alongside binary magic-byte inspection ins
 - **Files Modified**: `src/hooks/useLiveTurnController.ts`, `tests/live-turn-controller.test.ts`
 - **What Changed**: Rejected whitespace-only and non-string text payloads in `isErrorTurnPayload` and converted JSON `null`/array/primitive responses into structured error payloads (with unit tests); kept request timeout and parent `AbortSignal` active across the full `res.text()` body read via `finally` while clamping `maxAttempts`, `timeoutMs`, and `backoffMs`; tracked `retryPromoteTimerRef` and `turnLifecycleRef` so retry timers are cleared on abort/unmount and closed sessions cannot accept ghost submissions or stale retry resolutions; and guarded nullish transcript/scratchpad/history inputs in `submitCandidateInteraction` and `repeatLastAudio`.
 - **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`139/139`), and `npm run verify:release` (`139/139`).
+### `L3-111` — Vault Session Cleanup Safety, Login Resilience & Adaptive Inactivity Monitor (`useEncryptedVaultSession.ts`, `session-isolation.test.ts`)
+- **Files Modified**: `src/hooks/useEncryptedVaultSession.ts`, `tests/session-isolation.test.ts`
+- **What Changed**: Wrapped `speechSynthesis` access and `cancel()` in `try/catch` inside `clearClientSessionArtifacts` so restricted browsers cannot block `onSessionCleared` cleanup (with unit test coverage); guarded `applyHtmlTheme` root access, `staySignedIn` when signed out, and `hydrateEncryptedVault` against overwriting an already active manual login; caught `saveVaultSession` storage failures inside `loginUser` so blocked storage never traps signed-in users on the auth screen; keyed the inactivity monitor off `activeUserEmail` instead of the `user` object reference so profile/history/theme updates do not tear down listeners or reset the idle clock; and switched the idle check to an adaptive timeout (1s during the final 60s warning countdown, 5s otherwise).
+- **Verification**: Verified via `compile_applet`, strict `lint_applet`, `npm test` (`139/139`), and `npm run verify:release` (`139/139`).
+
 
 
 

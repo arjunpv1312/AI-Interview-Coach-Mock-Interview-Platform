@@ -285,6 +285,20 @@ test('clearClientSessionArtifacts purges vault session, API token cache, prewarm
     // Next sign-in must mint a fresh API session token instead of reusing User 1's token
     const token2 = await getApiSessionToken();
     assert.equal(token2, 'sess-token-2');
+
+    // A restricted browser throwing during speech.cancel() must not skip workspace cleanup
+    let clearedAfterSpeechError = false;
+    clearClientSessionArtifacts({
+      onSessionCleared: () => {
+        clearedAfterSpeechError = true;
+      },
+      speech: {
+        cancel: () => {
+          throw new Error('Speech synthesis blocked');
+        },
+      },
+    });
+    assert.equal(clearedAfterSpeechError, true);
   } finally {
     clearAllPrewarmedTurns();
     clearSimulationCache();
